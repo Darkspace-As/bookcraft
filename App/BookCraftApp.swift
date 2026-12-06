@@ -10,6 +10,7 @@ import BookCore
 
 @MainActor @Observable final class Workspace {
     let store: ProjectStore
+    let templates: TemplateStore
     var projects: [ProjectDraft] = []
     var busy = false
     var error: String?
@@ -17,6 +18,7 @@ import BookCore
     init() {
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         store=ProjectStore(root:base.appendingPathComponent("BookCraft",isDirectory:true))
+        templates=TemplateStore(root:base.appendingPathComponent("BookCraftTemplates",isDirectory:true))
     }
     func work<T: Sendable>(_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
         guard !busy else { return nil }; busy=true; defer { busy=false }
@@ -68,8 +70,8 @@ struct RootView:View {
                 }.navigationTitle("书库").toolbar { Button("导入",systemImage:"plus") { importing=true }.disabled(model.busy) }
                 .navigationDestination(for:UUID.self) { id in if let d=model.projects.first(where:{$0.id==id}) { ProjectView(model:model,initial:d) } else { ContentUnavailableView("项目不存在",systemImage:"book") } }
             }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
-            NavigationStack { List { Section("内置主题") { ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue) { theme in NavigationLink { ThemePreview(theme:theme) } label:{ MenuRow(theme.label,"doc.richtext") } } }; Section { NavigationLink { FutureFeature(title:"我的模板",detail:"V0.5 将实现创建、保存、组合与导入导出。") } label:{ MenuRow("我的模板","rectangle.stack","待 V0.5 接入") } } }.navigationTitle("模板") }.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
-            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.4.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+            NavigationStack { TemplateHome(model:model) }.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
+            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.5.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
         }.disabled(model.busy).task { await model.refresh() }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:false) { result in
             switch result { case .success(let urls): if let url=urls.first { Task { if let d=await model.importFile(url) { tab=1;path=[d.id] } } }; case .failure(let e):model.error=e.localizedDescription }

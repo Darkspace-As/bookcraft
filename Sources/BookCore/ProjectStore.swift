@@ -10,6 +10,9 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var textOverride: String?
     public var plan: TextPlan?
     public var design: BookDesign?
+    public var preferredOutput: BookFormat? = nil
+    public var templateID: UUID? = nil
+    public var templateRevision: Int? = nil
     public var modified: Date
 }
 

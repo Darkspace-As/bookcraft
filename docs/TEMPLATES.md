@@ -18,3 +18,7 @@ schemaVersion、模板 ID、revision、name、kind、settings、assets hash、�
 
 ## 验收
 相同源、模式及模板版本应得到等价书籍结构/排版，允许时间戳或生成标识差异。单本、一键、批量的相同配置结果语义一致；模板导入往返、变量转义、资源引用和取消恢复有测试。
+
+## V0.5 实现基线
+
+TemplateStore 使用原子 JSON catalog（schemaVersion 1），完整模板与 typography/frontPages/cover/info/cleanup/output 六类子模板，版本递增、默认 ID 追踪最新版、复制或导入生成新 ID。组合复制各类别值的快照而非实时引用，已组合模板不受子模板后续修改影响。完整模板替换项目 design/plan/output；子模板替换指定类别；其他字段保留。项目记录最近应用模板 ID 和 revision，并保存已解析配置，后续手动编辑不修改模板。变量白名单在应用时单次展开，导出由既有 XML 转义处理。应用前验证实际源并展示整理报告，UI 确认后更新草稿，显式保存。字体数据导入和应用需再次声明授权。完整模板可含资源及正文相关私密信息，仅按用户操作分享。V0.6 将接入自动执行与批量任务的冻结快照。详见 V0.5.md 及 V0.8_BACKLOG.md。

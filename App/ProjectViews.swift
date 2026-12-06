@@ -14,6 +14,7 @@ struct ProjectView:View {
     var body:some View {
         List {
             Section { VStack(alignment:.leading,spacing:8) { Text(draft.title).font(.title2.bold()); Text("\(draft.format.uppercased()) · \(book?.chapters.count ?? 0) 个文档").font(.subheadline).foregroundStyle(.secondary); if dirty { Text("有未保存的修改").font(.caption).foregroundStyle(.orange) } }.padding(.vertical,8) }
+            Section("模板") { NavigationLink { ApplyTemplateView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("应用模板","rectangle.stack","默认模板、组合与保存") } }
             Section("编辑") {
                 NavigationLink { MetadataView(draft:$draft,dirty:$dirty) } label:{ MenuRow("书籍资料","info.circle","书名、作者") }
                 NavigationLink { ContentView(draft:$draft,dirty:$dirty,model:model,book:book) } label:{ MenuRow("内容管理","list.bullet.rectangle","章节、正文、智能整理") }

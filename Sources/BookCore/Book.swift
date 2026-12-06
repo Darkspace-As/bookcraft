@@ -3,7 +3,7 @@ import Foundation
 import FoundationXML
 #endif
 
-public enum BookFormat: String, Sendable { case txt, epub }
+public enum BookFormat: String, Codable, Sendable { case txt, epub }
 public struct Chapter: Sendable, Equatable {
     public let title: String
     public let text: String
