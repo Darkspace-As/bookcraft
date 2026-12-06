@@ -18,3 +18,7 @@ TXT→EPUB 是重新制作；原 EPUB 默认保真导出，设计与编辑支持
 
 ## 从源代码构建
 macOS 与 Xcode（已验证 Xcode 16.4 / iOS 18.5 SDK）。打开 BookCraft.xcodeproj；选择 BookCraft scheme，配置自己的签名与设备。可运行 bash Scripts/validate.sh 和 bash Scripts/smoke-ios.sh；CI 另运行官方 EPUBCheck。未签名产物不可当作已经签名的可安装包。
+
+## 1.0.2 导入故障排查
+
+工作台导入、书库加号、一键排版与批量转换使用同一原生文件选择器。若没有反应，打开设置 → 日志 → 查看日志，或运行导入自检。若选择器故障，可在 Files「我的 iPhone → 书匠 → Import」复制 TXT/EPUB，回到设置 → 日志 → 本机导入目录刷新后导入，也可尝试 Files 的系统打开方式。日志支持分享；不包含正文，错误详情可能含文件名。自定义图标图片可在应用图标设置中导入与导出，用快捷指令建立桌面入口；不是替换系统已安装图标。

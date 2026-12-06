@@ -16,6 +16,10 @@ import CoreText
     let queue: QueueWorkspace
     let assets:LocalAssetStore
     let logsURL:URL
+    var journal:[String]=[]
+    var logStorageError:String?
+    @ObservationIgnored private var pickerSession:NativeBookPicker?
+    var pickerActive=false
     var preferences=AppPreferences.load(){didSet{preferences.save()}}
     var customFontName:String?
     var projects: [ProjectDraft] = []
@@ -33,8 +37,13 @@ import CoreText
         queue=QueueWorkspace(engine:AutomationQueue(root:base.appendingPathComponent("BookCraftQueue",isDirectory:true),projects:projectStore))
         templates=TemplateStore(root:base.appendingPathComponent("BookCraftTemplates",isDirectory:true))
         encoding=UserDefaults.standard.string(forKey:"BookCraft.importEncoding").flatMap(TextEncoding.init(rawValue:))
+        journal=UserDefaults.standard.stringArray(forKey:"BookCraft.activityJournal") ?? []
+        if journal.isEmpty,let previous=try? String(contentsOf:logsURL,encoding:.utf8){journal=previous.components(separatedBy:"\n").filter{!$0.isEmpty}}
+        journal=Array(journal.suffix(250))
         restoreFont()
-        log("应用启动")
+        log("应用启动 · \(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "?")")
+        do{try FileManager.default.createDirectory(at:inboxURL,withIntermediateDirectories:true)}catch{log("本机导入目录创建失败：\((error as NSError).code)")}
+
     }
     func work<T: Sendable>(_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
         guard !busy else { error="正在处理其他操作，请稍后重试。";return nil }; busy=true; defer { busy=false }
@@ -46,7 +55,7 @@ import CoreText
     func upsert(_ d:ProjectDraft) { projects.removeAll{$0.id==d.id}; projects.insert(d,at:0) }
     func importFile(_ url:URL) async -> ProjectDraft? {
         let selected=encoding
-        log("开始导入 \(url.pathExtension.lowercased())")
+        log("开始读取 \(url.pathExtension.lowercased()) 文件")
         // Do not silently discard file selection if the startup refresh is still running.
         for _ in 0..<100 {if !busy{break};try? await Task.sleep(for:.milliseconds(100))}
         let result=await work { store in try store.importFile(url,encoding:selected) }
@@ -54,14 +63,62 @@ import CoreText
         else {log("导入未完成");if error==nil{error="导入未完成，请在设置－日志查看原因。"}}
         return result
     }
+    var inboxURL:URL{FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("Import",isDirectory:true)}
+    var logText:String {journal.joined(separator:"\n")}
     func log(_ message:String) {
-        let fm=FileManager.default
-        do{try fm.createDirectory(at:logsURL.deletingLastPathComponent(),withIntermediateDirectories:true)
-            var existing=(try? Data(contentsOf:logsURL)) ?? Data()
-            if existing.count>256*1024 {existing=Data(existing.suffix(128*1024));if let newline=existing.firstIndex(of:10){existing=Data(existing.suffix(from:existing.index(after:newline)))}}
-            let clean=String(message.prefix(1500)).replacingOccurrences(of:"\n",with:" ")
-            existing.append(Data(("\(Date().formatted(.iso8601)) \(clean)\n").utf8));try existing.write(to:logsURL,options:.atomic)
-        }catch{}
+        let clean=String(message.prefix(1000)).replacingOccurrences(of:"\n",with:" ")
+        journal.append("\(Date().formatted(.iso8601)) \(clean)")
+        if journal.count>250{journal=Array(journal.suffix(250))}
+        UserDefaults.standard.set(journal,forKey:"BookCraft.activityJournal")
+        do{
+            try FileManager.default.createDirectory(at:logsURL.deletingLastPathComponent(),withIntermediateDirectories:true)
+            try Data(logText.utf8).write(to:logsURL,options:.atomic)
+            logStorageError=nil
+        }catch{logStorageError="日志文件写入失败（内存与偏好设置副本仍保留）：\((error as NSError).code)"}
+    }
+    func clearLog(){journal=[];log("日志已清空")}
+    func chooseBooks(multiple:Bool,origin:String,completion:@escaping ([URL])->Void) {
+        chooseFiles(types:[.plainText,UTType(filenameExtension:"epub") ?? .data,.data],multiple:multiple,origin:origin,completion:completion)
+    }
+    func chooseFiles(types:[UTType],multiple:Bool,origin:String,completion:@escaping ([URL])->Void) {
+        log("点击选择文件 · \(origin)")
+        guard pickerSession==nil else{error="文件选择器已打开。";return}
+        let scenes=UIApplication.shared.connectedScenes.compactMap{$0 as? UIWindowScene}.filter{$0.activationState == .foregroundActive}
+        guard let window=scenes.flatMap(\.windows).first(where:{$0.isKeyWindow}),var host=window.rootViewController else{error="未找到活动窗口，无法打开文件选择器。";return}
+        while let next=host.presentedViewController,!next.isBeingDismissed{host=next}
+        guard host.viewIfLoaded?.window != nil,!host.isBeingDismissed,!host.isBeingPresented else{error="当前页面尚未准备好，请重试。";return}
+        let picker=UIDocumentPickerViewController(forOpeningContentTypes:types,asCopy:true)
+        picker.allowsMultipleSelection=multiple
+        picker.shouldShowFileExtensions=true
+        let session=NativeBookPicker{[weak self] urls in
+            guard let self else{return}
+            self.pickerSession=nil;self.pickerActive=false
+            guard let urls else{self.log("文件选择已取消 · \(origin)");return}
+            self.log("选择器返回 \(urls.count) 个文件 · \(origin)")
+            completion(urls)
+        }
+        picker.delegate=session;pickerSession=session;pickerActive=true
+        host.present(picker,animated:true){[weak self] in self?.log("原生文件选择器已显示 · \(origin)")}
+        picker.presentationController?.delegate=session
+    }
+    func diagnosticImport() async -> Bool {
+        log("开始内置样书自检")
+        let result=await work{store in
+            let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
+            defer{try? FileManager.default.removeItem(at:dir)}
+            let url=dir.appendingPathComponent("BookCraft-diagnostic.txt")
+            try Data("第一章\n书匠导入自检。".utf8).write(to:url)
+            let d=try store.importFile(url,encoding:.utf8)
+            defer{try? store.delete(d.id)}
+            let out=try store.export(d,format:.epub)
+            let book=try BookEngine.load(out)
+            guard book.chapters.contains(where:{$0.text.contains("书匠导入自检")}) else{throw BookError.invalid("diagnostic round trip")}
+            try? FileManager.default.removeItem(at:out.deletingLastPathComponent())
+            return true
+        }
+        log(result==true ? "内置样书自检通过：TXT 导入、项目保存、EPUB 导出与回读":"内置样书自检失败")
+        return result==true
     }
     func restoreFont(){
         customFontName=nil
@@ -74,6 +131,15 @@ import CoreText
         return UIFont(name:name,size:17) != nil ? name:nil
     }
 
+}
+
+@MainActor final class NativeBookPicker:NSObject,UIDocumentPickerDelegate,UIAdaptivePresentationControllerDelegate {
+    private var completion:(([URL]?)->Void)?
+    init(completion:@escaping ([URL]?)->Void){self.completion=completion;super.init()}
+    private func finish(_ urls:[URL]?){let done=completion;completion=nil;done?(urls)}
+    func documentPicker(_ controller:UIDocumentPickerViewController,didPickDocumentsAt urls:[URL]){finish(urls)}
+    func documentPickerWasCancelled(_ controller:UIDocumentPickerViewController){finish(nil)}
+    func presentationControllerDidDismiss(_ presentationController:UIPresentationController){finish(nil)}
 }
 
 enum DesignSystem {
@@ -90,7 +156,6 @@ struct RootView:View {
     @Bindable var model:Workspace
     @State private var tab=0
     @State private var path:[UUID]=[]
-    @State private var importing=false
     @State private var query=""
     @AppStorage("BookCraft.librarySort") private var sort=LibrarySort.modified
     @AppStorage("BookCraft.libraryReverse") private var reverse=false
@@ -113,13 +178,24 @@ struct RootView:View {
     }
     func compare(_ a:Int,_ b:Int)->ComparisonResult{a==b ? .orderedSame:a<b ? .orderedAscending:.orderedDescending}
     func open(_ d:ProjectDraft){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{tab=1;path=[d.id]}}
-    func selectFile(){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{importing=true}}
+    func selectFile(){
+        model.log("导入入口点击")
+        if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。";return}
+        model.chooseBooks(multiple:false,origin:tab==0 ? "工作台":"书库"){urls in if let url=urls.first{receive(url)}}
+    }
+    func receive(_ url:URL){
+        model.log("收到文件 · \(url.pathExtension.lowercased())")
+        guard url.isFileURL,["txt","epub"].contains(url.pathExtension.lowercased()) else{model.error="请选择 TXT 或 EPUB 文件。";return}
+        guard model.unsavedProject==nil else{model.error="请先保存当前草稿，再导入。";return}
+        let access=url.startAccessingSecurityScopedResource()
+        Task{defer{if access{url.stopAccessingSecurityScopedResource()}};if let d=await model.importFile(url){open(d)}}
+    }
     var body:some View {
         ZStack {
         TabView(selection:Binding(get:{tab},set:{next in if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}})) {
             NavigationStack {
                 List {
-                    Section {Button(action:selectFile){HStack(spacing:16){Image(systemName:"plus.circle.fill").font(.system(size:35,weight:.light)).foregroundStyle(.tint);Text("导入电子书").font(.headline).foregroundStyle(.primary);Spacer();Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)}.padding(.vertical,8)}.disabled(model.busy)}
+                    Section {Button(action:selectFile){HStack(spacing:16){Image(systemName:"plus.circle.fill").font(.system(size:35,weight:.light)).foregroundStyle(.tint);Text("导入电子书").font(.headline).foregroundStyle(.primary);Spacer();Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)}.padding(.vertical,8).contentShape(Rectangle())}.accessibilityIdentifier("import-book").contextMenu{NavigationLink{LocalInboxView(model:model)}label:{Label("本机导入目录",systemImage:"folder")}}}
                     Section("快捷入口") {
                         NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack")}
                         NavigationLink{AutomationSetup(model:model,single:true)}label:{MenuRow("一键排版","wand.and.stars")}
@@ -134,23 +210,23 @@ struct RootView:View {
                     ForEach(filteredProjects) { d in NavigationLink(value:d.id){HStack(spacing:12){Image(systemName:"book.closed.fill").foregroundStyle(.tint).frame(width:28);VStack(alignment:.leading,spacing:4){Text(d.title).foregroundStyle(.primary);Text([d.author,d.format.uppercased(),d.wordCount.map{"\($0) 字"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)};Spacer()}} }
                 }.overlay{if filteredProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
                 .navigationTitle("书库").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"书名、作者、标签")
-                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse)}label:{Image(systemName:"arrow.up.arrow.down")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).disabled(model.busy)}}
+                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse)}label:{Image(systemName:"arrow.up.arrow.down")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
                 .navigationDestination(for:UUID.self){id in if let d=model.projects.first(where:{$0.id==id}){ProjectView(model:model,initial:d)}else{ContentUnavailableView("项目不存在",systemImage:"book")}}
             }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
             NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
             NavigationStack{SettingsHome(model:model)}.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
         }
-        }.task {await model.refresh();await model.queue.initialize()}
-        .fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:false){result in
-            switch result{
-            case .success(let urls):if let url=urls.first{
-                guard ["txt","epub"].contains(url.pathExtension.lowercased()) else{model.error="请选择 TXT 或 EPUB 文件。";return}
-                let access=url.startAccessingSecurityScopedResource()
-                Task{defer{if access{url.stopAccessingSecurityScopedResource()}};if let d=await model.importFile(url){open(d)}}
+        }.task {
+            await model.refresh();await model.queue.initialize()
+            if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {
+                let passed=await model.diagnosticImport()
+                let marker=model.logsURL.deletingLastPathComponent().appendingPathComponent("import-smoke.txt")
+                try? Data((passed ? "PASS":"FAIL").utf8).write(to:marker,options:.atomic)
             }
-            case .failure(let e):model.error="文件选择失败：\(e.localizedDescription)"
-            }
-        }.alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
+            if ProcessInfo.processInfo.arguments.contains("--bookcraft-picker-smoke"){try? await Task.sleep(for:.milliseconds(700));selectFile()}
+        }
+        .onOpenURL{url in model.log("从其他应用接收文件");receive(url)}
+        .alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
         .overlay(alignment:.top){if model.busy{ProgressView().padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}}
     }
 }

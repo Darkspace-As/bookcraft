@@ -2,6 +2,12 @@ import Foundation
 
 public enum ImportFileAccess {
     public static func read(_ url:URL,limit:Int=128*1024*1024)throws->Data {
+        #if os(iOS)
+        // Copies from UIDocumentPicker(asCopy: true) and our own inbox are already local.
+        if url.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(URL(fileURLWithPath:NSHomeDirectory()).resolvingSymlinksInPath().standardizedFileURL.path+"/"){
+            return try AutomationQueue.readBounded(url,limit:limit)
+        }
+        #endif
         #if os(iOS) || os(macOS)
         let scoped=url.startAccessingSecurityScopedResource()
         defer{if scoped{url.stopAccessingSecurityScopedResource()}}

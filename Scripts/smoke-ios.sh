@@ -38,12 +38,23 @@ xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release
 app="$work/simulator/Build/Products/Release-iphonesimulator/BookCraft.app"
 test -d "$app"
 xcrun simctl install "$created" "$app"
-xcrun simctl launch "$created" com.darkspace.bookcraft
+xcrun simctl launch "$created" com.darkspace.bookcraft --bookcraft-import-smoke --bookcraft-picker-smoke
 # Check that the application has not immediately exited or crashed.
 sleep 5
 xcrun simctl spawn "$created" launchctl list | grep -E '^[[:space:]]*[1-9][0-9]*[[:space:]].*UIKitApplication:com\.darkspace\.bookcraft' >/dev/null
 xcrun simctl io "$created" screenshot "$work/launch.png"
-echo 'Release simulator installed and launched; not a functional UI or real-device test.'
+data="$(xcrun simctl get_app_container "$created" com.darkspace.bookcraft data)"
+logs="$data/Library/Application Support/BookCraftLogs"
+for attempt in $(seq 1 40); do
+  if [[ -f "$logs/import-smoke.txt" && -f "$logs/activity.txt" ]] && grep -q '原生文件选择器已显示' "$logs/activity.txt"; then break; fi
+  sleep 1
+done
+if [[ -f "$logs/activity.txt" ]]; then cat "$logs/activity.txt"; fi
+grep -x PASS "$logs/import-smoke.txt"
+grep -q '导入入口点击' "$logs/activity.txt"
+grep -q '原生文件选择器已显示' "$logs/activity.txt"
+xcrun simctl io "$created" screenshot "$work/picker.png"
+echo 'In-app import/export diagnostic and native picker presentation passed. This launch-argument test is not an automated tap or external-file selection test.'
 # Verify the release device compilation without creating a signed archive or IPA.
 xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$work/device" CODE_SIGNING_ALLOWED=NO build
 echo 'Unsigned device Release build succeeded; signing and installation remain separate.'

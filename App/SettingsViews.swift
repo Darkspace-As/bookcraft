@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 import BookCore
 
@@ -61,7 +62,8 @@ struct IconSettings:View {
     @State private var selection=UIApplication.shared.alternateIconName ?? ""
     var body:some View{List {
         ForEach(["","AppIconBlue","AppIconCyan"],id:\.self){name in Button{change(name)}label:{HStack{RoundedRectangle(cornerRadius:10).fill(name=="AppIconBlue" ? Color.blue.opacity(0.7):name=="AppIconCyan" ? Color.teal.opacity(0.7):DesignSystem.accent).frame(width:44,height:44).overlay{Image(systemName:"book.fill").foregroundStyle(.white)};Text(name=="AppIconBlue" ? "淡蓝":name=="AppIconCyan" ? "淡青":"墨绿").foregroundStyle(.primary);Spacer();if selection==name{Image(systemName:"checkmark")}}}}
-        Text("iOS 只允许切换应用随包内置的备用图标。").font(.caption).foregroundStyle(.secondary)
+        NavigationLink{CustomIconView(model:model)}label:{MenuRow("自定义图片图标","photo")}
+        Text("内置图标可直接切换；自定义图片可通过快捷指令创建桌面入口。").font(.caption).foregroundStyle(.secondary)
     }.navigationTitle("应用图标")}
     func change(_ name:String){guard UIApplication.shared.supportsAlternateIcons else{model.error="当前安装方式不支持备用图标。";return};UIApplication.shared.setAlternateIconName(name.isEmpty ? nil:name){error in Task{@MainActor in if let error{model.error=error.localizedDescription}else{selection=name}}}}
 }
@@ -83,17 +85,54 @@ struct PermissionsSettings:View {
 }
 struct ActivityLogView:View {
     let model:Workspace
-    @State private var log=""
     @State private var exported:URL?
     @State private var clearing=false
+    @State private var checking=false
+    @State private var result:String?
     var body:some View{List{
-        Section{NavigationLink("查看日志"){ScrollView{Text(log.isEmpty ? "暂无日志":log).font(.system(.caption,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding()}.navigationTitle("运行日志")};NavigationLink("导出日志"){List{Button("生成日志文件"){export()};if let exported{ShareLink(item:exported){MenuRow("分享日志","square.and.arrow.up")}};Text("日志包含本机错误详情，分享前请检查是否含有不希望公开的文件名。").font(.caption)}.navigationTitle("导出日志")};Button("清空日志",role:.destructive){clearing=true}}
-    }.navigationTitle("日志").onAppear{refresh()}.confirmationDialog("清空本机日志？",isPresented:$clearing){Button("清空",role:.destructive){do{if FileManager.default.fileExists(atPath:model.logsURL.path){try FileManager.default.removeItem(at:model.logsURL)};refresh()}catch{model.error=String(describing:error)}}}}
-    func refresh(){log=(try? String(contentsOf:model.logsURL,encoding:.utf8)) ?? ""}
-    func export(){do{refresh();let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-log.txt");try Data(log.utf8).write(to:url,options:.withoutOverwriting);exported=url}catch{model.error=String(describing:error)}}
+        Section{NavigationLink("查看日志"){ScrollView{Text(model.logText.isEmpty ? "尚未记录事件":model.logText).font(.system(.caption,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding()}.navigationTitle("运行日志").onAppear{model.log("打开日志详情")}}
+            NavigationLink("导出日志"){List{Button("生成日志文件"){export()};if let exported{ShareLink(item:exported){MenuRow("分享日志","square.and.arrow.up")}};Text("日志包含本机错误详情，分享前请检查。").font(.caption)}.navigationTitle("导出日志")}
+            NavigationLink("本机导入目录"){LocalInboxView(model:model)};NavigationLink("导入自检"){Form{Button("运行内置样书自检"){checking=true;Task{let passed=await model.diagnosticImport();result=passed ? "通过：TXT 导入、项目保存、EPUB 导出及回读":"失败，请查看运行日志";checking=false}}.disabled(checking);if checking{ProgressView()};if let result{Text(result)};Text("不需要从文件管理器选择文件，不修改你的书库。用来区分引擎问题和系统文件选择问题。").font(.caption)}.navigationTitle("导入自检")}
+            Button("清空日志",role:.destructive){clearing=true}}
+        if let error=model.logStorageError{Section("存储状态"){Text(error).font(.caption).foregroundStyle(.orange)}}
+    }.navigationTitle("日志").onAppear{model.log("进入日志页面")}.confirmationDialog("清空本机日志？",isPresented:$clearing){Button("清空",role:.destructive){model.clearLog();exported=nil}}
+    }
+    func export(){do{model.log("生成日志分享文件");let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-log.txt");try Data(model.logText.utf8).write(to:url,options:.withoutOverwriting);exported=url}catch{model.error=String(describing:error)}}
+}
+struct CustomIconView:View {
+    let model:Workspace
+    @State private var image:UIImage?
+    @State private var busy=false
+    var url:URL{model.logsURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("BookCraftCustomIcon.png")}
+    var body:some View{List{
+        Section{if let image{Image(uiImage:image).resizable().scaledToFit().frame(width:112,height:112).clipShape(RoundedRectangle(cornerRadius:24)).frame(maxWidth:.infinity).padding(8)}
+            Button("导入自定义图片",systemImage:"photo"){model.chooseFiles(types:[.image],multiple:false,origin:"自定义图标"){urls in if let u=urls.first{load(u)}}}.disabled(busy)
+            if image != nil{ShareLink(item:url){MenuRow("导出图标图片","square.and.arrow.up")};Button("移除图片",role:.destructive){do{try FileManager.default.removeItem(at:url);image=nil}catch{model.error=String(describing:error)}}}}
+        Section("桌面图标"){Text("iOS 不允许应用直接用任意图片替换已安装应用的系统图标。可以将这里生成的 PNG 保存到文件或照片，在快捷指令中创建打开书匠的自定义桌面入口。").font(.caption)
+            NavigationLink("设置步骤"){List{Text("1. 导出图标图片并保存到文件或照片。");Text("2. 在快捷指令中新建快捷指令，添加「打开 App」，选择书匠。");Text("3. 选择「添加到主屏幕」，点击图标选择刚保存的图片，再添加。");Text("原应用图标仍然存在，可以从主屏幕移除而保留在 App 资源库。")}.navigationTitle("自定义桌面图标")}
+            Link("Apple 官方操作说明",destination:URL(string:"https://support.apple.com/guide/shortcuts/apd735880972/ios")!)
+        }
+    }.navigationTitle("自定义图片图标").onAppear{image=UIImage(contentsOfFile:url.path)}}
+    func load(_ source:URL){let access=source.startAccessingSecurityScopedResource(),target=url;busy=true
+        Task{defer{busy=false;if access{source.stopAccessingSecurityScopedResource()}}
+            if let bytes=await model.work({_ in
+                let data=try ImportFileAccess.read(source,limit:16*1024*1024)
+                guard let src=CGImageSourceCreateWithData(data as CFData,nil),let cg=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1024] as CFDictionary) else{throw BookError.invalid("图标图片无法解码")}
+                let pixels=1024
+                guard let ctx=CGContext(data:nil,width:pixels,height:pixels,bitsPerComponent:8,bytesPerRow:pixels*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{throw BookError.invalid("图标画布")}
+                ctx.setFillColor(red:1,green:1,blue:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:pixels,height:pixels))
+                let side=CGFloat(pixels),scale=max(side/CGFloat(cg.width),side/CGFloat(cg.height)),w=CGFloat(cg.width)*scale,h=CGFloat(cg.height)*scale
+                ctx.interpolationQuality = .high;ctx.draw(cg,in:CGRect(x:(side-w)/2,y:(side-h)/2,width:w,height:h))
+                let dataOut=NSMutableData()
+                guard let icon=ctx.makeImage(),let destination=CGImageDestinationCreateWithData(dataOut as CFMutableData,UTType.png.identifier as CFString,1,nil) else{throw BookError.invalid("图标编码")}
+                CGImageDestinationAddImage(destination,icon,nil);guard CGImageDestinationFinalize(destination) else{throw BookError.invalid("图标编码")}
+                let png=dataOut as Data;try png.write(to:target,options:.atomic);return png
+            }){image=UIImage(data:bytes);model.log("已生成自定义图标 PNG")}
+        }
+    }
 }
 struct AboutSettings:View {
-    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.1");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "101");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
+    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.2");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "102");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
 }
 struct AssetLibraryView:View {
     let model:Workspace
@@ -122,4 +161,16 @@ struct AssetChoice:View {
     @State private var assets:[LocalAsset]=[]
     @Environment(\.dismiss) private var dismiss
     var body:some View{List(assets.filter{$0.kind==kind}){a in Button(a.name){do{let data=try model.assets.bytes(a);selected(a,data);dismiss()}catch{model.error=String(describing:error)}}}.navigationTitle("从资源库选择").onAppear{do{assets=try model.assets.list()}catch{model.error=String(describing:error)}}}
+}
+
+struct LocalInboxView:View {
+    let model:Workspace
+    @State private var files:[URL]=[]
+    @State private var status=""
+    var body:some View{List{
+        Section{Button("刷新文件"){refresh()};Text("在系统文件 App 中打开「我的 iPhone → 书匠 → Import」，复制 TXT 或 EPUB 到此目录。返回书匠刷新并选择文件导入。").font(.caption)}
+        Section("可导入文件"){if files.isEmpty{Text("尚无文件").foregroundStyle(.secondary)};ForEach(files,id:\.self){url in Button{model.log("本机目录导入点击");Task{if let d=await model.importFile(url){status="已加入书库：\(d.title)"}}}label:{MenuRow(url.lastPathComponent,"doc.text")}.disabled(model.busy)}}
+        if !status.isEmpty{Section{Text(status)}}
+    }.navigationTitle("本机导入目录").onAppear{refresh()}}
+    func refresh(){do{try FileManager.default.createDirectory(at:model.inboxURL,withIntermediateDirectories:true);files=try FileManager.default.contentsOfDirectory(at:model.inboxURL,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles]).filter{["txt","epub"].contains($0.pathExtension.lowercased()) && (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true}.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}}catch{model.error=String(describing:error)}}
 }
