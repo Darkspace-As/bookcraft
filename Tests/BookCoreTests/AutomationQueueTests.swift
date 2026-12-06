@@ -55,6 +55,16 @@ import XCTest
         _=try store.save(store.undoEdit(draft));try await q.resume(batch.id);while try await q.runNext(batch.id) {}
         let output=try await q.outputs(batch.id);XCTAssertEqual(output.count,1);let result=try BookEngine.load(output[0]);XCTAssertTrue(result.chapters.last?.text.contains("新乙")==true);XCTAssertEqual(result.chapters.count,3)
     }
+    func testBatchResourceAuditWarnings() async throws {
+        let (root,_,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt);var files=try ZIP.read(BookEngine.export(book,as:.epub))
+        files["EPUB/style.css"]=Data("p{background:url(missing.png)}".utf8)
+        let raw=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        let source=root.appendingPathComponent("broken.epub");try raw.write(to:source)
+        let batch=try await q.enqueue([.file(source,nil)]);try await q.resume(batch.id);_ = try await q.runNext(batch.id)
+        let result=try await q.read(batch.id);XCTAssertEqual(result.jobs.first?.status,.completedWithWarnings);XCTAssertTrue(result.jobs.first?.warnings.contains("Resource audit: 1 missing references")==true)
+        let outputs=try await q.outputs(batch.id);XCTAssertEqual(try Data(contentsOf:outputs[0]),raw);XCTAssertEqual(try Data(contentsOf:source),raw)
+    }
     func testReusableSchemes() async throws {
         let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         let id=UUID(),scheme=try await q.saveScheme(name:"  典藏批量  ",templateID:id,output:.epub)

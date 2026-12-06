@@ -52,8 +52,20 @@ public enum StyleExtraction {
         for key in ["body.color","body.background-color"] {if let v=value(key),v.range(of:"^#[0-9a-f]{6}$",options:.regularExpression) != nil {if key=="body.color"{t.foreground=v}else{t.background=v};fields.append(key)}}
         if t.paragraphSpacing==nil,let v=value("p.margin") {let a=v.split(whereSeparator:{$0.isWhitespace});if a.count==4,a[0]=="0",a[1]=="0",a[3]=="0",a[2].hasSuffix("em"),let n=Double(a[2].dropLast(2)),(0...4).contains(n){t.paragraphSpacing=n;fields.append("p.margin")}}
         guard !fields.isEmpty else{throw BookError.unsupported("no unambiguous portable CSS fields")}
-        _=try t.css(embedded:nil);var d=BookDesign(),r=TemplateRecipe();d.typography=t;r.design=d
+        _=try t.css(embedded:nil);var d=BookDesign(),r=TemplateRecipe();d.typography=t;r.design=d;r.overlayTypography=true
         warnings.insert("不是 CSS 级联还原；未提取字体文件、图片、内联样式或复杂选择器")
         return ExtractedStyle(recipe:r,fields:fields.sorted(),warnings:warnings.sorted())
     }
+    /// Select only fields that were actually identified. The resulting component preserves all other settings.
+    public static func select(_ extracted:ExtractedStyle,fields:Set<String>)throws->TemplateRecipe {
+        guard !fields.isEmpty,fields.isSubset(of:Set(extracted.fields)),let source=extracted.recipe.design?.typography else{throw BookError.invalid("style selection")}
+        var t=Typography()
+        func keep<T>(_ key:String,_ kp:WritableKeyPath<Typography,T?>){if fields.contains(key){t[keyPath:kp]=source[keyPath:kp]}}
+        keep("body.font-family",\.font);keep("body.font-size",\.sizeEm);keep("body.font-weight",\.weight);keep("body.line-height",\.lineHeight)
+        keep("body.margin",\.marginEm);keep("body.letter-spacing",\.letterSpacingEm);keep("body.text-align",\.alignment);keep("p.text-indent",\.indent)
+        keep("p.margin-bottom",\.paragraphSpacing);keep("p.margin",\.paragraphSpacing);keep("h1.font-size",\.headingSizeEm);keep("h1.text-align",\.headingAlignment)
+        keep("body.color",\.foreground);keep("body.background-color",\.background)
+        var d=BookDesign(),r=TemplateRecipe();d.typography=t;r.design=d;r.overlayTypography=true;try TemplateEngine.validate(r);return r
+    }
+
 }

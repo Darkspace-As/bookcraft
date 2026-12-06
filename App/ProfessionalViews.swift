@@ -26,7 +26,7 @@ struct ProfessionalView:View {
         }
         if draft.format=="epub" {Section("资源") {NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{MenuRow("CSS 编辑","curlybraces","本地受控样式")};NavigationLink{ManagedImageList(context:context)}label:{MenuRow("图片资源管理","photo","插入、替换、重命名与安全删除")}}}
         Section("编辑历史") {LabeledContent("已应用操作",value:"\(draft.editorHistory?.cursor ?? 0) / \(draft.editorHistory?.operations.count ?? 0)");Button("撤销",systemImage:"arrow.uturn.backward"){Task{await context.undo(false)}}.disabled((draft.editorHistory?.cursor ?? 0)==0);Button("重做",systemImage:"arrow.uturn.forward"){Task{await context.undo(true)}}.disabled((draft.editorHistory?.cursor ?? 0)>=(draft.editorHistory?.operations.count ?? 0));Button("清除未应用历史",role:.destructive){clearing=true}.disabled((draft.editorHistory?.cursor ?? 0) != 0 || draft.editorHistory?.operations.isEmpty != false)}
-        Section("质量检查") {NavigationLink{StructureCheckView(context:context)}label:{MenuRow("结构与链接检查","checkmark.shield","目录、资源、锚点")}}
+        Section("质量检查") {NavigationLink{StructureCheckView(context:context)}label:{MenuRow("结构与链接检查","checkmark.shield","目录、资源、锚点")};NavigationLink{ResourceAuditView(model:context.model,draft:context.draft.wrappedValue)}label:{MenuRow("成品资源报告","doc.text.magnifyingglass","CSS、图片、字体与依赖")}}
     }.navigationTitle("高级工具").confirmationDialog("清除已经撤销的操作记录？",isPresented:$clearing,titleVisibility:.visible){Button("清除",role:.destructive){draft.editorHistory=nil;dirty=true}} }
 }
 struct ProfessionalChapters:View {

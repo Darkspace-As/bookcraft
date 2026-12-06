@@ -34,4 +34,19 @@ final class TemplateStoreTests: XCTestCase {
         let dir=try sandbox();defer{try? FileManager.default.removeItem(at:dir)};let p=ProjectStore(root:dir.appendingPathComponent("projects")),s=TemplateStore(root:dir.appendingPathComponent("templates"));var r=TemplateEngine.preset(.classic);r.design?.typography?.lineHeight=9;XCTAssertThrowsError(try s.save(name:"坏配置",kind:.complete,recipe:r));XCTAssertThrowsError(try s.save(name:" ",kind:.complete,recipe:TemplateRecipe()))
         let source=dir.appendingPathComponent("book.epub"),b=try BookEngine.parse(Data("正文".utf8),format:.txt);try BookEngine.export(b,as:.epub).write(to:source);let d=try p.importFile(source);r=TemplateRecipe();r.plan=TextPlan();let t=try s.save(name:"清洗",kind:.cleanup,recipe:r);XCTAssertThrowsError(try TemplateEngine.prepare(t,for:d,store:p));XCTAssertNil(try p.read(d.id).plan)
     }
+    func testSelectiveTypographyOverlayAndLegacyReplacement()throws {
+        let dir=try sandbox();defer{try? FileManager.default.removeItem(at:dir)};let store=TemplateStore(root:dir)
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt);var template=Template();template.indent=3;template.lineHeight=2
+        let extracted=try StyleExtraction.extract(BookEngine.parse(BookEngine.export(book,as:.epub,template:template),format:.epub))
+        let part=try StyleExtraction.select(extracted,fields:["p.text-indent"]);XCTAssertThrowsError(try StyleExtraction.select(extracted,fields:[]));XCTAssertThrowsError(try StyleExtraction.select(extracted,fields:["unknown"]))
+        let saved=try store.save(name:"局部缩进",kind:.typography,recipe:part),imported=try store.importArchive(store.export(saved));XCTAssertEqual(imported.recipe.overlayTypography,true)
+        var base=TemplateEngine.preset(.modern);base.design?.typography?.font = .sansSerif;base.design?.typography?.notes = .subtle
+        let result=try TemplateEngine.compose(base,components:[imported]);XCTAssertEqual(result.design?.typography?.indent,3);XCTAssertEqual(result.design?.typography?.lineHeight,1.8);XCTAssertEqual(result.design?.typography?.background,"#263237");XCTAssertEqual(result.design?.typography?.font,.sansSerif);XCTAssertEqual(result.design?.typography?.notes,.subtle);XCTAssertEqual(result.design?.frontPages?.first?.theme,.modern)
+        var legacy=part;legacy.overlayTypography=nil;let replaced=TemplateEngine.merge(base,legacy,kind:.typography);XCTAssertNil(replaced.design?.typography?.background);XCTAssertNil(replaced.design?.typography?.font)
+        // Explicit family selection clears prior embedded bytes; unrelated fields do not.
+        base.design?.fontData=Data([1,2,3]);base.design?.fontEmbeddingAuthorized=true;base.design?.typography?.font = .embedded
+        XCTAssertEqual(TemplateEngine.merge(base,part,kind:.typography).design?.fontData,Data([1,2,3]))
+        var chosen=part;chosen.design?.typography?.font = .serif;let family=TemplateEngine.merge(base,chosen,kind:.typography);XCTAssertNil(family.design?.fontData);XCTAssertNil(family.design?.fontEmbeddingAuthorized)
+    }
+
 }

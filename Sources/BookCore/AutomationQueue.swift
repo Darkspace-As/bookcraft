@@ -152,7 +152,15 @@ public actor AutomationQueue {
             if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
             if format == .txt && (d.design != nil || d.format == "epub") {j.warnings.append("TXT cannot retain EPUB styling, images or links.")}
             let book=try store.book(d),data=try BookEngine.export(book,as:format,allowLossy:options.allowLossy,design:format == .epub ? d.design:nil)
-            if format == .epub {_ = try BookEngine.parse(data,format:.epub)}
+            if format == .epub {
+                let output=try BookEngine.parse(data,format:.epub)
+                do {
+                    let audit=try ResourceAudit.inspect(output)
+                    if !audit.missing.isEmpty {j.warnings.append("Resource audit: \(audit.missing.count) missing references")}
+                    if !audit.unlisted.isEmpty {j.warnings.append("Resource audit: \(audit.unlisted.count) unlisted references")}
+                    if audit.coverageLimited {j.warnings.append("Resource audit coverage limited: \(audit.limitations.count) notices")}
+                } catch {j.warnings.append("Resource audit could not complete; review output manually")}
+            }
             let name=Self.outputName(d.title,format:format);try fm.createDirectory(at:out,withIntermediateDirectories:true);try data.write(to:out.appendingPathComponent(name),options:.atomic)
             j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
         } catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}

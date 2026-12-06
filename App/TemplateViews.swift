@@ -44,6 +44,7 @@ struct TemplateEditor:View {
     var style:Binding<Typography>{Binding(get:{recipe.design?.typography ?? Typography()},set:{v in var d=recipe.design ?? BookDesign();d.typography=v;recipe.design=d})}
     var body:some View {List {
         Section("基本信息"){TextField("模板名称",text:$name);LabeledContent("类型",value:kind.label);if let existing{LabeledContent("版本",value:String(existing.revision))}}
+        if kind == .typography {Section("应用方式"){Toggle("仅覆盖已设置的字段",isOn:Binding(get:{recipe.overlayTypography==true},set:{recipe.overlayTypography=$0}));Text("启用后，未设置的参数保持目标项目原样；关闭则替换整组正文配置。 ").font(.caption).foregroundStyle(.secondary)}}
         Section("配置") {
             if kind == .complete || kind == .frontPages {NavigationLink{FrontPagesView(design:design)}label:{MenuRow("扉页","doc.richtext")}}
             if kind == .complete || kind == .cover {NavigationLink{CoverView(design:design)}label:{MenuRow("封面","photo")}}
@@ -75,9 +76,9 @@ struct ApplyTemplateView:View {
 
 struct ExtractStyleView:View {
     let model:Workspace;let draft:ProjectDraft
-    @State private var extracted:ExtractedStyle?;@State private var name="";@State private var saved=false
+    @State private var extracted:ExtractedStyle?;@State private var name="";@State private var saved=false;@State private var selected=Set<String>()
     var body:some View {List {
-        Section {Button("分析原书排版",systemImage:"text.magnifyingglass"){let d=draft;Task{extracted=await model.work{try StyleExtraction.extract($0.book(d))};saved=false}};Text("仅提取可移植的简单 CSS 参数，不复制书籍内容或字体资源。 ").font(.caption).foregroundStyle(.secondary)}
-        if let extracted {Section("识别到的参数"){ForEach(extracted.fields,id:\.self){Text($0)}};Section("提取限制"){ForEach(extracted.warnings,id:\.self){Text($0).font(.caption)}};Section("保存为正文排版子模板"){TextField("模板名称",text:$name);Button(saved ? "已保存":"保存模板"){let n=name,r=extracted.recipe,store=model.templates;Task{if await model.work({_ in try store.save(name:n,kind:.typography,recipe:r)}) != nil{saved=true}}}.disabled(saved || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
+        Section {Button("分析原书排版",systemImage:"text.magnifyingglass"){let d=draft;Task{extracted=await model.work{try StyleExtraction.extract($0.book(d))};selected=Set(extracted?.fields ?? []);saved=false}};Text("仅提取可移植的简单 CSS 参数，不复制书籍内容或字体资源。 ").font(.caption).foregroundStyle(.secondary)}
+        if let extracted {Section("选择要复用的参数"){ForEach(extracted.fields,id:\.self){field in Toggle(field,isOn:Binding(get:{selected.contains(field)},set:{if $0{selected.insert(field)}else{selected.remove(field)};saved=false}))};Text("未选择的字段不会覆盖目标项目。 ").font(.caption)};Section("提取限制"){ForEach(extracted.warnings,id:\.self){Text($0).font(.caption)}};Section("保存为正文排版子模板"){TextField("模板名称",text:$name);Button(saved ? "已保存":"保存模板"){let n=name,fields=selected,store=model.templates;Task{if await model.work({_ in let r=try StyleExtraction.select(extracted,fields:fields);return try store.save(name:n,kind:.typography,recipe:r)}) != nil{saved=true}}}.disabled(saved || selected.isEmpty || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
     }.navigationTitle("提取排版模板")}
 }

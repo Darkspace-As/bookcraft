@@ -21,6 +21,15 @@ public struct Typography: Codable, Sendable {
     public var background: String? = nil
     public var notes: NoteStyle? = nil
     public init() {}
+    func overlay(_ incoming:Typography)->Typography {
+        var t=self
+        t.font=incoming.font ?? t.font;t.sizeEm=incoming.sizeEm ?? t.sizeEm;t.weight=incoming.weight ?? t.weight
+        t.lineHeight=incoming.lineHeight ?? t.lineHeight;t.indent=incoming.indent ?? t.indent;t.paragraphSpacing=incoming.paragraphSpacing ?? t.paragraphSpacing
+        t.marginEm=incoming.marginEm ?? t.marginEm;t.letterSpacingEm=incoming.letterSpacingEm ?? t.letterSpacingEm;t.alignment=incoming.alignment ?? t.alignment
+        t.headingAlignment=incoming.headingAlignment ?? t.headingAlignment;t.headingSizeEm=incoming.headingSizeEm ?? t.headingSizeEm
+        t.foreground=incoming.foreground ?? t.foreground;t.background=incoming.background ?? t.background;t.notes=incoming.notes ?? t.notes
+        return t
+    }
     func css(embedded: String?) throws -> String {
         for (value, range) in [(sizeEm,0.5...3),(lineHeight,1...3),(indent,0...8),(paragraphSpacing,0...4),(marginEm,0...4),(letterSpacingEm,-0.1...0.5),(headingSizeEm,0.7...3)] {
             if let value, !value.isFinite || !range.contains(value) { throw BookError.invalid("typography range") }

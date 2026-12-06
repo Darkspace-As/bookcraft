@@ -56,3 +56,34 @@ extension EPUBStructureTests {
         XCTAssertThrowsError(try EPUBStructure.editImage(original,operation:.renameImage(path:"EPUB/pic.png",name:"wrong.jpg")))
     }
 }
+
+extension EPUBStructureTests {
+    func testCSSReferencesAndReadOnlyReport()throws {
+        let b=try fixture()
+        var f=b.resources
+        f["EPUB/style.css"]=Data(#"/* url(fake.png) */ p{background:url('pic.png');content:"url(fake2.png)"} @import "missing.css"; h1{background:URL(missing.png)}"#.utf8)
+        let changed=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+f.keys.filter{$0 != "mimetype"}.sorted().map{($0,f[$0]!)}),format:.epub)
+        let report=try ResourceAudit.inspect(changed)
+        XCTAssertEqual(report.missing,["EPUB/style.css → EPUB/missing.css","EPUB/style.css → EPUB/missing.png"])
+        XCTAssertFalse(report.candidates.contains("EPUB/pic.png"));XCTAssertEqual(changed.resources,f)
+    }
+    func testConservativeCSSAndCandidateCoverage()throws {
+        let simple=try ResourceAudit.cssReferences(#"@import url('style.css');p{background:url(../images/pic.png)}"#)
+        XCTAssertEqual(simple.links,["style.css","../images/pic.png"]);XCTAssertFalse(simple.limited)
+        XCTAssertTrue(try ResourceAudit.cssReferences(#"p{background:u\72l(pic.png)}"#).limited)
+        XCTAssertTrue(try ResourceAudit.cssReferences("p{background:url(").limited)
+    }
+    func testCommentBubbleAndUnlistedResourceReport()throws {
+        let b=try fixture();var f=b.resources
+        let svg=Data("<svg xmlns=\"http://www.w3.org/2000/svg\"><text>1</text></svg>".utf8)
+        f["EPUB/bubble.svg"]=svg;f["EPUB/unused.png"]=f["EPUB/pic.png"]!;f["EPUB/loose.png"]=f["EPUB/pic.png"]!
+        f["EPUB/book.opf"]=Data(String(decoding:f["EPUB/book.opf"]!,as:UTF8.self).replacingOccurrences(of:"</manifest>",with:"<item id=\"bubble\" href=\"bubble.svg\" media-type=\"image/svg+xml\"/><item id=\"unused\" href=\"unused.png\" media-type=\"image/png\"/></manifest>").utf8)
+        f["EPUB/c1.xhtml"]=Data(String(decoding:f["EPUB/c1.xhtml"]!,as:UTF8.self).replacingOccurrences(of:"<a href=\"#note\">注</a>",with:"<a href=\"#note\"><img src=\"bubble.svg\" alt=\"段评\"/></a>").replacingOccurrences(of:"</aside>",with:"<img src=\"loose.png\" srcset=\"pic.png 2x\" alt=\"图\"/></aside>").utf8)
+        let input=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+f.keys.filter{$0 != "mimetype"}.sorted().map{($0,f[$0]!)}),format:.epub)
+        let report=try ResourceAudit.inspect(input)
+        XCTAssertEqual(report.unlisted,["EPUB/c1.xhtml → EPUB/loose.png"]);XCTAssertEqual(report.candidates,["EPUB/unused.png"])
+        XCTAssertTrue(report.coverageLimited);XCTAssertTrue(report.missing.isEmpty);XCTAssertEqual(input.resources["EPUB/bubble.svg"],svg)
+        XCTAssertTrue(try ProfessionalEditor.validate(input).errors.isEmpty)
+    }
+
+}

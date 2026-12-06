@@ -5,6 +5,8 @@ public struct TemplateRecipe: Codable, Sendable {
     public var design: BookDesign? = nil
     public var plan: TextPlan? = nil
     public var output: BookFormat? = nil
+    /// For typography components only: nil fields preserve the receiving configuration.
+    public var overlayTypography: Bool? = nil
     public init() {}
 }
 public struct TemplateRevision: Codable, Sendable, Identifiable {
@@ -34,11 +36,11 @@ public struct TemplateApplication: Sendable {
 }
 public enum TemplateEngine {
     public static func component(_ recipe: TemplateRecipe, kind: TemplateKind) -> TemplateRecipe {
-        if kind == .complete { return recipe }
+        if kind == .complete { var r=recipe;r.overlayTypography=nil;return r }
         var out=TemplateRecipe(), d=BookDesign()
         switch kind {
         case .complete: break
-        case .typography: d.typography=recipe.design?.typography; d.fontData=recipe.design?.fontData; d.fontEmbeddingAuthorized=recipe.design?.fontEmbeddingAuthorized; out.design=d
+        case .typography: d.typography=recipe.design?.typography; d.fontData=recipe.design?.fontData; d.fontEmbeddingAuthorized=recipe.design?.fontEmbeddingAuthorized; out.design=d;out.overlayTypography=recipe.overlayTypography
         case .frontPages: d.frontPages=recipe.design?.frontPages; out.design=d
         case .cover: d.coverImage=recipe.design?.coverImage; out.design=d
         case .info: d.infoPage=recipe.design?.infoPage; out.design=d
@@ -52,7 +54,18 @@ public enum TemplateEngine {
         var r=base, d=base.design ?? BookDesign()
         switch kind {
         case .complete: break
-        case .typography: d.typography=part.design?.typography; d.fontData=part.design?.fontData; d.fontEmbeddingAuthorized=part.design?.fontEmbeddingAuthorized; r.design=d
+        case .typography:
+            if part.overlayTypography==true {
+                if let incoming=part.design?.typography {
+                    d.typography=(d.typography ?? Typography()).overlay(incoming)
+                    if let font=incoming.font,font != .embedded {d.fontData=nil;d.fontEmbeddingAuthorized=nil}
+                }
+                if let data=part.design?.fontData,part.design?.typography?.font == nil || part.design?.typography?.font == .embedded {
+                    d.fontData=data;d.fontEmbeddingAuthorized=part.design?.fontEmbeddingAuthorized
+                    var t=d.typography ?? Typography();t.font = .embedded;d.typography=t
+                }
+            } else {d.typography=part.design?.typography;d.fontData=part.design?.fontData;d.fontEmbeddingAuthorized=part.design?.fontEmbeddingAuthorized}
+            r.design=d
         case .frontPages: d.frontPages=part.design?.frontPages; r.design=d
         case .cover: d.coverImage=part.design?.coverImage; r.design=d
         case .info: d.infoPage=part.design?.infoPage; r.design=d
