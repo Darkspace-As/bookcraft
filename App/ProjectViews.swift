@@ -9,12 +9,20 @@ struct ProjectView:View {
     @State private var dirty=false
     @State private var deleting=false
     @State private var discarding=false
+    @State private var recovery:ProjectDraft?
+    @State private var recoveryChecked=false
+    @State private var recovering=false
+    @State private var checkpointTask:Task<Void,Never>?
+    @State private var checkpointStatus=""
+    @Environment(\.scenePhase) private var scenePhase
+    // Sorted encoding ensures repeated view evaluations do not restart the debounce.
+    var recoveryKey:Data? {guard dirty,recoveryChecked else{return nil};let e=JSONEncoder();e.outputFormatting=[.sortedKeys];return try? e.encode(draft)}
     @Environment(\.dismiss) private var dismiss
     init(model:Workspace,initial:ProjectDraft) { self.model=model;_draft=State(initialValue:initial) }
     var body:some View {
         List {
-            Section { VStack(alignment:.leading,spacing:8) { Text(draft.title).font(.title2.bold()); Text("\(draft.format.uppercased()) · \(book?.chapters.count ?? 0) 个文档").font(.subheadline).foregroundStyle(.secondary); if dirty { Text("有未保存的修改").font(.caption).foregroundStyle(.orange) } }.padding(.vertical,8) }
-            Section("模板") { NavigationLink { ApplyTemplateView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("应用模板","rectangle.stack","默认模板、组合与保存") } }
+            Section { VStack(alignment:.leading,spacing:8) { Text(draft.title).font(.title2.bold()); Text("\(draft.format.uppercased()) · \(book?.chapters.count ?? 0) 个文档").font(.subheadline).foregroundStyle(.secondary); if dirty { Text("有未保存的修改").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary) } }.padding(.vertical,8) }
+            Section("模板") { NavigationLink { ApplyTemplateView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("应用模板","rectangle.stack","默认模板、组合与保存") };if draft.format=="epub"{NavigationLink{ExtractStyleView(model:model,draft:draft)}label:{MenuRow("提取原书排版","text.magnifyingglass","保存为排版子模板")}} }
             Section("编辑") {
                 NavigationLink { MetadataView(draft:$draft,dirty:$dirty) } label:{ MenuRow("书籍资料","info.circle","书名、作者") }
                 NavigationLink { ContentView(draft:$draft,dirty:$dirty,model:model,book:book) } label:{ MenuRow("内容管理","list.bullet.rectangle","章节、正文、智能整理") }
@@ -28,13 +36,18 @@ struct ProjectView:View {
         }.navigationTitle("电子书编辑").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(dirty)
         .toolbar { if dirty { ToolbarItem(placement:.topBarLeading){Button("返回"){discarding=true}} };ToolbarItem(placement:.topBarTrailing){Button("保存") { Task { await save() } }.disabled(!dirty || model.busy)} }
-        .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){model.unsavedProject=nil;dismiss()};Button("取消",role:.cancel){}}
-        .task { await reload() }
+        .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){discard()};Button("取消",role:.cancel){}}
+        .task { if !recoveryChecked {let id=draft.id;do{recovery=try model.store.recovery(id);recovering=recovery != nil}catch{model.error="恢复草稿读取失败：\(error)"};recoveryChecked=true};await reload() }
+        .confirmationDialog("发现未提交的恢复草稿",isPresented:$recovering,titleVisibility:.visible){Button("恢复编辑"){if let recovery{draft=recovery;dirty=true;checkpointStatus="已恢复草稿";Task{await reload()}}};Button("丢弃恢复稿",role:.destructive){do{try model.store.discardRecovery(draft.id);recovery=nil}catch{model.error=String(describing:error)}}}
+        .onChange(of:recoveryKey){checkpointTask?.cancel();guard dirty else{return};checkpointTask=Task{try? await Task.sleep(for:.milliseconds(650));guard !Task.isCancelled,dirty else{return};writeCheckpoint()}}
+        .onChange(of:scenePhase){if scenePhase != .active,dirty {checkpointTask?.cancel();writeCheckpoint()}}
         .onChange(of:dirty){model.unsavedProject=dirty ? draft.id:nil}
         .confirmationDialog("删除本地项目？原始外部文件不受影响。",isPresented:$deleting,titleVisibility:.visible) { Button("删除",role:.destructive) { let id=draft.id;Task { if await model.work({try $0.delete(id);return true}) == true { model.projects.removeAll{$0.id==id};model.unsavedProject=nil;dismiss() } } } }
     }
+    func writeCheckpoint(){guard dirty else{return};do{try model.store.checkpoint(draft);checkpointStatus="恢复草稿已保存（尚未正式提交）"}catch{checkpointStatus="恢复草稿未保存：\(error)"}}
+    func discard(){checkpointTask?.cancel();do{try model.store.discardRecovery(draft.id);model.unsavedProject=nil;dirty=false;dismiss()}catch{model.error=String(describing:error)}}
     func reload() async { let d=draft;if let b=await model.work({try $0.book(d)}) { book=b } }
-    func save() async { let d=draft;if let saved=await model.work({try $0.save(d)}) { draft=saved;dirty=false;model.upsert(saved);await reload() } }
+    func save() async { checkpointTask?.cancel();let d=draft;if let saved=await model.work({try $0.save(d)}) { draft=saved;dirty=false;model.upsert(saved);await reload() } }
 }
 struct MetadataView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool

@@ -2,12 +2,35 @@ import Foundation
 
 /// Builds a resource-backed, sanitized preview, not a general-purpose EPUB browser.
 /// No original scripts, arbitrary CSS, remote links or remote images are executed.
+public struct PreviewDestination:Sendable,Equatable {
+    public let page:Int
+    public let fragment:String?
+}
 public enum PreviewRenderer {
-    public static func html(book:Book, page:Int, design:BookDesign?) throws -> String {
+    public static func destination(_ url:URL,book:Book) -> PreviewDestination? {
+        guard url.scheme=="bookcraft-preview",url.host=="page",url.user==nil,url.password==nil,url.port==nil,url.query==nil,let page=Int(url.path.dropFirst()),book.documentPaths.indices.contains(page) else{return nil}
+        let fragment=url.fragment?.removingPercentEncoding ?? url.fragment
+        if let fragment {
+            guard fragment.utf8.count<=256,let data=book.resources[book.documentPaths[page]],data.count<=512*1024,let root=try? XMLReader.parse(data),let body=root.all("body").first,hasAnchor(body,fragment) else{return nil}
+        }
+        return PreviewDestination(page:page,fragment:fragment)
+    }
+    private static func hasAnchor(_ node:XMLNode,_ id:String)->Bool {
+        if ["script","style","iframe","object","embed","form","svg","math","audio","video","base","meta","link"].contains(node.name.lowercased()){return false}
+        return (node.attrs["id"] ?? node.attrs["xml:id"])==id || node.children.contains{hasAnchor($0,id)}
+    }
+    public static func html(book:Book, page:Int, design:BookDesign?, anchor:String?=nil) throws -> String {
         guard book.chapters.indices.contains(page) else { throw BookError.invalid("preview page") }
         var typography=design?.typography ?? Typography()
-        if typography.font == .embedded { typography.font = .serif }
-        let css=try typography.css(embedded:nil),chapter=book.chapters[page]
+        var embedded:String?=nil
+        if typography.font == .embedded || (typography.font == nil && design?.fontData != nil) {
+            if design?.fontEmbeddingAuthorized==true,let data=design?.fontData,data.count<=4*1024*1024,data.count>=12 {
+                let media=data.starts(with:[0,1,0,0]) ? "font/ttf" : data.starts(with:Data("OTTO".utf8)) ? "font/otf" : data.starts(with:Data("wOF2".utf8)) ? "font/woff2" : nil
+                if let media {embedded="data:\(media);base64,\(data.base64EncodedString())";typography.font = .embedded}
+            }
+            if embedded==nil {typography.font = .serif}
+        }
+        let css=try typography.css(embedded:embedded),chapter=book.chapters[page]
         var content:String,cls="",notice=""
         let pages=design?.frontPages ?? []
         if book.documentPaths.indices.contains(page),let data=book.resources[book.documentPaths[page]],data.count<=512*1024 {
@@ -16,7 +39,7 @@ public enum PreviewRenderer {
             var budget=4*1024*1024
             content=try renderParts(body,book:book,path:path,budget:&budget)
             cls=className(body.attrs["class"])
-            notice="<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；原书 CSS、嵌入字体和跨章链接未还原。</p>"
+            notice="<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；跨文档链接可导航；原书 CSS 未完全还原。</p>"
         } else {
             let limited=String(chapter.text.prefix(30_000))
             content=try limited.components(separatedBy:"\n").enumerated().map { index,line in
@@ -26,7 +49,8 @@ public enum PreviewRenderer {
             cls=pages.indices.contains(page) ? "bc-page bc-\((pages[page].theme ?? .classic).rawValue)" : ""
             notice="<p class=\"bc-preview-notice\">文字预览，最多 30,000 字符。</p>"
         }
-        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css).bc-preview-notice{font:12px sans-serif;color:#777;text-indent:0;}a{overflow-wrap:anywhere}</style></head><body class=\"\(cls)\">\(content)\(notice)</body></html>"
+        if let anchor,anchor.utf8.count<=256 {content="<p class=\"bc-preview-notice\"><a href=\"#\(try BookEngine.escape(anchor))\">定位到目标段落 / 脚注</a></p>"+content}
+        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css).bc-preview-notice{font:12px sans-serif;color:#777;text-indent:0;}a{overflow-wrap:anywhere}</style></head><body class=\"\(cls)\">\(content)\(notice)</body></html>"
     }
     private static func className(_ raw:String?)->String {
         let known=Set(["bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule","noteref","footnote"])
@@ -59,7 +83,17 @@ public enum PreviewRenderer {
         if let id=node.attrs["id"] ?? node.attrs["xml:id"],id.utf8.count<=256 {attrs += " id=\"\(try BookEngine.escape(id))\""}
         let cls=className(node.attrs["class"]);if !cls.isEmpty {attrs += " class=\"\(cls)\""}
         if let role=node.attrs["role"], ["doc-noteref","doc-footnote"].contains(role) {attrs += " role=\"\(role)\""}
-        if tag=="a",let href=node.attrs["href"],href.hasPrefix("#"),href.utf8.count<=512 {attrs += " href=\"\(try BookEngine.escape(href))\""}
+        if tag=="a",let href=node.attrs["href"],href.utf8.count<=512 {
+            if href.hasPrefix("#") {attrs += " href=\"\(try BookEngine.escape(href))\""}
+            else {
+                let parts=href.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false)
+                if let file=parts.first,let target=try? BookEngine.path(String(file),relativeTo:path),let page=book.documentPaths.firstIndex(of:target) {
+                    var url=URLComponents();url.scheme="bookcraft-preview";url.host="page";url.path="/\(page)"
+                    if parts.count==2{url.fragment=String(parts[1]).removingPercentEncoding}
+                    if let link=url.url,PreviewRenderer.destination(link,book:book) != nil {attrs += " href=\"\(try BookEngine.escape(link.absoluteString))\""}
+                }
+            }
+        }
         if tag=="img" {
             let alt=try BookEngine.escape(node.attrs["alt"] ?? "图片")
             guard let src=node.attrs["src"],let target=try? BookEngine.path(src,relativeTo:path),let image=book.resources[target],image.count<=2*1024*1024,image.count<=budget else {return "<span>[\(alt)：未预览]</span>"}

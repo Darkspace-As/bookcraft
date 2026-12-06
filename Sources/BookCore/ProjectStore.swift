@@ -64,6 +64,27 @@ public struct ProjectStore: Sendable {
         guard data.count<=96*1024*1024 else { throw BookError.limit("project draft") }
         try data.write(to:manifest(d.id),options:.atomic)
     }
+    private func recoveryURL(_ id:UUID) -> URL { folder(id).appendingPathComponent("recovery.json") }
+    /// A checkpoint is not a committed project; it may contain temporarily invalid form values.
+    public func checkpoint(_ draft:ProjectDraft) throws {
+        let current=try read(draft.id)
+        guard current.modified==draft.modified,current.filename==draft.filename,current.format==draft.format,current.encoding==draft.encoding else {throw BookError.conflict}
+        let data=try JSONEncoder().encode(draft)
+        guard data.count<=32*1024*1024 else {throw BookError.limit("recovery draft")}
+        try data.write(to:recoveryURL(draft.id),options:.atomic)
+    }
+    public func recovery(_ id:UUID) throws -> ProjectDraft? {
+        let current=try read(id),url=recoveryURL(id)
+        guard fm.fileExists(atPath:url.path) else {return nil}
+        let d=try JSONDecoder().decode(ProjectDraft.self,from:AutomationQueue.readBounded(url,limit:32*1024*1024))
+        guard d.id==id,d.filename==current.filename,d.format==current.format,d.encoding==current.encoding else {throw BookError.invalid("recovery identity")}
+        guard d.modified==current.modified else {return nil}
+        return d
+    }
+    public func discardRecovery(_ id:UUID) throws {
+        _=try read(id);let url=recoveryURL(id)
+        if fm.fileExists(atPath:url.path) {try fm.removeItem(at:url)}
+    }
     public func save(_ draft: ProjectDraft) throws -> ProjectDraft {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
@@ -73,7 +94,7 @@ public struct ProjectStore: Sendable {
         guard old.modified==draft.modified else {throw BookError.conflict}
         let candidate=try book(draft)
         if let design=draft.design { _=try BookEngine.export(candidate,as:.epub,design:design) }
-        var d=draft; d.modified=Date(); try write(d); return d
+        var d=draft; d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
     }
     public func book(_ d: ProjectDraft) throws -> Book {
         let url=try source(d)

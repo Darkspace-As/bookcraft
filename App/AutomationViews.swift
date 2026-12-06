@@ -12,23 +12,23 @@ import BookCore
     var initialized=false
     private var task:Task<Void,Never>?
     init(engine:AutomationQueue){self.engine=engine}
-    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{error=String(describing:error);initialized=false}}
-    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{error=String(describing:error)}}
+    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{self.error=String(describing:error);initialized=false}}
+    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{self.error=String(describing:error)}}
     func enqueue(_ inputs:[JobInput],template:TemplateRevision?,options:AutomationOptions) async -> AutomationBatch? {
-        do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{error=String(describing:error);return nil}
+        do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{self.error=String(describing:error);return nil}
     }
     func start(_ id:UUID){guard runningID==nil else{return};runningID=id
-        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{error=String(describing:error);try? await engine.pause(id);await refresh()} }
+        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{self.error=String(describing:error);try? await engine.pause(id);await refresh()} }
     }
-    func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{error=String(describing:error)}}
-    func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{error=String(describing:error)}}
-    func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{error=String(describing:error)}}
-    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{error=String(describing:error)}}
-    func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{error=String(describing:error)}}
-    func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{error=String(describing:error)}}
-    func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{error=String(describing:error);return []}}
-    func archiveURL(_ id:UUID) async -> URL? {do{return try await engine.archiveOutputs(id)}catch{error=String(describing:error);return nil}}
-    func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{error=String(describing:error);return nil}}
+    func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{self.error=String(describing:error)}}
+    func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{self.error=String(describing:error)}}
+    func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{self.error=String(describing:error)}}
+    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{self.error=String(describing:error)}}
+    func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{self.error=String(describing:error)}}
+    func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{self.error=String(describing:error)}}
+    func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{self.error=String(describing:error);return []}}
+    func archiveURL(_ id:UUID) async -> URL? {do{return try await engine.archiveOutputs(id)}catch{self.error=String(describing:error);return nil}}
+    func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{self.error=String(describing:error);return nil}}
 }
 
 struct AutomationHome:View {

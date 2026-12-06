@@ -72,3 +72,12 @@ struct ApplyTemplateView:View {
     var body:some View {List{Section{Toggle("确认本次字体嵌入授权",isOn:$fontRights);if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){draft=a.draft;dirty=true;application=nil}}};Section{NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.capture(draft),name:draft.title+" 排版")}label:{MenuRow("将当前项目配置保存为模板","square.and.arrow.down")}}}.navigationTitle("应用模板").task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}.onChange(of:fontRights){application=nil}}
     func prepare(_ t:TemplateRevision){let d=draft,rights=fontRights;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0,confirmFont:rights)}}}
 }
+
+struct ExtractStyleView:View {
+    let model:Workspace;let draft:ProjectDraft
+    @State private var extracted:ExtractedStyle?;@State private var name="";@State private var saved=false
+    var body:some View {List {
+        Section {Button("分析原书排版",systemImage:"text.magnifyingglass"){let d=draft;Task{extracted=await model.work{try StyleExtraction.extract($0.book(d))};saved=false}};Text("仅提取可移植的简单 CSS 参数，不复制书籍内容或字体资源。 ").font(.caption).foregroundStyle(.secondary)}
+        if let extracted {Section("识别到的参数"){ForEach(extracted.fields,id:\.self){Text($0)}};Section("提取限制"){ForEach(extracted.warnings,id:\.self){Text($0).font(.caption)}};Section("保存为正文排版子模板"){TextField("模板名称",text:$name);Button(saved ? "已保存":"保存模板"){let n=name,r=extracted.recipe,store=model.templates;Task{if await model.work({_ in try store.save(name:n,kind:.typography,recipe:r)}) != nil{saved=true}}}.disabled(saved || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
+    }.navigationTitle("提取排版模板")}
+}

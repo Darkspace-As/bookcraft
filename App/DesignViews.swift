@@ -24,7 +24,7 @@ struct FrontPagesView:View {
 private extension Array { subscript(safe index:Int)->Element? { indices.contains(index) ? self[index] : nil } }
 struct FrontPageForm:View {
     @Binding var page:FrontPage
-    var body:some View { Form { Section("风格") { Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0})) };Section("文字") { TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0})) };NavigationLink("主题示意") { ThemePreview(theme:page.theme ?? .classic) } }.navigationTitle("扉页设置") }
+    var body:some View { Form { Section("风格") { Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0})) };Section("文字") { TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0})) };NavigationLink("组件布局") { FrontLayoutView(page:$page) };NavigationLink("主题示意") { ThemePreview(theme:page.theme ?? .classic) } }.navigationTitle("扉页设置") }
 }
 struct CoverView:View {
     @Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
@@ -69,3 +69,13 @@ struct LayoutView:View {
 }
 private enum AssetRead { static func read(_ url:URL)throws->Data {let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=16*1024*1024 else {throw BookError.limit("asset size")};let data=try Data(contentsOf:url);guard data.count<=16*1024*1024 else {throw BookError.limit("asset size")};return data} }
 private extension View {func assetError(_ error:Binding<String?>)->some View{alert("无法读取资源",isPresented:Binding(get:{error.wrappedValue != nil},set:{if !$0{error.wrappedValue=nil}})){Button("好",role:.cancel){error.wrappedValue=nil}}message:{Text(error.wrappedValue ?? "")}}}
+
+struct FrontLayoutView:View {
+    @Binding var page:FrontPage
+    var components:[FrontComponent] {page.components ?? FrontComponent.allCases}
+    var body:some View {List {
+        Section("组件顺序"){ForEach(components,id:\.self){component in Text(label(component))}.onMove{from,to in var order=components;order.move(fromOffsets:from,toOffset:to);page.components=order};Button("恢复默认顺序"){page.components=nil}}
+        Section("布局"){NumberSetting(title:"顶部及底部留白 (%)",value:$page.verticalPadding,fallback:12,range:0...40,step:1);NumberSetting(title:"书名字号 (em)",value:$page.titleSize,fallback:1.2,range:0.7...3,step:0.1);Picker("文字对齐",selection:Binding(get:{page.textAlignment ?? .center},set:{page.textAlignment=$0})){Text("左对齐").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("右对齐").tag(BookCore.TextAlignment.right)};Text("应用到实际导出扉页；主题示意不是自定义布局的完整预览。 ").font(.caption)}
+    }.navigationTitle("组件布局").toolbar{EditButton()}}
+    func label(_ item:FrontComponent)->String{switch item{case .title:"书名";case .divider:"分隔线";case .subtitle:"副标题";case .author:"作者";case .imprint:"收藏文字"}}
+}

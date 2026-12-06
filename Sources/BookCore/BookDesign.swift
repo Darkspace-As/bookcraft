@@ -41,7 +41,12 @@ public struct Typography: Codable, Sendable {
         return css
     }
 }
+public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint }
 public struct FrontPage: Codable, Sendable {
+    public var components: [FrontComponent]? = nil
+    public var verticalPadding: Double? = nil
+    public var titleSize: Double? = nil
+    public var textAlignment: TextAlignment? = nil
     public var theme: PageTheme? = nil
     public var subtitle: String? = nil
     public var imprint: String? = nil
@@ -171,7 +176,22 @@ public enum DesignEngine {
         let title=try BookEngine.escape(book.title), author=try BookEngine.escape(book.author)
         for (i,p) in pages.enumerated() {
             let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
-            try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"><h1>\(title)</h1>\(p.divider==false ? "" : "<hr class=\"bc-rule\"/>")<p>\(subtitle)</p>\(p.showAuthor==false || author.isEmpty ? "" : "<p>\(author)</p>")<p>\(imprint)</p></body>")
+            let order=p.components ?? FrontComponent.allCases, padding=p.verticalPadding ?? 12, size=p.titleSize ?? 1.2
+            guard Set(order).count==order.count,order.contains(.title),padding.isFinite,(0...40).contains(padding),size.isFinite,(0.7...3).contains(size) else {throw BookError.invalid("front page layout")}
+            let align=p.textAlignment?.rawValue ?? "center"
+            let titleStyle=p.titleSize == nil && p.textAlignment == nil ? "" : " style=\"font-size:\(size)em;text-align:\(align)\""
+            let textStyle=p.textAlignment == nil ? "" : " style=\"text-align:\(align)\""
+            let bodyStyle=p.verticalPadding == nil && p.textAlignment == nil ? "" : " style=\"padding:\(padding)% 5%;text-align:\(align)\""
+            let elements=order.map { component -> String in
+                switch component {
+                case .title:return "<h1\(titleStyle)>\(title)</h1>"
+                case .divider:return p.divider==false ? "" : "<hr class=\"bc-rule\"/>"
+                case .subtitle:return "<p\(textStyle)>\(subtitle)</p>"
+                case .author:return p.showAuthor==false || author.isEmpty ? "" : "<p\(textStyle)>\(author)</p>"
+                case .imprint:return "<p\(textStyle)>\(imprint)</p>"
+                }
+            }.joined()
+            try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"\(bodyStyle)>\(elements)</body>")
         }
         var replacedCover:String?=nil
         if let cover=design.coverImage {
