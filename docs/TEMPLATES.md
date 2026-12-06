@@ -22,3 +22,7 @@ schemaVersion、模板 ID、revision、name、kind、settings、assets hash、�
 ## V0.5 实现基线
 
 TemplateStore 使用原子 JSON catalog（schemaVersion 1），完整模板与 typography/frontPages/cover/info/cleanup/output 六类子模板，版本递增、默认 ID 追踪最新版、复制或导入生成新 ID。组合复制各类别值的快照而非实时引用，已组合模板不受子模板后续修改影响。完整模板替换项目 design/plan/output；子模板替换指定类别；其他字段保留。项目记录最近应用模板 ID 和 revision，并保存已解析配置，后续手动编辑不修改模板。变量白名单在应用时单次展开，导出由既有 XML 转义处理。应用前验证实际源并展示整理报告，UI 确认后更新草稿，显式保存。字体数据导入和应用需再次声明授权。完整模板可含资源及正文相关私密信息，仅按用户操作分享。V0.6 将接入自动执行与批量任务的冻结快照。详见 V0.5.md 及 V0.8_BACKLOG.md。
+
+## V0.6 自动化实现基线
+
+AutomationQueue actor 采用每批原子 JSON manifest 与每本独立目录；入队时复制文件或已保存项目，冻结完整模板 revision 和输出/确认选项。未设置模板则使用项目配置；输出覆盖 > 模板/项目偏好 > EPUB。默认模板在一键/批量配置页预选；常用自动化方案独立保存模板 ID 与输出格式，风险确认每次重设。Worker 串行，使用 TemplateEngine.prepare / ProjectStore.book / BookEngine.export；待确认或失败的书不阻断其余任务。单本输出存在并验证后才提交完成状态，进程重启 recover 将中断 running 重置为 queued 并暂停等待继续；取消不强杀当前书。历史、结果分享和 JSON 任务报告已接入，未验证后台运行或 Apple SDK。

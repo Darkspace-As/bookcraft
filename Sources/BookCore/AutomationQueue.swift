@@ -1,0 +1,201 @@
+import Foundation
+
+public enum JobStatus: String, Codable, Sendable { case queued, running, needsConfirmation, failed, completed, completedWithWarnings, cancelled }
+public enum JobInput: Sendable { case file(URL, TextEncoding?), project(UUID) }
+public struct AutomationOptions: Codable, Sendable {
+    public var output: BookFormat? = nil
+    public var confirmChanges = false
+    public var allowLossy = false
+    public var confirmFont = false
+    public init() {}
+}
+public struct AutomationJob: Codable, Sendable, Identifiable {
+    public let id: UUID
+    public let name: String
+    public var status: JobStatus = .queued
+    public var attempts = 0
+    public var staged = false
+    public var projectID: UUID? = nil
+    public var encoding: TextEncoding? = nil
+    public var outputName: String? = nil
+    public var report: TextReport? = nil
+    public var warnings: [String] = []
+    public var error: String? = nil
+    public var confirmed = false
+}
+public struct AutomationBatch: Codable, Sendable, Identifiable {
+    public let id: UUID
+    public let created: Date
+    public let template: TemplateRevision?
+    public let options: AutomationOptions
+    public var paused = true
+    public var cancelled = false
+    public var jobs: [AutomationJob]
+    public var completed: Int { jobs.filter { $0.status == .completed || $0.status == .completedWithWarnings }.count }
+    public var settled: Int { jobs.filter { ![.queued,.running].contains($0.status) }.count }
+}
+
+// One actor per workspace. The worker owns only an isolated, frozen input snapshot.
+// A job is committed only after a validated output exists. Interrupted running jobs
+// are requeued on explicit recovery; private uncommitted output is discarded on retry.
+public actor AutomationQueue {
+    private let root: URL
+    private let projects: ProjectStore
+    private var active: UUID? = nil
+    private let fm = FileManager.default
+    private static let manifestLimit = 96*1024*1024
+    public init(root:URL, projects:ProjectStore) { self.root=root; self.projects=projects }
+    private func folder(_ id:UUID)->URL { root.appendingPathComponent(id.uuidString,isDirectory:true) }
+    private func jobFolder(_ batch:UUID,_ job:UUID)->URL { folder(batch).appendingPathComponent(job.uuidString,isDirectory:true) }
+    private func manifest(_ id:UUID)->URL { folder(id).appendingPathComponent("batch.json") }
+    private func write(_ batch:AutomationBatch) throws {
+        let bytes=try JSONEncoder().encode(batch); guard bytes.count<=Self.manifestLimit else { throw BookError.limit("batch manifest") }
+        try bytes.write(to:manifest(batch.id),options:.atomic)
+    }
+    public func read(_ id:UUID) throws -> AutomationBatch {
+        let url=manifest(id); guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=Self.manifestLimit else { throw BookError.limit("batch manifest") }
+        let b=try JSONDecoder().decode(AutomationBatch.self,from:Data(contentsOf:url))
+        guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") };return b
+    }
+    public func list() throws -> [AutomationBatch] {
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        return try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).compactMap { url in
+            guard let id=UUID(uuidString:url.lastPathComponent),fm.fileExists(atPath:manifest(id).path) else { return nil }
+            return try read(id)
+        }.sorted{$0.created>$1.created}
+    }
+    public func recover() throws {
+        guard active==nil else { return }
+        for var b in try list() {
+            var changed=false
+            for i in b.jobs.indices where b.jobs[i].status == .running { b.jobs[i].status=b.cancelled ? .cancelled:.queued;b.jobs[i].error=nil;changed=true }
+            if !b.paused && b.jobs.contains(where:{$0.status == .queued}) { b.paused=true;changed=true }
+            if changed { try write(b) }
+        }
+    }
+    public func enqueue(_ inputs:[JobInput], template:TemplateRevision?=nil, options:AutomationOptions=AutomationOptions()) throws -> AutomationBatch {
+        guard !inputs.isEmpty,inputs.count<=50,template?.kind == .complete || template==nil else { throw BookError.invalid("batch input/template") }
+        if let recipe=template?.recipe { try TemplateEngine.validate(recipe) }
+        if template?.recipe.design?.fontData != nil && !options.confirmFont { throw BookError.invalid("confirm font rights") }
+        let id=UUID(), base=folder(id);try fm.createDirectory(at:base,withIntermediateDirectories:true)
+        var b=AutomationBatch(id:id,created:Date(),template:template,options:options,jobs:[]); var total=0
+        do {
+            for input in inputs {
+                let jobID=UUID();var job=AutomationJob(id:jobID,name:input.name);let dir=jobFolder(id,jobID)
+                try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+                do {
+                    switch input {
+                    case .file(let url,let encoding):
+                        let name=url.lastPathComponent
+                        guard Self.safeName(name),BookFormat(rawValue:url.pathExtension.lowercased()) != nil else { throw BookError.unsupported("input extension/name") }
+                        #if os(iOS) || os(macOS)
+                        let access=url.startAccessingSecurityScopedResource();defer {if access {url.stopAccessingSecurityScopedResource()}}
+                        #endif
+                        let data=try Self.readBounded(url,limit:min(ZIP.totalLimit,512*1024*1024-total));total+=data.count
+                        let inputDir=dir.appendingPathComponent("input",isDirectory:true);try fm.createDirectory(at:inputDir,withIntermediateDirectories:true)
+                        try data.write(to:inputDir.appendingPathComponent(name),options:.withoutOverwriting);job.encoding=encoding
+                    case .project(let projectID):
+                        let d=try projects.read(projectID), store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true))
+                        let bytes=try projects.freeze(d,into:store,limit:512*1024*1024-total);total+=bytes
+                        job=AutomationJob(id:jobID,name:d.title);job.projectID=projectID
+                    }
+                    job.staged=true
+                } catch { job.status = .failed;job.error="Input snapshot: \(Self.message(error))";try? fm.removeItem(at:dir) }
+                b.jobs.append(job)
+            }
+            try write(b);return b
+        } catch {try? fm.removeItem(at:base);throw error}
+    }
+    static func safeName(_ s:String)->Bool { !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\\") && !s.contains("\0") && s.utf8.count<=255 }
+    static func readBounded(_ url:URL,limit:Int) throws -> Data {
+        let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile==true,let size=info.fileSize,size<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
+        let handle=try FileHandle(forReadingFrom:url);defer {try? handle.close()};var data=Data()
+        while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
+        return data
+    }
+    static func message(_ error:Error)->String { if let e=error as? BookError {return String(describing:e)};return "File or processing error (\((error as NSError).code))" }
+    public func resume(_ id:UUID) throws { var b=try read(id);guard !b.cancelled else {throw BookError.invalid("cancelled batch")};b.paused=false;try write(b) }
+    public func pause(_ id:UUID) throws { var b=try read(id);b.paused=true;try write(b) }
+    public func cancel(_ id:UUID) throws {
+        var b=try read(id);b.paused=true;b.cancelled=true
+        for i in b.jobs.indices where [.queued,.needsConfirmation,.failed].contains(b.jobs[i].status) {b.jobs[i].status = .cancelled};try write(b)
+    }
+    public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
+        var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
+        if b.jobs[i].status == .needsConfirmation && !confirmChanges {throw BookError.invalid("confirm changes before retry")}
+        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
+    }
+    public func runNext(_ id:UUID) async throws -> Bool {
+        guard active==nil else {throw BookError.conflict}
+        var b=try read(id);guard !b.paused,!b.cancelled,let i=b.jobs.firstIndex(where:{$0.status == .queued}) else {return false}
+        b.jobs[i].status = .running;b.jobs[i].attempts+=1;try write(b);active=id;defer{active=nil}
+        let job=b.jobs[i],dir=jobFolder(id,job.id),template=b.template,options=b.options
+        let result=await Task.detached(priority:.userInitiated) { Self.process(job,dir:dir,template:template,options:options) }.value
+        // Read fresh state: pause or cancel may have arrived during the detached worker.
+        var current=try read(id);guard let index=current.jobs.firstIndex(where:{$0.id==job.id}),current.jobs[index].status == .running else {throw BookError.conflict}
+        current.jobs[index]=result;try write(current);return true
+    }
+    private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions)->AutomationJob {
+        var j=initial;let fm=FileManager.default, work=dir.appendingPathComponent("work",isDirectory:true),out=dir.appendingPathComponent("output",isDirectory:true)
+        defer {try? fm.removeItem(at:work)}
+        do {
+            if fm.fileExists(atPath:work.path){try fm.removeItem(at:work)}
+            if fm.fileExists(atPath:out.path){try fm.removeItem(at:out)}
+            let store:ProjectStore,draft:ProjectDraft
+            if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
+            else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
+            var d=draft
+            if let template {let applied=try TemplateEngine.prepare(template,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
+                if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
+            } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
+            let format=options.output ?? d.preferredOutput ?? .epub
+            if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
+            if format == .txt && (d.design != nil || d.format == "epub") {j.warnings.append("TXT cannot retain EPUB styling, images or links.")}
+            let book=try store.book(d),data=try BookEngine.export(book,as:format,allowLossy:options.allowLossy,design:format == .epub ? d.design:nil)
+            if format == .epub {_ = try BookEngine.parse(data,format:.epub)}
+            let name=Self.outputName(d.title,format:format);try fm.createDirectory(at:out,withIntermediateDirectories:true);try data.write(to:out.appendingPathComponent(name),options:.atomic)
+            j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
+        } catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
+        return j
+    }
+    static func outputName(_ title:String,format:BookFormat)->String {
+        var name=String(title.prefix(40)).unicodeScalars.map{CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_":String($0)}.joined().trimmingCharacters(in:.whitespacesAndNewlines)
+        if name.isEmpty || name=="." || name==".." {name="BookCraft"};while name.utf8.count>220 {name.removeLast()};return name+"."+format.rawValue
+    }
+    public func outputs(_ id:UUID) throws -> [URL] {
+        let b=try read(id);return try b.jobs.compactMap { j in
+            guard [.completed,.completedWithWarnings].contains(j.status),let n=j.outputName,safeOutput(n) else {return nil}
+            let url=jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n);guard fm.fileExists(atPath:url.path) else {throw BookError.invalid("missing output")};return url
+        }
+    }
+    private func safeOutput(_ name:String)->Bool {Self.safeName(name)}
+    public func reportFile(_ id:UUID) throws -> URL {
+        let b=try read(id),url=folder(id).appendingPathComponent("report.json"),encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys]
+        // Avoid exporting embedded fonts, covers, or raw template metadata in task reports.
+        struct Report: Codable {let id:UUID;let templateName:String?;let templateRevision:Int?;let jobs:[AutomationJob]}
+        try encoder.encode(Report(id:id,templateName:b.template?.name,templateRevision:b.template?.revision,jobs:b.jobs)).write(to:url,options:.atomic);return url
+    }
+    public func delete(_ id:UUID) throws {guard active != id else {throw BookError.conflict};_ = try read(id);try fm.removeItem(at:folder(id))}
+}
+private extension JobInput {var name:String {switch self {case .file(let url,_):url.lastPathComponent;case .project(let id):id.uuidString}}}
+
+public struct AutomationScheme: Codable, Sendable, Identifiable {
+    public let id:UUID
+    public let name:String
+    public let templateID:UUID?
+    public let output:BookFormat?
+}
+public extension AutomationQueue {
+    private var schemesURL:URL {root.appendingPathComponent("schemes.json")}
+    func schemes() throws -> [AutomationScheme] {
+        guard fm.fileExists(atPath:schemesURL.path) else {return []}
+        let data=try Self.readBounded(schemesURL,limit:256*1024),list=try JSONDecoder().decode([AutomationScheme].self,from:data)
+        guard list.count<=100,Set(list.map(\.id)).count==list.count else {throw BookError.invalid("automation schemes")};return list
+    }
+    func saveScheme(name:String,templateID:UUID?,output:BookFormat?) throws -> AutomationScheme {
+        let clean=name.trimmingCharacters(in:.whitespacesAndNewlines);guard !clean.isEmpty,clean.utf8.count<=256 else {throw BookError.invalid("scheme name")}
+        var list=try schemes();guard list.count<100 else {throw BookError.limit("automation schemes")};let scheme=AutomationScheme(id:UUID(),name:clean,templateID:templateID,output:output);list.append(scheme)
+        try fm.createDirectory(at:root,withIntermediateDirectories:true);try JSONEncoder().encode(list).write(to:schemesURL,options:.atomic);return scheme
+    }
+    func deleteScheme(_ id:UUID) throws {var list=try schemes();list.removeAll{$0.id==id};try JSONEncoder().encode(list).write(to:schemesURL,options:.atomic)}
+}

@@ -1,0 +1,85 @@
+import SwiftUI
+import Observation
+import UniformTypeIdentifiers
+import BookCore
+
+@MainActor @Observable final class QueueWorkspace {
+    let engine:AutomationQueue
+    var batches:[AutomationBatch]=[]
+    var schemes:[AutomationScheme]=[]
+    var runningID:UUID?
+    var error:String?
+    var initialized=false
+    private var task:Task<Void,Never>?
+    init(engine:AutomationQueue){self.engine=engine}
+    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{error=String(describing:error);initialized=false}}
+    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{error=String(describing:error)}}
+    func enqueue(_ inputs:[JobInput],template:TemplateRevision?,options:AutomationOptions) async -> AutomationBatch? {
+        do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{error=String(describing:error);return nil}
+    }
+    func start(_ id:UUID){guard runningID==nil else{return};runningID=id
+        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{error=String(describing:error);try? await engine.pause(id);await refresh()} }
+    }
+    func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{error=String(describing:error)}}
+    func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{error=String(describing:error)}}
+    func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{error=String(describing:error)}}
+    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{error=String(describing:error)}}
+    func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{error=String(describing:error)}}
+    func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{error=String(describing:error)}}
+    func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{error=String(describing:error);return []}}
+    func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{error=String(describing:error);return nil}}
+}
+
+struct AutomationHome:View {
+    let model:Workspace
+    var body:some View { List {
+        Section("新建任务") {NavigationLink {AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack","多选文件或书库项目")};NavigationLink {AutomationSetup(model:model,single:true)}label:{MenuRow("一键排版","wand.and.stars","使用默认或指定模板")};NavigationLink {AutomationSchemesView(model:model)}label:{MenuRow("自动化方案","slider.horizontal.3","保存常用模板与格式")}}
+        Section("历史任务") {if model.queue.batches.isEmpty {Text("还没有任务").foregroundStyle(.secondary)};ForEach(model.queue.batches){b in NavigationLink {BatchDetail(model:model,id:b.id)}label:{MenuRow(b.template?.name ?? "原配置转换","tray.full","\(b.completed)/\(b.jobs.count) 成品 · \(b.created.formatted(date:.abbreviated,time:.shortened))")}}}
+    }.navigationTitle("批量任务").task{await model.queue.initialize();await model.queue.refresh()} }
+}
+struct AutomationSchemesView:View {
+    let model:Workspace
+    var body:some View {List{Section{NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("新建方案","plus","选择模板和输出格式后保存")}};Section("我的方案"){ForEach(model.queue.schemes){scheme in NavigationLink{AutomationSetup(model:model,single:false,scheme:scheme)}label:{MenuRow(scheme.name,"slider.horizontal.3",scheme.output?.rawValue.uppercased() ?? "按模板输出")}.swipeActions{Button("删除",role:.destructive){Task{await model.queue.removeScheme(scheme.id)}}}}}}.navigationTitle("自动化方案").task{await model.queue.initialize();await model.queue.refresh()}}
+}
+struct AutomationSetup:View {
+    let model:Workspace;let single:Bool;var scheme:AutomationScheme?=nil
+    @State private var files:[URL]=[];@State private var projects=Set<UUID>();@State private var templates:[TemplateRevision]=[];@State private var selection:UUID?=nil
+    @State private var options=AutomationOptions();@State private var encoding:TextEncoding?=nil;@State private var importing=false;@State private var initialized=false;@State private var staging=false;@State private var createdID:UUID?=nil;@State private var showBatch=false;@State private var schemeName=""
+    var count:Int{files.count+projects.count}
+    var body:some View {Form{
+        Section("输入") {Button("选择文件",systemImage:"folder"){importing=true};NavigationLink{List{ForEach(model.projects){d in Button{toggle(d.id)}label:{HStack{Text(d.title);Spacer();if projects.contains(d.id){Image(systemName:"checkmark.circle.fill")}}}}}.navigationTitle("选择书库项目")}label:{MenuRow("书库项目","books.vertical","已选 \(projects.count) 本")};if !files.isEmpty {ForEach(Array(files.enumerated()),id:\.offset){_,url in Text(url.lastPathComponent).font(.caption)};Button("清空文件"){files=[]}};LabeledContent("总数",value:"\(count)")}
+        Section("处理方案"){Picker("完整模板",selection:$selection){Text("保留项目配置 / 无模板").tag(nil as UUID?);ForEach(templates){t in Text(t.name).tag(Optional(t.id))}};NavigationLink{Form{Picker("输出格式",selection:$options.output){Text("按模板 / 默认 EPUB").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))};Picker("TXT 编码",selection:$encoding){Text("自动识别").tag(nil as TextEncoding?);ForEach(TextEncoding.allCases,id:\.rawValue){Text($0.rawValue).tag(Optional($0))}}}.navigationTitle("格式与编码")}label:{MenuRow("输出与编码","doc.badge.gearshape",options.output?.rawValue.uppercased() ?? "自动")};NavigationLink{Form{Toggle("预先确认模板的文本修改",isOn:$options.confirmChanges);Toggle("允许 EPUB 转 TXT 丢失样式资源",isOn:$options.allowLossy);Toggle("确认字体嵌入授权",isOn:$options.confirmFont);Text("默认不预先同意。需要确认的文本任务将暂停等待审阅；不支持的操作记录为失败。") .font(.caption)}.navigationTitle("安全与确认")}label:{MenuRow("处理权限","checkmark.shield")}}
+        Section("保存常用方案"){TextField("方案名称",text:$schemeName);Button("保存方案"){let n=schemeName,id=selection,f=options.output;Task{await model.queue.saveScheme(n,template:id,output:f);schemeName=""}}.disabled(schemeName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
+        Section{Button(single ? "开始一键排版":"创建并开始批量任务",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized);Text("任务建立时复制输入并冻结模板；暂停、取消在当前书处理完毕后生效。原文件不修改。") .font(.caption).foregroundStyle(.secondary)}
+    }.navigationTitle(single ? "一键排版":"批量配置").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
+    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};if let scheme{if let id=scheme.templateID,!templates.contains(where:{$0.id==id}){model.queue.error="方案引用的模板已删除，请重新选择。"};selection=templates.contains(where:{$0.id==scheme.templateID}) ? scheme.templateID:nil;options.output=scheme.output}else{selection=c.defaultID};encoding=model.encoding;initialized=true}catch{model.queue.error=String(describing:error)}}
+    .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:!single){result in switch result{case .success(let urls):if single{projects=[];files=Array(urls.prefix(1))}else{let combined=files+urls.filter{!files.contains($0)};if combined.count+projects.count>50{model.queue.error="每批最多 50 本，请减少选择。"}else{files=combined}};case .failure(let e):model.queue.error=e.localizedDescription}}
+    .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}} }
+    func toggle(_ id:UUID){if projects.contains(id){projects.remove(id)}else{if single{files=[];projects=[]};if count<50{projects.insert(id)}else{model.queue.error="每批最多 50 本。"}}}
+    func create(){staging=true;let inputs=files.map{JobInput.file($0,encoding)}+model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
+        Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;model.queue.start(b.id)}}}
+}
+struct BatchDetail:View {
+    let model:Workspace;let id:UUID
+    @State private var urls:[URL]=[];@State private var report:URL?;@State private var confirmingCancel=false;@State private var confirmingDelete=false
+    @Environment(\.dismiss) private var dismiss
+    var batch:AutomationBatch?{model.queue.batches.first{$0.id==id}}
+    var body:some View {List{if let b=batch{
+        Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if model.queue.runningID==id{Text(b.paused ? "当前书完成后暂停":"正在处理当前书…").foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消未处理任务",role:.destructive){confirmingCancel=true}}}}
+        Section("文件任务"){ForEach(b.jobs){j in NavigationLink{JobDetail(model:model,batchID:id,jobID:j.id)}label:{MenuRow(j.name,j.status.symbol,j.status.label+" · 尝试 \(j.attempts) 次")}}}
+        Section("导出与报告"){Button("刷新成品和报告"){Task{await refreshOutputs()}};if !urls.isEmpty{ShareLink(items:urls){MenuRow("分享全部成品","square.and.arrow.up","\(urls.count) 本")}};if let report{ShareLink(item:report){MenuRow("分享任务报告","doc.text")}};Text("报告含文件名及处理告警；分享前请确认隐私。") .font(.caption)}
+        Section{Button("删除本地任务与成品",role:.destructive){confirmingDelete=true}.disabled(model.queue.runningID==id)}
+    }else{ContentUnavailableView("任务不存在",systemImage:"tray")}}.navigationTitle("任务详情").task{await model.queue.refresh();await refreshOutputs()}.task(id:model.queue.runningID){while model.queue.runningID==id && !Task.isCancelled{try? await Task.sleep(for:.seconds(1));if !Task.isCancelled{await model.queue.refresh()}}}.onChange(of:batch?.settled){Task{await refreshOutputs()}}.confirmationDialog("取消剩余任务？正在处理的书会先完成。",isPresented:$confirmingCancel){Button("取消队列",role:.destructive){Task{await model.queue.cancel(id)}}}.confirmationDialog("删除此任务、快照与成品？",isPresented:$confirmingDelete){Button("删除",role:.destructive){Task{await model.queue.remove(id);dismiss()}}} }
+    func refreshOutputs() async {urls=await model.queue.outputURLs(id);report=await model.queue.reportURL(id)}
+}
+struct JobDetail:View {
+    let model:Workspace;let batchID:UUID;let jobID:UUID
+    @State private var confirm=false
+    var batch:AutomationBatch?{model.queue.batches.first{$0.id==batchID}}
+    var job:AutomationJob?{batch?.jobs.first{$0.id==jobID}}
+    var body:some View{List{if let j=job{Section("任务"){LabeledContent("文件",value:j.name);LabeledContent("状态",value:j.status.label);LabeledContent("尝试次数",value:String(j.attempts));if let e=j.error{Text(e).foregroundStyle(.secondary)};if let name=j.outputName{LabeledContent("成品",value:name)}};if let r=j.report{Section("整理报告"){LabeledContent("字符",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节 / 卷",value:"\(r.chapterCount) / \(r.volumeCount)");ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:String(c.count))}}};if !j.warnings.isEmpty{Section("警告"){ForEach(Array(j.warnings.enumerated()),id:\.offset){_,w in Text(w)}}};if batch?.cancelled==false && j.staged && [.needsConfirmation,.failed].contains(j.status){Button(j.status == .needsConfirmation ? "确认修改并重新加入队列":"重新加入队列"){if j.status == .needsConfirmation{confirm=true}else{Task{await model.queue.retry(batchID,job:jobID,confirmed:false)}}}};if !j.staged{Text("输入快照未建立，请重新选择该文件建立新任务。") .font(.caption)}}}.navigationTitle("单本任务").confirmationDialog("允许报告中的文本修改？",isPresented:$confirm){Button("确认并重试"){Task{await model.queue.retry(batchID,job:jobID,confirmed:true)}}} }
+}
+private extension JobStatus {
+    var label:String{switch self{case .queued:"等待";case .running:"处理中";case .needsConfirmation:"待确认";case .failed:"失败";case .completed:"完成";case .completedWithWarnings:"完成，有警告";case .cancelled:"已取消"}}
+    var symbol:String{switch self{case .queued:"clock";case .running:"hourglass";case .needsConfirmation:"exclamationmark.bubble";case .failed:"exclamationmark.triangle";case .completed:"checkmark.circle";case .completedWithWarnings:"checkmark.seal";case .cancelled:"xmark.circle"}}
+}

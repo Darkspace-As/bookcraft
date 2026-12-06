@@ -88,5 +88,15 @@ public struct ProjectStore: Sendable {
         do { try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy,design:format == .epub ? d.design : nil); return target }
         catch { try? fm.removeItem(at:out); throw error }
     }
+    // Freeze a saved project into an independent job store; neither draft nor source is edited.
+    func freeze(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int) throws -> Int {
+        let sourceURL=try source(draft),data=try AutomationQueue.readBounded(sourceURL,limit:min(ZIP.totalLimit,limit))
+        let manifestData=try JSONEncoder().encode(draft)
+        guard data.count+manifestData.count<=limit,manifestData.count<=96*1024*1024 else {throw BookError.limit("project snapshot")}
+        let folder=destination.folder(draft.id);guard !fm.fileExists(atPath:folder.path) else {throw BookError.conflict}
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        do {try data.write(to:destination.source(draft),options:.withoutOverwriting);try destination.write(draft);return data.count+manifestData.count}
+        catch {try? fm.removeItem(at:folder);throw error}
+    }
     public func delete(_ id: UUID) throws { _=try read(id); try fm.removeItem(at:folder(id)) }
 }

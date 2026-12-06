@@ -11,13 +11,16 @@ import BookCore
 @MainActor @Observable final class Workspace {
     let store: ProjectStore
     let templates: TemplateStore
+    let queue: QueueWorkspace
     var projects: [ProjectDraft] = []
     var busy = false
     var error: String?
     var encoding: TextEncoding? = nil
     init() {
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
-        store=ProjectStore(root:base.appendingPathComponent("BookCraft",isDirectory:true))
+        let projectStore=ProjectStore(root:base.appendingPathComponent("BookCraft",isDirectory:true))
+        store=projectStore
+        queue=QueueWorkspace(engine:AutomationQueue(root:base.appendingPathComponent("BookCraftQueue",isDirectory:true),projects:projectStore))
         templates=TemplateStore(root:base.appendingPathComponent("BookCraftTemplates",isDirectory:true))
     }
     func work<T: Sendable>(_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
@@ -58,8 +61,8 @@ struct RootView:View {
                 List {
                     Section { VStack(alignment:.leading,spacing:12) { Image(systemName:"books.vertical").font(.largeTitle).foregroundStyle(DesignSystem.accent); Text("制作你的下一本书").font(.title2.bold()); Text("导入 TXT 或 EPUB，整理内容、设计排版并导出。 ").foregroundStyle(.secondary); Button("导入文件",systemImage:"plus") { importing=true }.buttonStyle(.borderedProminent).disabled(model.busy) }.padding(.vertical,12) }
                     Section("快捷入口") {
-                        Button { tab=1 } label:{ MenuRow("一键排版","wand.and.stars","选择书籍后进入排版与导出") }
-                        NavigationLink { FutureFeature(title:"批量转换",detail:"V0.6 将接入批量任务与恢复队列。") } label:{ MenuRow("批量转换","square.stack","待 V0.6 接入") }
+                        NavigationLink { AutomationSetup(model:model,single:true) } label:{ MenuRow("一键排版","wand.and.stars","默认模板与成品输出") }
+                        NavigationLink { AutomationHome(model:model) } label:{ MenuRow("批量转换","square.stack","多文件任务与历史记录") }
                     }
                     Section("最近项目") { ForEach(model.projects.prefix(4)) { d in Button { tab=1;path=[d.id] } label:{ MenuRow(d.title,"book",d.format.uppercased()) } } }
                 }.navigationTitle("工作台")
@@ -71,11 +74,11 @@ struct RootView:View {
                 .navigationDestination(for:UUID.self) { id in if let d=model.projects.first(where:{$0.id==id}) { ProjectView(model:model,initial:d) } else { ContentUnavailableView("项目不存在",systemImage:"book") } }
             }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
             NavigationStack { TemplateHome(model:model) }.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
-            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.5.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
-        }.disabled(model.busy).task { await model.refresh() }
+            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.6.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+        }.disabled(model.busy).task { await model.refresh();await model.queue.initialize() }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:false) { result in
             switch result { case .success(let urls): if let url=urls.first { Task { if let d=await model.importFile(url) { tab=1;path=[d.id] } } }; case .failure(let e):model.error=e.localizedDescription }
-        }.alert("操作未完成",isPresented:Binding(get:{model.error != nil},set:{if !$0 {model.error=nil}})) { Button("好",role:.cancel){model.error=nil} } message:{ Text(model.error ?? "") }
+        }.alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0 {model.error=nil;model.queue.error=nil}})) { Button("好",role:.cancel){model.error=nil;model.queue.error=nil} } message:{ Text(model.error ?? model.queue.error ?? "") }
         .overlay(alignment:.top) { if model.busy { ProgressView("正在处理…").padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false) } }
     }
 }

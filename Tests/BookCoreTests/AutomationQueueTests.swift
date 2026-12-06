@@ -1,0 +1,63 @@
+import Foundation
+import XCTest
+@testable import BookCore
+
+@MainActor final class AutomationQueueTests:XCTestCase {
+    func fixture() throws -> (URL,ProjectStore,AutomationQueue) {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        let projects=ProjectStore(root:root.appendingPathComponent("projects"))
+        return (root,projects,AutomationQueue(root:root.appendingPathComponent("queue"),projects:projects))
+    }
+    func testFrozenTemplateAndSingleBatchEquivalence() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("小说.txt"),raw=Data("第一章\n甲\n第二章\n乙".utf8);try raw.write(to:source)
+        let d=try store.importFile(source);let templates=TemplateStore(root:root.appendingPathComponent("templates"));var recipe=TemplateEngine.preset(.paper);recipe.plan=TextPlan()
+        let t=try templates.save(name:"典藏",kind:.complete,recipe:recipe);try templates.setDefault(t.id)
+        var options=AutomationOptions();options.confirmChanges=true
+        let b=try await q.enqueue([.project(d.id),.file(source,nil)],template:t,options:options)
+        var updated=d;updated.title="后来改名";_ = try store.save(updated);_ = try templates.save(name:"新版本",kind:.complete,recipe:TemplateEngine.preset(.modern),id:t.id);try Data("被替换".utf8).write(to:source)
+        try await q.resume(b.id);while try await q.runNext(b.id) {}
+        let result=try await q.read(b.id),urls=try await q.outputs(b.id);XCTAssertEqual(result.completed,2);XCTAssertEqual(result.template?.revision,1);XCTAssertEqual(urls.count,2);XCTAssertNotEqual(urls[0],urls[1]);XCTAssertEqual(urls[0].lastPathComponent,urls[1].lastPathComponent)
+        let books=try urls.map{try BookEngine.load($0)};XCTAssertEqual(books[0].title,"小说");XCTAssertEqual(books[0].chapters,books[1].chapters);XCTAssertTrue(books[0].chapters.map(\.text).joined().contains("乙"));XCTAssertEqual(try store.read(d.id).title,"后来改名")
+        let report=try await q.reportFile(b.id);XCTAssertTrue(FileManager.default.fileExists(atPath:report.path));XCTAssertFalse(String(decoding:try Data(contentsOf:report),as:UTF8.self).contains("fontData"))
+    }
+    func testFailureIsolationAndConfirmation() async throws {
+        let (root,_,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let bad=root.appendingPathComponent("bad.epub"),good=root.appendingPathComponent("good.txt");try Data([1,2,3]).write(to:bad);try Data("第一章\n正文".utf8).write(to:good)
+        var recipe=TemplateRecipe();recipe.plan=TextPlan();recipe.output = .txt
+        let t=try TemplateStore(root:root.appendingPathComponent("templates")).save(name:"整理",kind:.complete,recipe:recipe)
+        let b=try await q.enqueue([.file(bad,nil),.file(good,nil)],template:t);try await q.resume(b.id);while try await q.runNext(b.id) {}
+        let after=try await q.read(b.id);XCTAssertEqual(after.jobs.map(\.status),[.failed,.needsConfirmation]);let empty=try await q.outputs(b.id);XCTAssertTrue(empty.isEmpty)
+        do {try await q.retry(b.id,job:after.jobs[1].id);XCTFail("confirmation missing")}catch{}
+        try await q.retry(b.id,job:after.jobs[1].id,confirmChanges:true);let ran=try await q.runNext(b.id);XCTAssertTrue(ran)
+        let end=try await q.read(b.id);XCTAssertEqual(end.jobs[1].status,.completed);XCTAssertEqual(end.jobs[1].attempts,2);let urls=try await q.outputs(b.id);XCTAssertEqual(try Data(contentsOf:urls[0]),Data("第一章\n正文".utf8))
+    }
+    func testPauseRecoveryAndCancel() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let a=root.appendingPathComponent("a.txt");try Data("正文".utf8).write(to:a)
+        let b=try await q.enqueue([.file(a,nil),.file(a,nil),.file(a,nil)]);let initial=try await q.runNext(b.id);XCTAssertFalse(initial)
+        try await q.resume(b.id);_ = try await q.runNext(b.id);try await q.pause(b.id);let paused=try await q.runNext(b.id);XCTAssertFalse(paused)
+        // Simulate termination after persisting running and before committing result.
+        let manifest=root.appendingPathComponent("queue").appendingPathComponent(b.id.uuidString).appendingPathComponent("batch.json")
+        var interrupted=try await q.read(b.id);interrupted.paused=false;interrupted.jobs[1].status = .running;interrupted.jobs[1].attempts=1;try JSONEncoder().encode(interrupted).write(to:manifest,options:.atomic)
+        let restored=AutomationQueue(root:root.appendingPathComponent("queue"),projects:store);try await restored.recover();let recovery=try await restored.read(b.id);XCTAssertTrue(recovery.paused);XCTAssertEqual(recovery.jobs[1].status,.queued)
+        try await restored.resume(b.id);_ = try await restored.runNext(b.id);try await restored.cancel(b.id);let end=try await restored.read(b.id);XCTAssertEqual(end.jobs.map(\.status),[.completed,.completed,.cancelled]);XCTAssertEqual(end.jobs[1].attempts,2);XCTAssertTrue(end.cancelled)
+        let urls=try await restored.outputs(b.id);XCTAssertEqual(urls.count,2)
+    }
+    func testReusableSchemes() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let id=UUID(),scheme=try await q.saveScheme(name:"  典藏批量  ",templateID:id,output:.epub)
+        let restored=AutomationQueue(root:root.appendingPathComponent("queue"),projects:store),schemes=try await restored.schemes()
+        XCTAssertEqual(schemes.first?.id,scheme.id);XCTAssertEqual(schemes.first?.name,"典藏批量");XCTAssertEqual(schemes.first?.templateID,id);XCTAssertEqual(schemes.first?.output,.epub)
+        try await restored.deleteScheme(scheme.id);let empty=try await restored.schemes();XCTAssertTrue(empty.isEmpty)
+    }
+    func testLossyPolicyAndMissingSource() async throws {
+        let (root,_,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let file=root.appendingPathComponent("book.epub"),book=try BookEngine.parse(Data("正文".utf8),format:.txt);let raw=try BookEngine.export(book,as:.epub);try raw.write(to:file)
+        var options=AutomationOptions();options.output = .txt
+        let b=try await q.enqueue([.file(file,nil),.file(root.appendingPathComponent("missing.txt"),nil)],options:options);try await q.resume(b.id);_ = try await q.runNext(b.id)
+        let failed=try await q.read(b.id);XCTAssertEqual(failed.jobs.map(\.status),[.failed,.failed]);XCTAssertFalse(failed.jobs[1].staged)
+        options.allowLossy=true;let allowed=try await q.enqueue([.file(file,nil)],options:options);try await q.resume(allowed.id);_ = try await q.runNext(allowed.id);let end=try await q.read(allowed.id);XCTAssertEqual(end.jobs[0].status,.completedWithWarnings);XCTAssertEqual(try Data(contentsOf:file),raw)
+    }
+}
