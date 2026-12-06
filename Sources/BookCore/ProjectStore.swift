@@ -13,6 +13,7 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var preferredOutput: BookFormat? = nil
     public var templateID: UUID? = nil
     public var templateRevision: Int? = nil
+    public var editorHistory: EditorHistory? = nil
     public var modified: Date
 }
 
@@ -34,7 +35,8 @@ public struct ProjectStore: Sendable {
         }.sorted { $0.modified > $1.modified }
     }
     public func read(_ id: UUID) throws -> ProjectDraft {
-        let d=try JSONDecoder().decode(ProjectDraft.self,from:Data(contentsOf:manifest(id)))
+        let bytes=try AutomationQueue.readBounded(manifest(id),limit:96*1024*1024)
+        let d=try JSONDecoder().decode(ProjectDraft.self,from:bytes)
         guard d.id==id, fm.fileExists(atPath:try source(d).path) else { throw BookError.invalid("project snapshot") }
         return d
     }
@@ -53,6 +55,9 @@ public struct ProjectStore: Sendable {
     public func save(_ draft: ProjectDraft) throws -> ProjectDraft {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
+        if old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
+            let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
+        }
         let candidate=try book(draft)
         if let design=draft.design { _=try BookEngine.export(candidate,as:.epub,design:design) }
         var d=draft; d.modified=Date(); try write(d); return d
@@ -63,15 +68,19 @@ public struct ProjectStore: Sendable {
         let original=try BookEngine.parse(Data(contentsOf:url),format:f,title:(d.filename as NSString).deletingPathExtension,encoding:d.encoding)
         guard !d.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, d.title.utf8.count<=4096,d.author.utf8.count<=4096 else { throw BookError.invalid("book metadata") }
         if original.format == .epub {
-            guard d.textOverride==nil,d.plan==nil,d.title==original.title,d.author==original.author else { throw BookError.unsupported("EPUB content editing deferred") }
-            return original
+            guard d.textOverride==nil,d.plan==nil else { throw BookError.unsupported("EPUB content editing deferred") }
+            let edited=try d.editorHistory.map { try ProfessionalEditor.apply(original,history:$0) } ?? original
+            guard d.title==edited.title,d.author==edited.author else {throw BookError.unsupported("use professional metadata editor")}
+            return edited
         }
         let text=d.textOverride ?? original.chapters.map(\.text).joined(separator:"\n")
         guard text.utf8.count<=ZIP.entryLimit,!text.contains("\0") else { throw BookError.limit("draft text") }
         let base=Book(title:d.title,author:d.author,chapters:[Chapter(title:d.title,text:text)],format:.txt,source:original.source,resources:[:])
-        return try d.plan.map { try TextTransform.preview(base,plan:$0).accept(confirmChanges:true) } ?? base
+        let arranged=try d.plan.map { try TextTransform.preview(base,plan:$0).accept(confirmChanges:true) } ?? base
+        return try d.editorHistory.map {try ProfessionalEditor.apply(arranged,history:$0)} ?? arranged
     }
     public func previewPlan(_ d:ProjectDraft,plan:TextPlan) throws -> TextPreview {
+        guard d.editorHistory?.operations.isEmpty != false else {throw BookError.invalid("undo professional edits before changing text plan")}
         var base=d; base.plan=nil
         return try TextTransform.preview(book(base),plan:plan)
     }
@@ -97,6 +106,18 @@ public struct ProjectStore: Sendable {
         try fm.createDirectory(at:folder,withIntermediateDirectories:true)
         do {try data.write(to:destination.source(draft),options:.withoutOverwriting);try destination.write(draft);return data.count+manifestData.count}
         catch {try? fm.removeItem(at:folder);throw error}
+    }
+    public func edit(_ draft:ProjectDraft,operation:EditorOperation) throws -> ProjectDraft {
+        var d=draft,h=d.editorHistory ?? EditorHistory();guard (0...h.operations.count).contains(h.cursor) else {throw BookError.invalid("history cursor")};h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(operation);h.cursor+=1;d.editorHistory=h
+        return try resolveEdit(d)
+    }
+    public func undoEdit(_ draft:ProjectDraft,redo:Bool=false) throws -> ProjectDraft {
+        var d=draft;guard var h=d.editorHistory else {throw BookError.invalid("no history")};let next=h.cursor+(redo ? 1 : -1);guard (0...h.operations.count).contains(next) else {throw BookError.invalid("history boundary")};h.cursor=next;d.editorHistory=h;return try resolveEdit(d)
+    }
+    private func resolveEdit(_ draft:ProjectDraft) throws -> ProjectDraft {
+        var d=draft
+        if d.format=="epub" {guard d.textOverride==nil,d.plan==nil else {throw BookError.unsupported("EPUB draft text plan")};let original=try BookEngine.load(source(d));let edited=try ProfessionalEditor.apply(original,history:d.editorHistory ?? EditorHistory());d.title=edited.title;d.author=edited.author;return d}
+        _=try book(d);return d
     }
     public func delete(_ id: UUID) throws { _=try read(id); try fm.removeItem(at:folder(id)) }
 }

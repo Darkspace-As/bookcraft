@@ -79,12 +79,13 @@ public enum TextTransform {
             var n=0; text=text.components(separatedBy:"\n").map { line in var v=line; while let c=v.last, c==" " || c=="\t" || c=="　" { v.removeLast() }; if v != line { n += 1 }; return v }.joined(separator:"\n"); record("trim trailing whitespace (lines)",n)
         }
         if plan.collapseBlankLines || plan.joinWrappedLines {
-            var lines=[String](), blanks=0, joins=0
+            var lines=[String](), blanks=0, joins=0, bounded=0
             for line in text.components(separatedBy:"\n") {
                 if plan.collapseBlankLines, line.isEmpty, lines.last=="" { blanks += 1; continue }
-                if plan.joinWrappedLines, let last=lines.last, !last.isEmpty, !line.isEmpty, !isHeading(last), !isHeading(line), last.count>=20, let end=last.last, !"。！？!?；;：:….”’」』".contains(end), let first=line.first, !first.isWhitespace { lines[lines.count-1] += line; joins += 1 } else { lines.append(line) }
+                if plan.joinWrappedLines, let last=lines.last, !last.isEmpty, !line.isEmpty, !isHeading(last), !isHeading(line), last.utf8.count<=4096, last.count>=20, let end=last.last, !"。！？!?；;：:….”’」』".contains(end), let first=line.first, !first.isWhitespace { lines[lines.count-1] += line; joins += 1 } else { if plan.joinWrappedLines, (lines.last?.utf8.count ?? 0)>4096 {bounded+=1};lines.append(line) }
             }
             text=lines.joined(separator:"\n"); record("blank lines removed",blanks); record("heuristic line joins",joins)
+            if bounded>0 {warnings.append("Long joined paragraphs capped at a 4096-byte join boundary; review remaining breaks.")}
             if joins>0 { warnings.append("Review heuristic line joins; paragraph boundaries may change.") }
         }
         for (i,rule) in plan.replacements.enumerated() { let (v,n)=try replacement(rule,in:text); text=v; record("replacement \(i+1) matches",n) }

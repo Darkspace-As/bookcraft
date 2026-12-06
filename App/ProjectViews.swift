@@ -22,6 +22,7 @@ struct ProjectView:View {
                 NavigationLink { TypographyView(draft:$draft,dirty:$dirty) } label:{ MenuRow("排版设计","textformat","字体、段落、标题、页面") }
                 NavigationLink { List(book?.resourcePaths ?? [],id:\.self){Text($0).font(.caption)}.navigationTitle("原有资源") } label:{ MenuRow("资源管理","folder","原书资源列表") }
             }
+            Section("专业编辑") { NavigationLink { ProfessionalView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("高级工具","slider.horizontal.3","章节、搜索替换、资源与校验") } }
             Section("成品") { NavigationLink { PreviewExportView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("预览与导出","square.and.arrow.up","检查并生成 TXT / EPUB") } }
             Section { Button("删除本地项目",role:.destructive){deleting=true}.disabled(model.busy) }
         }.navigationTitle("电子书编辑").navigationBarTitleDisplayMode(.inline)
@@ -36,15 +37,15 @@ struct ProjectView:View {
 }
 struct MetadataView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
-    var body:some View { Form { Section("基本信息") { TextField("书名",text:$draft.title).disabled(draft.format != "txt");TextField("作者",text:$draft.author).disabled(draft.format != "txt") }; Section { LabeledContent("原文件",value:draft.filename); if draft.format != "txt" { Text("EPUB 元数据暂为只读，避免改变原书结构。") } } }.navigationTitle("书籍资料").onChange(of:draft.title){dirty=true}.onChange(of:draft.author){dirty=true} }
+    var body:some View { Form { Section("基本信息") { TextField("书名",text:$draft.title).disabled(draft.format != "txt");TextField("作者",text:$draft.author).disabled(draft.format != "txt") }; Section { LabeledContent("原文件",value:draft.filename); if draft.format != "txt" { Text("EPUB 元数据请在高级工具中使用保真编辑。") } } }.navigationTitle("书籍资料").onChange(of:draft.title){dirty=true}.onChange(of:draft.author){dirty=true} }
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
     let model:Workspace;let book:Book?
     var body:some View { List {
         NavigationLink { ChapterList(model:model,draft:draft) } label:{MenuRow("章节与目录","list.number")}
-        if draft.format=="txt" { NavigationLink { TextEditorPage(draft:$draft,dirty:$dirty,initial:book?.chapters.map(\.text).joined(separator:"\n") ?? "") } label:{MenuRow("正文编辑","pencil")}.disabled(book==nil); NavigationLink { TextPlanView(model:model,draft:$draft,dirty:$dirty) } label:{MenuRow("智能整理","wand.and.stars") } }
-        else { Text("EPUB 正文暂为只读，可在排版设计中调整样式。 ").foregroundStyle(.secondary) }
+        if draft.format=="txt" { NavigationLink { TextEditorPage(draft:$draft,dirty:$dirty,initial:book?.chapters.map(\.text).joined(separator:"\n") ?? "") } label:{MenuRow("正文编辑","pencil")}.disabled(book==nil || draft.editorHistory?.operations.isEmpty == false); NavigationLink { TextPlanView(model:model,draft:$draft,dirty:$dirty) } label:{MenuRow("智能整理","wand.and.stars") }.disabled(draft.editorHistory?.operations.isEmpty == false) }
+        else { Text("EPUB 正文请在高级工具中进行段落编辑。").foregroundStyle(.secondary) }
     }.navigationTitle("内容管理") }
 }
 struct ChapterList:View {
@@ -57,7 +58,7 @@ struct TextEditorPage:View {
     let initial:String
     @State private var text=""
     @State private var loaded=false
-    var body:some View { Group { if initial.utf8.count>500_000 { ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请使用智能整理或章节预览。分块编辑将在 V0.7 完善。")) } else { TextEditor(text:$text).padding(8).toolbar { Button("应用") { draft.textOverride=text;draft.plan=nil;dirty=true }.disabled(text.utf8.count>500_000 || !loaded) } } }.navigationTitle("正文编辑").onAppear { if !loaded { text=draft.textOverride ?? initial;loaded=true } } }
+    var body:some View { Group { if initial.utf8.count>500_000 { ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请使用智能整理或章节预览。可在高级工具中使用章节分块编辑。")) } else { TextEditor(text:$text).padding(8).toolbar { Button("应用") { draft.textOverride=text;draft.plan=nil;dirty=true }.disabled(text.utf8.count>500_000 || !loaded) } } }.navigationTitle("正文编辑").onAppear { if !loaded { text=draft.textOverride ?? initial;loaded=true } } }
 }
 struct TextPlanView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool

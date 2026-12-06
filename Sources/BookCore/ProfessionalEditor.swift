@@ -1,0 +1,155 @@
+import Foundation
+
+public enum EditorOperation: Codable, Sendable {
+    case split(chapter:Int,line:Int,title:String)
+    case merge(chapter:Int)
+    case rename(chapter:Int,title:String)
+    case replaceChapter(chapter:Int,text:String)
+    case replaceLines(chapter:Int,start:Int,count:Int,text:String)
+    case replaceText(ReplaceRule)
+    case metadata(title:String,author:String)
+    case paragraph(path:String,index:Int,text:String)
+    case stylesheet(path:String,css:String)
+    case image(path:String,data:Data)
+}
+public struct EditorHistory: Codable, Sendable {
+    public var operations:[EditorOperation]=[]
+    public var cursor=0
+    public init() {}
+}
+public struct EditorHit: Sendable, Identifiable {
+    public let id:Int, chapter:Int, title:String, excerpt:String
+}
+public struct EditableParagraph: Sendable, Identifiable {
+    public let id:Int, text:String
+}
+public struct StructureReport: Sendable {
+    public let documents:Int, resources:Int, links:Int, errors:[String], warnings:[String]
+}
+public enum ProfessionalEditor {
+    public static func search(_ book:Book,query:String) throws -> [EditorHit] {
+        guard !query.isEmpty,query.utf8.count<=256 else {throw BookError.invalid("search query")}
+        var result=[EditorHit]()
+        for (i,c) in book.chapters.enumerated() {
+            var start=c.text.startIndex
+            while let r=c.text.range(of:query,options:.literal,range:start..<c.text.endIndex) {
+                let a=c.text.index(r.lowerBound,offsetBy:-30,limitedBy:c.text.startIndex) ?? c.text.startIndex
+                let b=c.text.index(r.upperBound,offsetBy:30,limitedBy:c.text.endIndex) ?? c.text.endIndex
+                result.append(EditorHit(id:result.count,chapter:i,title:c.title,excerpt:String(c.text[a..<b])))
+                if result.count==500 {return result};start=r.upperBound
+            }
+        };return result
+    }
+    static func apply(_ book:Book,history:EditorHistory) throws -> Book {
+        guard history.operations.count<=32,(0...history.operations.count).contains(history.cursor),try JSONEncoder().encode(history).count<=24*1024*1024 else {throw BookError.limit("edit history")}
+        if history.cursor==0 {return book}
+        if book.format == .epub {return try epub(book,Array(history.operations.prefix(history.cursor)))}
+        var chapters=book.chapters
+        for op in history.operations.prefix(history.cursor) {
+            func check(_ i:Int) throws {guard chapters.indices.contains(i) else {throw BookError.invalid("chapter index")}}
+            switch op {
+            case let .split(i,line,title):
+                try check(i);try validTitle(title);let c=chapters[i],lines=c.text.components(separatedBy:"\n")
+                guard line>0,line<lines.count else {throw BookError.invalid("split line")}
+                chapters.replaceSubrange(i...i,with:[Chapter(title:c.title,text:lines.prefix(line).joined(separator:"\n"),volume:c.volume),Chapter(title:title,text:lines.dropFirst(line).joined(separator:"\n"),volume:c.volume)])
+            case let .merge(i):
+                try check(i);guard i+1<chapters.count,chapters[i].volume==chapters[i+1].volume else {throw BookError.invalid("merge requires adjacent same-volume chapters")}
+                let a=chapters[i],b=chapters[i+1];chapters.replaceSubrange(i...i+1,with:[Chapter(title:a.title,text:a.text+"\n"+b.text,volume:a.volume)])
+            case let .rename(i,title):try check(i);try validTitle(title);let c=chapters[i];chapters[i]=Chapter(title:title,text:c.text,volume:c.volume)
+            case let .replaceChapter(i,text):try check(i);guard text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.limit("chapter text")};let c=chapters[i];chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)
+            case let .replaceLines(i,start,count,text):
+                try check(i);let c=chapters[i];var lines=c.text.components(separatedBy:"\n")
+                guard start>=0,count>0,count<=200,start<lines.count,count<=lines.count-start,text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.invalid("line block")}
+                lines.replaceSubrange(start..<start+count,with:text.components(separatedBy:"\n"));chapters[i]=Chapter(title:c.title,text:lines.joined(separator:"\n"),volume:c.volume)
+            case let .replaceText(rule):
+                var total=0
+                for i in chapters.indices {let c=chapters[i],text=try TextTransform.replacement(rule,in:c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
+            default:throw BookError.unsupported("EPUB-only edit")
+            }
+            guard chapters.count<ZIP.countLimit-8,chapters.reduce(0,{$0+$1.text.utf8.count+1})<=ZIP.entryLimit else {throw BookError.limit("edited text")}
+        }
+        return Book(title:book.title,author:book.author,chapters:chapters,format:.txt,source:book.source,resources:[:])
+    }
+    static func validTitle(_ title:String) throws {guard !title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,title.utf8.count<=4096 else {throw BookError.invalid("title")};_=try BookEngine.escape(title)}
+    private static func opf(_ book:Book) throws -> (String,XMLNode) {
+        guard let data=book.resources["META-INF/container.xml"] else {throw BookError.invalid("container")};let roots=try XMLReader.parse(data).all("rootfile")
+        guard roots.count==1,let path=roots.first?.attrs["full-path"],let opf=book.resources[path] else {throw BookError.unsupported("rendition")};return (path,try XMLReader.parse(opf))
+    }
+    private static func manifest(_ path:String,_ package:XMLNode) throws -> [String:String] {
+        var result=[String:String]();for item in package.children.first(where:{$0.name=="manifest"})?.children ?? [] where item.name=="item" {guard let href=item.attrs["href"],let media=item.attrs["media-type"] else {throw BookError.invalid("manifest")};let p=try BookEngine.path(href,relativeTo:path);guard result[p]==nil else {throw BookError.unsupported("duplicate manifest path")};result[p]=media};return result
+    }
+    private static func leaves(_ data:Data) throws -> (XMLPatch,[(NSRange,String)]) {
+        let root=try XMLReader.parse(data);guard root.name=="html",root.attrs["xmlns"]=="http://www.w3.org/1999/xhtml" else {throw BookError.unsupported("XHTML namespace")};let patch=try XMLPatch(data),ns=patch.text as NSString;var list=[(NSRange,String)]()
+        // Only text-only paragraphs/headings, never nested links, IDs or markup.
+        for (a,b) in zip(patch.tags,patch.tags.dropFirst()) where !a.closing && !a.empty && b.closing && a.name==b.name && a.parents==b.parents && a.parents.first=="html" && a.parents.contains("body") && !a.parents.contains(where:{["script","style","svg","math","a"].contains($0)}) && ["p","h1","h2","h3","h4"].contains(a.name) {
+            let start=NSMaxRange(a.range),r=NSRange(location:start,length:b.range.location-start),raw=ns.substring(with:r)
+            guard !raw.contains("<") else {continue};let decoded=try XMLReader.parse(Data(("<p>"+raw+"</p>").utf8)).text;list.append((r,decoded))
+        };return (patch,list)
+    }
+    public static func paragraphs(_ book:Book,path:String) throws -> [EditableParagraph] {
+        guard book.format == .epub,let data=book.resources[path],path.lowercased().hasSuffix(".xhtml") else {throw BookError.invalid("XHTML resource")}
+        return try leaves(data).1.enumerated().map{EditableParagraph(id:$0.offset,text:$0.element.1)}
+    }
+    public static func stylesheet(_ book:Book,path:String) throws -> String {
+        guard path.lowercased().hasSuffix(".css"),let bytes=book.resources[path],bytes.count<=256*1024,let css=String(data:bytes,encoding:.utf8) else {throw BookError.unsupported("stylesheet")};return css
+    }
+    private static func epub(_ book:Book,_ ops:[EditorOperation]) throws -> Book {
+        let (path,package)=try opf(book),types=try manifest(path,package)
+        guard book.resources["META-INF/signatures.xml"]==nil,package.attrs["version"]?.hasPrefix("3.")==true,package.attrs["xmlns"]=="http://www.idpf.org/2007/opf",!package.all("meta").contains(where:{$0.attrs["property"]=="rendition:layout" && $0.text.contains("pre-paginated")}),!package.all("itemref").contains(where:{($0.attrs["properties"] ?? "").contains("layout-pre-paginated")}) else {throw BookError.unsupported("editable reflowable EPUB3 required")}
+        var files=book.resources
+        for op in ops {
+            switch op {
+            case let .metadata(title,author):
+                try validTitle(title);guard author.utf8.count<=4096 else {throw BookError.limit("author")}
+                let patch=try XMLPatch(files[path]!),root=try XMLReader.parse(files[path]!),md=try patch.unique("metadata",parent:["package"],closing:true);var edits=[(NSRange,String)]()
+                for (name,value) in [("title",title),("creator",author)] {
+                    let nodes=root.children.first(where:{$0.name=="metadata"})?.children.filter{$0.name==name} ?? []
+                    let tags=patch.tags.filter{$0.name=="dc:"+name && $0.parents==["package","metadata"]}
+                    if nodes.isEmpty && name=="creator" {if !value.isEmpty {edits.append((NSRange(location:md.range.location,length:0),"<dc:creator xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\(try BookEngine.escape(value))</dc:creator>"))};continue}
+                    guard nodes.count==1,nodes[0].children.isEmpty,tags.count==2,!tags[0].closing,tags[1].closing else {throw BookError.unsupported("complex metadata")}
+                    let start=NSMaxRange(tags[0].range);edits.append((NSRange(location:start,length:tags[1].range.location-start),try BookEngine.escape(value)))
+                };files[path]=try patch.applying(edits)
+            case let .paragraph(p,index,text):
+                guard types[p]=="application/xhtml+xml",text.utf8.count<=500_000,let data=files[p] else {throw BookError.invalid("paragraph target")};let (patch,list)=try leaves(data);guard list.indices.contains(index) else {throw BookError.invalid("paragraph index")};files[p]=try patch.applying([(list[index].0,try BookEngine.escape(text))])
+            case let .replaceText(rule):
+                var total=files.values.reduce(0){$0+$1.count}
+                for p in types.keys.sorted() where types[p]=="application/xhtml+xml" {
+                    guard let data=files[p] else {continue};let (patch,list)=try leaves(data);var edits=[(NSRange,String)](), expanded=0;for (r,text) in list {let next=try TextTransform.replacement(rule,in:text).0;if next != text {let escaped=try BookEngine.escape(next);expanded += escaped.utf8.count;guard expanded<=ZIP.entryLimit else {throw BookError.limit("replacement expansion")};edits.append((r,escaped))}};if !edits.isEmpty {let changed=try patch.applying(edits);total += changed.count-data.count;guard total<=ZIP.totalLimit,changed.count<=ZIP.entryLimit else {throw BookError.limit("replacement total")};files[p]=changed}
+                }
+            case let .stylesheet(p,css):
+                // Conservative local-only CSS subset: no functions, escapes, imports, comments or URLs.
+                let allowed=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 \t\r\n{}:;.,#%_-+>~*=![]\"'")
+                guard types[p]=="text/css",css.utf8.count<=256*1024,css.unicodeScalars.allSatisfy({allowed.contains($0)}),!css.lowercased().contains("expression"),!css.lowercased().contains("behavior") else {throw BookError.unsupported("CSS subset / external resources")};files[p]=Data(css.utf8)
+            case let .image(p,data):
+                guard data.count<=16*1024*1024,let type=types[p],(type=="image/png" && data.count>=24 && data.starts(with:[137,80,78,71,13,10,26,10]) && Data(data.dropFirst(12).prefix(4))==Data("IHDR".utf8)) || (type=="image/jpeg" && data.count>=4 && data.starts(with:[255,216,255]) && data.suffix(2)==Data([255,217])) else {throw BookError.invalid("image type / signature")};files[p]=Data(data)
+            default:throw BookError.unsupported("chapter restructuring is TXT-only")
+            }
+        }
+        let stamp=ISO8601DateFormatter().string(from:Date()),patch=try XMLPatch(files[path]!),root=try XMLReader.parse(files[path]!)
+        let meta=root.children.first(where:{$0.name=="metadata"})?.children.filter{$0.name=="meta"} ?? []
+        let indices=meta.indices.filter{meta[$0].attrs["property"]=="dcterms:modified"}
+        if indices.isEmpty {let end=try patch.unique("metadata",parent:["package"],closing:true);files[path]=try patch.applying([(NSRange(location:end.range.location,length:0),"<meta property=\"dcterms:modified\">\(stamp)</meta>")])}
+        else {let tags=patch.tags.filter{$0.name=="meta" && $0.parents==["package","metadata"] && !$0.closing};guard indices.count==1,tags.count==meta.count,!tags[indices[0]].empty else{throw BookError.unsupported("modified metadata")};let start=NSMaxRange(tags[indices[0]].range);guard let end=patch.tags.first(where:{$0.range.location>=start && $0.name=="meta" && $0.closing && $0.parents==["package","metadata"]}) else{throw BookError.invalid("modified metadata")};files[path]=try patch.applying([(NSRange(location:start,length:end.range.location-start),stamp)])}
+        let output=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        let result=try BookEngine.parse(output,format:.epub);guard result.chapters.count==book.chapters.count,result.navigation==book.navigation else {throw BookError.invalid("changed reading order")}
+        let old=try validate(book),new=try validate(result);guard Set(new.errors).isSubset(of:Set(old.errors)) else {throw BookError.invalid("introduced broken links")};return result
+    }
+    public static func validate(_ book:Book) throws -> StructureReport {
+        if book.format == .txt {return StructureReport(documents:book.chapters.count,resources:0,links:0,errors:[],warnings:[])}
+        let (p,package)=try opf(book),types=try manifest(p,package);var ids=[String:Set<String>](),links=[(String,String)](),errors=Set<String>(),warnings=Set<String>()
+        for (path,type) in types where ["application/xhtml+xml","image/svg+xml","application/x-dtbncx+xml"].contains(type) {
+            guard let data=book.resources[path] else {errors.insert("missing: \(path)");continue};let root=try XMLReader.parse(data);var stack=[root],seen=Set<String>()
+            while let n=stack.popLast() {if let id=n.attrs["id"] ?? n.attrs["xml:id"],!seen.insert(id).inserted {errors.insert("duplicate ID: \(path)#\(id)")};for key in ["href","src","xlink:href"] {if let href=n.attrs[key],!href.isEmpty {guard links.count<200_000 else {throw BookError.limit("link count")};links.append((path,href))}};stack.append(contentsOf:n.children)};ids[path]=seen
+        }
+        for (path,href) in links {
+            if href.contains(":") || href.hasPrefix("//") {warnings.insert("external or nonlocal link: \(path)");continue}
+            let parts=href.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false),name=String(parts[0]);let target:String
+            do {target=name.isEmpty ? path : try BookEngine.path(name,relativeTo:path)}catch{errors.insert("invalid link: \(path) → \(href)");continue}
+            if book.resources[target]==nil {errors.insert("missing target: \(path) → \(href)")}
+            else if parts.count==2,!parts[1].isEmpty,let targetIDs=ids[target],!targetIDs.contains(String(parts[1]).removingPercentEncoding ?? String(parts[1])) {errors.insert("missing anchor: \(path) → \(href)")}
+            guard errors.count<=10_000,warnings.count<=10_000 else {throw BookError.limit("validation report")}
+        }
+        warnings.insert("CSS URL, full EPUB specification and reader rendering are not validated.")
+        return StructureReport(documents:book.chapters.count,resources:book.resourcePaths.count,links:links.count,errors:errors.sorted(),warnings:warnings.sorted())
+    }
+}

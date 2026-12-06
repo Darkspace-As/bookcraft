@@ -74,7 +74,7 @@ struct RootView:View {
                 .navigationDestination(for:UUID.self) { id in if let d=model.projects.first(where:{$0.id==id}) { ProjectView(model:model,initial:d) } else { ContentUnavailableView("项目不存在",systemImage:"book") } }
             }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
             NavigationStack { TemplateHome(model:model) }.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
-            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.6.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.7.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
         }.disabled(model.busy).task { await model.refresh();await model.queue.initialize() }
         .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:false) { result in
             switch result { case .success(let urls): if let url=urls.first { Task { if let d=await model.importFile(url) { tab=1;path=[d.id] } } }; case .failure(let e):model.error=e.localizedDescription }

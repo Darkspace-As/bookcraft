@@ -45,6 +45,15 @@ import XCTest
         try await restored.resume(b.id);_ = try await restored.runNext(b.id);try await restored.cancel(b.id);let end=try await restored.read(b.id);XCTAssertEqual(end.jobs.map(\.status),[.completed,.completed,.cancelled]);XCTAssertEqual(end.jobs[1].attempts,2);XCTAssertTrue(end.cancelled)
         let urls=try await restored.outputs(b.id);XCTAssertEqual(urls.count,2)
     }
+    func testProfessionalEditFrozenWithTemplate() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("edit.txt");try Data("甲\n乙\n丙".utf8).write(to:url);var draft=try store.importFile(url)
+        draft=try store.edit(draft,operation:.split(chapter:0,line:1,title:"第二章"));draft=try store.edit(draft,operation:.replaceLines(chapter:1,start:0,count:1,text:"新乙"));draft=try store.save(draft)
+        let templates=TemplateStore(root:root.appendingPathComponent("templates"));let t=try templates.save(name:"排版",kind:.complete,recipe:TemplateEngine.preset(.classic));var bad=TemplateRecipe();bad.plan=TextPlan();let other=try templates.save(name:"整理",kind:.complete,recipe:bad)
+        XCTAssertThrowsError(try TemplateEngine.prepare(other,for:draft,store:store));let batch=try await q.enqueue([.project(draft.id)],template:t)
+        _=try store.save(store.undoEdit(draft));try await q.resume(batch.id);while try await q.runNext(batch.id) {}
+        let output=try await q.outputs(batch.id);XCTAssertEqual(output.count,1);let result=try BookEngine.load(output[0]);XCTAssertTrue(result.chapters.last?.text.contains("新乙")==true);XCTAssertEqual(result.chapters.count,3)
+    }
     func testReusableSchemes() async throws {
         let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         let id=UUID(),scheme=try await q.saveScheme(name:"  典藏批量  ",templateID:id,output:.epub)
