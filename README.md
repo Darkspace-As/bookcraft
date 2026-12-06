@@ -1,2 +1,28 @@
-# bookcraft
-A native iOS ebook editor with customizable templates, intelligent typesetting, and batch TXT/EPUB conversion.
+# 书匠 · BookCraft
+
+> 让每一本电子书，都拥有自己的风格。
+
+面向 iPhone 的本地电子书制作工作室。导入 TXT / EPUB，以自定义模板自动整理、排版、预览并导出新文件。既支持一键处理和批量转换，也提供专业编辑能力。
+
+**状态：设计与技术预研（Phase 0），尚未开发或发行应用。**
+
+## 核心能力（规划）
+- TXT / EPUB2 / EPUB3 导入，TXT / EPUB3 导出。
+- 自定义扉页、封面、书籍资料、正文、章节、分卷、目录、图片、字体、脚注与段评。
+- 子模板、完整模板、自动化方案，一键排版、批量任务。
+- 保真编辑与标准化重制双模式，默认保护源文件。
+- SwiftUI 原生多级菜单与统一设计系统，全程离线处理。
+
+## 项目文档
+| 文档 | 内容 |
+| --- | --- |
+| [产品设计](docs/PRODUCT.md) | 产品范围、用户流程、功能验收 |
+| [技术架构](docs/ARCHITECTURE.md) | 模块边界、电子书模型、完整处理链路 |
+| [参考与复用](docs/REFERENCES.md) | 竞品、候选依赖、许可证与选型门禁 |
+| [UI 设计系统](docs/DESIGN_SYSTEM.md) | 多级导航、组件、视觉规范 |
+| [模板与自动化](docs/TEMPLATES.md) | 模板组合、规则、批量任务 |
+| [质量与安全](docs/QUALITY.md) | 保真、长书性能、离线安全及验收 |
+| [开发路线图](docs/ROADMAP.md) | 分阶段交付及版本门禁 |
+| [开发协作规范](AGENTS.md) | 对后续开发者和编码代理的约束 |
+
+当前仓库公开；不提交私人书籍、真实评论、个人路径、密钥或签名材料。项目许可证待第三方复用审查后确定；公开可见不等于授权任意复制或再分发。

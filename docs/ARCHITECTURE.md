@@ -1,0 +1,40 @@
+# 技术架构
+
+## 方向与边界
+Swift + SwiftUI iPhone 原生方案。核心尽量独立 Swift Package，Foundation / 文件 IO 为基础；UI 通过应用用例调用引擎，不直接拼装 EPUB 或更新原始资源。采用 Swift concurrency、隔离可变状态及后台有界处理。最低 iOS、持久化库、渲染库及具体版本待 ADR/验证，不在设计阶段锁死。
+
+## 逻辑模块
+| 模块 | 责任 |
+| --- | --- |
+| BookCore | 元数据、资源、文档结构、稳定 ID、诊断、编辑操作 |
+| ImportCore | 文件接入、TXT 编码与流式读取、EPUB OCF/OPF/spine/nav/NCX 解析 |
+| TransformCore | 章节识别、文本整理、结构变换、规则执行及差异 |
+| TemplateCore | 模板版本、子模板组合、变量、安全校验 |
+| RenderCore | 共享样式生成、隔离 WebKit/候选阅读渲染组件、预览 |
+| ExportCore | TXT、EPUB3 文件生成、资源/目录/锚点映射、原子提交 |
+| ValidationCore | 内容不变量、ZIP/XML/资源及链接检查 |
+| ProjectStore | 源快照、草稿、资源、事务、操作日志与恢复 |
+| TaskCore | 一键与批量共用管线、进度、取消、检查点及重试 |
+| DesignSystem / App | 统一组件、导航、各功能界面及用例协调 |
+
+依赖方向：App → 应用用例/TaskCore → 各引擎 → BookCore 与必要抽象。第三方依赖通过适配器隔离；BookCore 不依赖 UI 或具体 ZIP/HTML 库。验证器和导出器共享结构契约，但检查独立于写入实现。
+
+## 数据模型
+BookProject: projectID、sourceFingerprint、revision、sourceSnapshot、metadata、documents、spine、toc、resources、styleProfiles、notes、diagnostics。
+Document: stableID、kind（frontmatter/cover/info/review/chapter/appendix/other）、sourcePath、contentRef、semanticBlocks、anchorMap。
+Resource: stableID、mediaType、originalPath、hash、storageRef、references。
+Note: stableID、anchorID、targetID、backlinks、原始内容引用；不根据模糊文本猜测位置。
+TemplateRevision: schemaVersion、id、revision、profiles、assets、rules、outputPolicy。
+Job: sourceRevision、冻结模板、阶段、检查点、输出目标、警告/错误、结果摘要。
+
+## 双处理模式
+- 保真编辑：原始容器、XHTML、CSS、未知资源、顺序及关系为保真基线；最小范围修改、验证引用。遇到不支持的复杂结构时拒绝不安全改动或显式降级。
+- 标准化重制：解析语义结构，用模板生成新的 EPUB3；映射章节、图片、脚注及原有锚点。转换前后差异可见；不默默移除未知内容。
+- 不做“所有 EPUB 先转纯文本再重建”的唯一管线。
+
+## 完整链路
+文件选择 → 源快照与预检 → 解析/编码确认 → 统一项目 → 选定模式/模板快照 → 执行规则 → 生成差异及预览 → 校验 → 临时输出 → 再校验 → 原子交付 → 报告。
+默认源只读，编辑日志支持撤销。长书按章/块存储，避免全文、整 ZIP 与全部图片同时常驻内存。预览和导出由同一有效配置生成 CSS/XHTML；阅读器覆盖样式时不保证像素一致。
+
+## 工程组织（规划）
+App/、Packages/（按上述逻辑模块逐步建包）、Tests/Fixtures/、docs/adr/、tool/。先验证一条最小全链路，再扩展；不为每个功能预建空目录。
