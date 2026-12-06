@@ -1,0 +1,219 @@
+import Foundation
+
+public enum PageTheme: String, Codable, Sendable { case classic, modern, paper, minimal }
+public enum TextAlignment: String, Codable, Sendable { case left, center, right, justify }
+public enum BodyFont: String, Codable, Sendable { case serif, sansSerif, embedded }
+public enum NoteStyle: String, Codable, Sendable { case preserve, subtle }
+
+public struct Typography: Codable, Sendable {
+    public var font: BodyFont? = nil
+    public var sizeEm: Double? = nil
+    public var weight: Int? = nil
+    public var lineHeight: Double? = nil
+    public var indent: Double? = nil
+    public var paragraphSpacing: Double? = nil
+    public var marginEm: Double? = nil
+    public var letterSpacingEm: Double? = nil
+    public var alignment: TextAlignment? = nil
+    public var headingAlignment: TextAlignment? = nil
+    public var headingSizeEm: Double? = nil
+    public var foreground: String? = nil
+    public var background: String? = nil
+    public var notes: NoteStyle? = nil
+    public init() {}
+    func css(embedded: String?) throws -> String {
+        for (value, range) in [(sizeEm,0.5...3),(lineHeight,1...3),(indent,0...8),(paragraphSpacing,0...4),(marginEm,0...4),(letterSpacingEm,-0.1...0.5),(headingSizeEm,0.7...3)] {
+            if let value, !value.isFinite || !range.contains(value) { throw BookError.invalid("typography range") }
+        }
+        if let weight, ![100,200,300,400,500,600,700,800,900].contains(weight) { throw BookError.invalid("font weight") }
+        for color in [foreground,background].compactMap({$0}) {
+            guard color.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else { throw BookError.invalid("color") }
+        }
+        if font == .embedded && embedded == nil { throw BookError.invalid("missing embedded font") }
+        let family = font == .embedded ? "BookCraftEmbedded, serif" : font == .sansSerif ? "sans-serif" : "serif"
+        var css=""
+        if let embedded { css += "@font-face{font-family:BookCraftEmbedded;src:url('\(embedded)');font-weight:normal;font-style:normal;}\n" }
+        css += "body{font-family:\(family);font-size:\(sizeEm ?? 1)em;font-weight:\(weight ?? 400);line-height:\(lineHeight ?? 1.8);margin:\(marginEm ?? 1)em;letter-spacing:\(letterSpacingEm ?? 0)em;text-align:\(alignment?.rawValue ?? "justify");"
+        if let foreground { css += "color:\(foreground);" }; if let background { css += "background-color:\(background);" }
+        css += "}p{white-space:pre-wrap;text-indent:\(indent ?? 2)em;margin:0 0 \(paragraphSpacing ?? 0.6)em;}h1{font-size:\(headingSizeEm ?? 1.2)em;text-align:\(headingAlignment?.rawValue ?? "center");}img{max-width:100%;height:auto;}"
+        if notes == .subtle { css += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}" }
+        css += "\n.bc-page{text-align:center;padding:12% 5%;}.bc-page p{text-indent:0;text-align:center;}.bc-rule{width:35%;margin:2em auto;border:0;border-top:1px solid currentColor;}.bc-classic{color:#5b4834;background:#f5efe3;}.bc-modern{color:#e7e9e8;background:#263237;}.bc-paper{color:#384c3e;background:#e8eee5;}.bc-minimal{color:#222222;background:#ffffff;}.bc-cover{margin:0;text-align:center;}.bc-cover img{max-width:100%;max-height:95vh;width:auto;height:auto;}"
+        return css
+    }
+}
+public struct FrontPage: Codable, Sendable {
+    public var theme: PageTheme? = nil
+    public var subtitle: String? = nil
+    public var imprint: String? = nil
+    public var showAuthor: Bool? = nil
+    public var divider: Bool? = nil
+    public init() {}
+}
+public struct InfoPage: Codable, Sendable {
+    public var synopsis: String? = nil
+    public var edition: String? = nil
+    public var showChapterCount: Bool? = nil
+    public init() {}
+}
+public struct BookDesign: Codable, Sendable {
+    public var typography: Typography? = nil
+    public var frontPages: [FrontPage]? = nil
+    public var infoPage: InfoPage? = nil
+    public var coverImage: Data? = nil
+    public var fontData: Data? = nil
+    public var fontEmbeddingAuthorized: Bool? = nil
+    public init() {}
+}
+
+// Deliberately limited XML edit primitive. The parsed tree validates structure; this
+// scanner locates real tags (not comments, CDATA or quoted attribute values).
+struct XMLPatch {
+    struct Tag { let name: String; let parents: [String]; let range: NSRange; let closing: Bool; let empty: Bool }
+    let text: String
+    let tags: [Tag]
+    init(_ data: Data) throws {
+        _ = try XMLReader.parse(data)
+        guard let text=String(data:data,encoding:.utf8) else { throw BookError.invalid("XML encoding") }
+        self.text=text
+        let pattern = #"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|</?[A-Za-z_][A-Za-z0-9_.:-]*(?:"[^"]*"|'[^']*'|[^'"<>])*>"#
+        let regex=try NSRegularExpression(pattern:pattern), ns=text as NSString
+        var stack=[String](), tags=[Tag](), offset=0
+        for match in regex.matches(in:text,range:NSRange(location:0,length:ns.length)) {
+            let gap=ns.substring(with:NSRange(location:offset,length:match.range.location-offset))
+            guard !gap.contains("<") else { throw BookError.unsupported("XML token") }; offset=NSMaxRange(match.range)
+            let token=ns.substring(with:match.range)
+            if token.hasPrefix("<!") || token.hasPrefix("<?") { continue }
+            let closing=token.hasPrefix("</"), empty=token.hasSuffix("/>")
+            let name=String(token.dropFirst(closing ? 2 : 1).prefix{ !$0.isWhitespace && $0 != "/" && $0 != ">" })
+            if closing { guard stack.popLast()==name else { throw BookError.invalid("XML nesting") } }
+            tags.append(Tag(name:name,parents:stack,range:match.range,closing:closing,empty:empty))
+            if !closing && !empty { stack.append(name) }
+        }
+        guard stack.isEmpty, !ns.substring(from:offset).contains("<") else { throw BookError.invalid("XML token tail") }
+        self.tags=tags
+    }
+    func unique(_ name:String, parent:[String], closing:Bool) throws -> Tag {
+        let matches=tags.filter{$0.name==name && $0.parents==parent && $0.closing==closing && !$0.empty}
+        guard matches.count==1,let tag=matches.first else { throw BookError.unsupported("expected unique XML element: \(name)") }; return tag
+    }
+    func applying(_ edits:[(NSRange,String)]) throws -> Data {
+        let result=NSMutableString(string:text); var upper=result.length
+        for (range,value) in edits.sorted(by:{$0.0.location>$1.0.location}) {
+            guard range.location>=0, NSMaxRange(range)<=upper else { throw BookError.invalid("overlapping XML edits") }
+            result.replaceCharacters(in:range,with:value); upper=range.location
+        }
+        let data=Data((result as String).utf8); _=try XMLReader.parse(data); return data
+    }
+}
+
+public enum DesignEngine {
+    private static let opfNS="http://www.idpf.org/2007/opf", htmlNS="http://www.w3.org/1999/xhtml"
+    private static func image(_ input:Data) throws -> (String,String) {
+        let data=Data(input)
+        guard data.count<=16*1024*1024 else { throw BookError.limit("cover size") }
+        if data.count>=24 && data.starts(with:[137,80,78,71,13,10,26,10]) && Data(data[12..<16])==Data("IHDR".utf8) { return ("png","image/png") }
+        if data.count>=4 && data.starts(with:[255,216,255]) && data.suffix(2)==Data([255,217]) { return ("jpg","image/jpeg") }
+        throw BookError.unsupported("cover image signature")
+    }
+    private static func font(_ data:Data) throws -> (String,String) {
+        guard data.count>=12,data.count<=16*1024*1024 else { throw BookError.limit("font size") }
+        if data.starts(with:[0,1,0,0]) { return ("ttf","font/ttf") }
+        if data.starts(with:Data("OTTO".utf8)) { return ("otf","font/otf") }
+        if data.starts(with:Data("wOF2".utf8)) { return ("woff2","font/woff2") }
+        throw BookError.unsupported("font signature")
+    }
+    static func relative(_ target:String,from source:String) throws -> String {
+        let a=source.split(separator:"/").dropLast(), b=target.split(separator:"/"); var i=0
+        while i<a.count && i<b.count && a[a.index(a.startIndex,offsetBy:i)]==b[b.index(b.startIndex,offsetBy:i)] { i+=1 }
+        let allowed=CharacterSet(charactersIn:"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        return Array(repeating:"..",count:a.count-i).joined(separator:"/") + (a.count>i ? "/" : "") + (try b.dropFirst(i).map { part in guard let value=String(part).addingPercentEncoding(withAllowedCharacters:allowed) else { throw BookError.invalid("resource URI") }; return value }.joined(separator:"/"))
+    }
+    private static func check(_ root:XMLNode) throws {
+        var stack=[root]
+        while let node=stack.popLast() {
+            guard node.attrs["xml:base"]==nil else { throw BookError.unsupported("xml:base") }
+            stack.append(contentsOf:node.children)
+        }
+    }
+    public static func export(_ book:Book, design:BookDesign, template:Template=Template()) throws -> Data {
+        // TXT is first converted using the shared writer. Existing EPUB bytes are never flattened.
+        try template.validate()
+        let baseline=book.format == .txt ? try BookEngine.export(book,as:.epub,template:template) : book.source
+        let original=try BookEngine.parse(baseline,format:.epub)
+        var files=original.resources
+        guard files["META-INF/signatures.xml"]==nil else { throw BookError.unsupported("signed EPUB") }
+        let container=try XMLReader.parse(files["META-INF/container.xml"]!)
+        guard container.all("rootfile").count==1,let opf=container.all("rootfile").first?.attrs["full-path"],let opfData=files[opf] else { throw BookError.unsupported("multiple renditions") }
+        let package=try XMLReader.parse(opfData); try check(package)
+        guard package.attrs["xmlns"]==opfNS,package.attrs["version"]?.hasPrefix("3.")==true,let metadata=package.children.first(where:{$0.name=="metadata"}),let manifest=package.children.first(where:{$0.name=="manifest"}),let spine=package.children.first(where:{$0.name=="spine"}) else { throw BookError.unsupported("design requires EPUB3 default OPF namespace") }
+        guard !metadata.all("meta").contains(where:{$0.attrs["property"]=="rendition:layout" && $0.text.trimmingCharacters(in:.whitespacesAndNewlines)=="pre-paginated"}),!spine.all("itemref").contains(where:{($0.attrs["properties"] ?? "").contains("layout-pre-paginated")}) else { throw BookError.unsupported("fixed layout") }
+        guard [metadata,manifest,spine].allSatisfy({$0.attrs["xmlns"]==nil || $0.attrs["xmlns"]==opfNS}) else { throw BookError.unsupported("OPF child namespace") }
+        let prefix="bcdesign-"+UUID().uuidString.lowercased(), directory=String(opf.split(separator:"/").dropLast().joined(separator:"/")), folder=(directory.isEmpty ? "" : directory+"/")+prefix
+        let cssPath=folder+"/style.css", styleID=prefix+"-css"
+        let pages=design.frontPages ?? []; guard pages.count<=12 else { throw BookError.limit("front pages") }
+        var addedManifest="", addedSpine="", newPages=[String]()
+        func add(_ filename:String,_ data:Data,_ media:String,_ id:String,_ properties:String="") throws -> String {
+            let target=folder+"/"+filename; guard files[target]==nil else { throw BookError.conflict }; files[target]=data
+            addedManifest += "<item id=\"\(id)\" href=\"\(try BookEngine.escape(relative(target,from:opf)))\" media-type=\"\(media)\"\(properties.isEmpty ? "" : " properties=\"\(properties)\"")/>"
+            return target
+        }
+        var embedded:String?=nil
+        if let data=design.fontData {
+            guard design.fontEmbeddingAuthorized==true else { throw BookError.invalid("font embedding permission") }
+            let (ext,media)=try font(data), name="font."+ext; _=try add(name,data,media,prefix+"-font"); embedded=name
+        }
+        var typography=design.typography ?? Typography(); if design.fontData != nil && typography.font==nil { typography.font = .embedded }
+        _=try add("style.css",Data(try typography.css(embedded:embedded).utf8),"text/css",styleID)
+        func page(_ name:String,_ label:String,_ body:String) throws {
+            let id=prefix+"-"+name, html="<html xmlns=\"\(htmlNS)\" xml:lang=\"zh-CN\"><head><title>\(try BookEngine.escape(label))</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\(body)</html>"
+            newPages.append(try add(name+".xhtml",Data(html.utf8),"application/xhtml+xml",id)); addedSpine += "<itemref idref=\"\(id)\"/>"
+        }
+        let title=try BookEngine.escape(book.title), author=try BookEngine.escape(book.author)
+        for (i,p) in pages.enumerated() {
+            let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
+            try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"><h1>\(title)</h1>\(p.divider==false ? "" : "<hr class=\"bc-rule\"/>")<p>\(subtitle)</p>\(p.showAuthor==false || author.isEmpty ? "" : "<p>\(author)</p>")<p>\(imprint)</p></body>")
+        }
+        if let cover=design.coverImage {
+            guard !manifest.children.contains(where:{($0.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image")}),!metadata.all("meta").contains(where:{$0.attrs["name"]=="cover"}) else { throw BookError.unsupported("existing official cover; replacement deferred") }
+            let (ext,media)=try image(cover); _=try add("cover."+ext,cover,media,prefix+"-cover-image","cover-image")
+            try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>")
+        }
+        if let info=design.infoPage {
+            let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
+            try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(book.chapters.count)</p>" : "")<p>\(synopsis)</p></body>")
+        }
+        // Preserve old manifest/spine entries and all old XHTML body bytes, changing only head links.
+        let items=Dictionary(uniqueKeysWithValues:manifest.children.filter{$0.name=="item"}.compactMap { item in item.attrs["id"].map{($0,item)} })
+        var changed=[String:Data]()
+        for ref in spine.children where ref.name=="itemref" {
+            guard let id=ref.attrs["idref"],let item=items[id],let href=item.attrs["href"],item.attrs["media-type"]=="application/xhtml+xml" else { throw BookError.invalid("spine") }
+            if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { continue }
+            let path=try BookEngine.path(href,relativeTo:opf); guard let data=files[path],changed[path]==nil else { throw BookError.unsupported("shared spine path") }
+            let root=try XMLReader.parse(data); try check(root)
+            guard root.name=="html",root.attrs["xmlns"]==htmlNS,let head=root.children.first(where:{$0.name=="head"}),head.attrs["xmlns"]==nil || head.attrs["xmlns"]==htmlNS else { throw BookError.unsupported("XHTML head namespace") }
+            let patch=try XMLPatch(data), end=try patch.unique("head",parent:["html"],closing:true)
+            let link="<link rel=\"stylesheet\" type=\"text/css\" href=\"\(try BookEngine.escape(relative(cssPath,from:path)))\"/>"
+            let updated=try patch.applying([(NSRange(location:end.range.location,length:0),link)])
+            changed[path]=data; files[path]=updated
+        }
+        let patch=try XMLPatch(opfData), m=try patch.unique("manifest",parent:["package"],closing:true), s=try patch.unique("spine",parent:["package"],closing:false), md=try patch.unique("metadata",parent:["package"],closing:true)
+        var edits=[(NSRange(location:m.range.location,length:0),addedManifest),(NSRange(location:NSMaxRange(s.range),length:0),addedSpine)]
+        // Refresh the required EPUB3 modification timestamp without touching other metadata.
+        let metas=metadata.children.filter{$0.name=="meta"}, indices=metas.indices.filter{metas[$0].attrs["property"]=="dcterms:modified"}
+        let stamp=ISO8601DateFormatter().string(from:Date())
+        if indices.isEmpty { edits.append((NSRange(location:md.range.location,length:0),"<meta property=\"dcterms:modified\">\(stamp)</meta>")) }
+        else {
+            let opens=patch.tags.filter{$0.name=="meta" && $0.parents==["package","metadata"] && !$0.closing}
+            guard indices.count==1,opens.count==metas.count,!opens[indices[0]].empty else { throw BookError.unsupported("modified metadata") }
+            let start=NSMaxRange(opens[indices[0]].range)
+            guard let end=patch.tags.first(where:{$0.range.location>=start && $0.name=="meta" && $0.closing && $0.parents==["package","metadata"]}) else { throw BookError.invalid("modified meta end") }
+            edits.append((NSRange(location:start,length:end.range.location-start),stamp))
+        }
+        files[opf]=try patch.applying(edits)
+        let output=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        let verified=try BookEngine.parse(output,format:.epub)
+        guard verified.chapters.count==original.chapters.count+newPages.count,Array(verified.chapters.dropFirst(newPages.count))==original.chapters,verified.navigation==original.navigation else { throw BookError.invalid("design changed original content/order") }
+        for (path,data) in original.resources where path != opf && changed[path]==nil { guard verified.resources[path]==data else { throw BookError.invalid("resource changed") } }
+        return output
+    }
+}

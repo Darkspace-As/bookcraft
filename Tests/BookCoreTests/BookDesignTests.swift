@@ -1,0 +1,58 @@
+import Foundation
+import XCTest
+@testable import BookCore
+
+final class BookDesignTests:XCTestCase {
+    private let png=Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX2cAAAAASUVORK5CYII=")!
+    func testAdvancedPagesAndStyle() throws {
+        let book=try BookEngine.parse(Data("正文 & 内容".utf8),format:.txt,title:"山 & 海")
+        var d=BookDesign(), p=FrontPage(), t=Typography(), i=InfoPage()
+        p.theme = .modern; p.subtitle="<收藏>"; p.imprint="自用"; d.frontPages=[p,FrontPage()]; i.synopsis="简介 & 内容"; i.showChapterCount=true; d.infoPage=i; d.coverImage=png
+        t.font = .sansSerif; t.sizeEm=1.3; t.weight=600; t.lineHeight=1.9; t.indent=3; t.headingAlignment = .left; t.foreground="#224466"; d.typography=t
+        let result=try BookEngine.export(book,as:.epub,design:d), parsed=try BookEngine.parse(result,format:.epub), files=parsed.resources
+        XCTAssertEqual(parsed.chapters.count,5); XCTAssertEqual(parsed.chapters.last?.text,"正文 & 内容\n")
+        let front=try XCTUnwrap(files.first{$0.key.hasSuffix("/front-1.xhtml")}?.value); XCTAssertTrue(String(decoding:front,as:UTF8.self).contains("&lt;收藏&gt;"))
+        let css=try XCTUnwrap(files.first{$0.key.contains("bcdesign-") && $0.key.hasSuffix("style.css")}?.value); XCTAssertTrue(String(decoding:css,as:UTF8.self).contains("font-size:1.3em"))
+        XCTAssertEqual(files.first{$0.key.hasSuffix("/cover.png")}?.value,png); XCTAssertTrue(String(decoding:files["EPUB/book.opf"]!,as:UTF8.self).contains("properties=\"cover-image\""))
+        XCTAssertEqual(parsed.navigation.map(\.title),["山 & 海"])
+        XCTAssertThrowsError(try BookEngine.export(parsed,as:.epub,design:d)) // do not silently replace existing cover
+    }
+    func testPreservesReviewAndFootnoteMarkup() throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt)
+        var files=try ZIP.read(BookEngine.export(book,as:.epub)); let body="<body xmlns:epub=\"http://www.idpf.org/2007/ops\"><p id=\"p1\">正文<a id=\"r1\" epub:type=\"noteref\" href=\"#n1\">1</a><img src=\"pixel.png\" alt=\"图\"/></p><aside id=\"n1\" epub:type=\"footnote\"><p>段评<a href=\"#r1\">返回</a></p></aside></body>"
+        let html="<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><!-- </head> --><title>书评</title></head>\(body)</html>"
+        files["EPUB/c1.xhtml"]=Data(html.utf8); files["EPUB/pixel.png"]=png
+        let opf=String(decoding:files["EPUB/book.opf"]!,as:UTF8.self).replacingOccurrences(of:"</manifest>",with:"<item id=\"pixel\" href=\"pixel.png\" media-type=\"image/png\"/></manifest>"); files["EPUB/book.opf"]=Data(opf.utf8)
+        let source=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        let imported=try BookEngine.parse(source,format:.epub); var d=BookDesign(), t=Typography(); t.notes = .subtle; d.typography=t; d.frontPages=[FrontPage()]
+        let output=try BookEngine.export(imported,as:.epub,design:d), result=try ZIP.read(output)
+        let updated=String(decoding:result["EPUB/c1.xhtml"]!,as:UTF8.self); XCTAssertTrue(updated.contains(body)); XCTAssertTrue(updated.contains("<!-- </head> -->")); XCTAssertTrue(updated.contains("bcdesign-")); XCTAssertEqual(result["EPUB/pixel.png"],png); XCTAssertEqual(result["EPUB/nav.xhtml"],files["EPUB/nav.xhtml"]); XCTAssertEqual(imported.source,source)
+        XCTAssertEqual(try BookEngine.export(imported,as:.epub),source)
+    }
+    func testAssetAndCSSValidation() throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt); var d=BookDesign(), t=Typography()
+        t.foreground="red;}@import url(x)"; d.typography=t; XCTAssertThrowsError(try DesignEngine.export(book,design:d))
+        d.typography=nil; d.fontData=Data([0,1,0,0]+Array(repeating:0,count:8)); XCTAssertThrowsError(try DesignEngine.export(book,design:d)); d.fontEmbeddingAuthorized=true
+        // A synthetic sfnt header tests registration only, not actual glyph rendering.
+        let result=try ZIP.read(DesignEngine.export(book,design:d)); XCTAssertEqual(result.first{$0.key.hasSuffix("font.ttf")}?.value,d.fontData)
+        d.fontData=Data("bad font".utf8); XCTAssertThrowsError(try DesignEngine.export(book,design:d)); d.fontData=nil; d.coverImage=Data("bad image".utf8); XCTAssertThrowsError(try DesignEngine.export(book,design:d))
+        XCTAssertThrowsError(try BookEngine.export(book,as:.txt,design:BookDesign()))
+    }
+    func testXMLPatchAndRelativePaths() throws {
+        let text="<html><head><!-- </head> --><title><![CDATA[</head>]]></title><meta content=\"a &gt; b\"/></head><body/></html>"
+        let patch=try XMLPatch(Data(text.utf8)), end=try patch.unique("head",parent:["html"],closing:true)
+        let result=try patch.applying([(NSRange(location:end.range.location,length:0),"<link/>")]); XCTAssertEqual(String(decoding:result,as:UTF8.self),text.replacingOccurrences(of:"/></head>",with:"/><link/></head>"))
+        XCTAssertEqual(try DesignEngine.relative("OPS/design/style.css",from:"OPS/text/deep/chapter.xhtml"),"../../design/style.css")
+        XCTAssertEqual(try DesignEngine.relative("OPS/字体/a.css",from:"OPS/chapter.xhtml"),"%E5%AD%97%E4%BD%93/a.css")
+    }
+    func testRejectSignedAndFixedLayout() throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt), base=try ZIP.read(BookEngine.export(book,as:.epub))
+        for signed in [true,false] {
+            var files=base
+            if signed { files["META-INF/signatures.xml"]=Data("<signatures/>".utf8) }
+            else { files["EPUB/book.opf"]=Data(String(decoding:files["EPUB/book.opf"]!,as:UTF8.self).replacingOccurrences(of:"</metadata>",with:"<meta property=\"rendition:layout\">pre-paginated</meta></metadata>").utf8) }
+            let source=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+            XCTAssertThrowsError(try DesignEngine.export(BookEngine.parse(source,format:.epub),design:BookDesign()))
+        }
+    }
+}

@@ -34,7 +34,7 @@ public struct Template: Codable, Sendable {
         guard indent.isFinite, paragraphSpacing.isFinite, lineHeight.isFinite, (0...8).contains(indent), (0...4).contains(paragraphSpacing), (1...3).contains(lineHeight) else { throw BookError.invalid("template range") }
     }
 }
-private final class XMLNode {
+final class XMLNode {
     let name: String; let attrs: [String:String]; var parts: [Part] = []
     enum Part { case text(String), node(XMLNode) }
     init(_ name: String,_ attrs: [String:String]) { self.name=name; self.attrs=attrs }
@@ -48,7 +48,7 @@ private final class XMLNode {
         return ["p","div","li","h1","h2","h3","h4","section","blockquote","tr"].contains(name) ? s+"\n" : s
     }
 }
-private final class XMLReader: NSObject, XMLParserDelegate {
+final class XMLReader: NSObject, XMLParserDelegate {
     var root: XMLNode?; var stack=[XMLNode](); var count=0; var bad=false
     func parser(_ parser: XMLParser,didStartElement elementName: String,namespaceURI: String?,qualifiedName qName: String?,attributes attributeDict: [String:String]) {
         count += 1; guard stack.count<128, count<=200_000 else { bad=true; parser.abortParsing(); return }
@@ -140,8 +140,12 @@ public enum BookEngine {
         guard s.unicodeScalars.allSatisfy({ $0.value==9 || $0.value==10 || $0.value==13 || (0x20...0xd7ff).contains($0.value) || (0xe000...0xfffd).contains($0.value) || (0x10000...0x10ffff).contains($0.value) }) else { throw BookError.invalid("XML character") }
         return s.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;").replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
     }
-    public static func export(_ book: Book, as format: BookFormat, template: Template = Template(), allowLossy: Bool = false) throws -> Data {
+    public static func export(_ book: Book, as format: BookFormat, template: Template = Template(), allowLossy: Bool = false, design: BookDesign? = nil) throws -> Data {
         try template.validate()
+        if let design {
+            guard format == .epub else { throw BookError.unsupported("design requires EPUB output") }
+            return try DesignEngine.export(book,design:design,template:template)
+        }
         if format == .txt {
             if book.format == .epub && !allowLossy { throw BookError.lossyConversion }
             return Data(book.chapters.map(\.text).joined(separator:"\n").utf8)
@@ -181,15 +185,15 @@ public enum BookEngine {
         entries.append(("EPUB/book.opf",Data(opf.utf8))); entries.append(("EPUB/nav.xhtml",Data("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"zh-CN\"><head><title>目录</title></head><body><nav epub:type=\"toc\"><h1>目录</h1><ol>\(nav)</ol></nav></body></html>".utf8)))
         let output=try ZIP.write(entries); _=try parse(output,format:.epub); return output
     }
-    public static func convert(from source: URL,to destination: URL,template: Template = Template(),allowLossy: Bool = false, encoding: TextEncoding? = nil, plan: TextPlan? = nil, confirmChanges: Bool = false) throws {
+    public static func convert(from source: URL,to destination: URL,template: Template = Template(),allowLossy: Bool = false, encoding: TextEncoding? = nil, plan: TextPlan? = nil, confirmChanges: Bool = false, design: BookDesign? = nil) throws {
         let original=try load(source,encoding:encoding)
         let book=try plan.map { try TextTransform.preview(original,plan:$0).accept(confirmChanges:confirmChanges) } ?? original
-        try save(book,to:destination,protecting:source,template:template,allowLossy:allowLossy)
+        try save(book,to:destination,protecting:source,template:template,allowLossy:allowLossy,design:design)
     }
-    public static func save(_ book: Book,to destination: URL,protecting source: URL,template: Template = Template(),allowLossy: Bool = false) throws {
+    public static func save(_ book: Book,to destination: URL,protecting source: URL,template: Template = Template(),allowLossy: Bool = false,design: BookDesign? = nil) throws {
         guard source.standardizedFileURL.resolvingSymlinksInPath() != destination.standardizedFileURL.resolvingSymlinksInPath(), !FileManager.default.fileExists(atPath:destination.path) else { throw BookError.conflict }
         guard let format=BookFormat(rawValue:destination.pathExtension.lowercased()) else { throw BookError.unsupported("output extension") }
-        let output=try export(book,as:format,template:template,allowLossy:allowLossy)
+        let output=try export(book,as:format,template:template,allowLossy:allowLossy,design:design)
         // Same-directory temporary file then no-overwrite move. A failed move leaves the source intact.
         let temporary=destination.deletingLastPathComponent().appendingPathComponent(".bookcraft-\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at:temporary) }
