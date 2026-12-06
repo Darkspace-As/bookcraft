@@ -8,19 +8,26 @@ extension TemplateKind {
 struct TemplateHome:View {
     let model:Workspace
     @State private var catalog=TemplateCatalog()
-    @State private var importing=false
-    @State private var authorize=false
-    var body:some View { List {
-        Section("预设") { ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){theme in NavigationLink { TemplateEditor(model:model,initial:TemplateEngine.preset(theme),name:theme.label) } label:{MenuRow(theme.label,"doc.richtext","复制为自定义模板")} } }
-        Section("模板管理") {
-            NavigationLink { TemplateList(model:model,kind:.complete) } label:{MenuRow("我的完整模板","rectangle.stack","\(catalog.latest.filter{$0.kind == .complete}.count) 个")}
-            NavigationLink { List { ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink {TemplateList(model:model,kind:kind)} label:{MenuRow(kind.label,"square.stack")}} }.navigationTitle("子模板") } label:{MenuRow("子模板管理","square.stack")}
-            NavigationLink {TemplateEditor(model:model,initial:TemplateRecipe())} label:{MenuRow("新建完整模板","plus")}
-            NavigationLink {DefaultTemplateView(model:model)} label:{MenuRow("默认模板","checkmark.seal",catalog.latest.first{$0.id==catalog.defaultID}?.name ?? "未设置")}
+    var body:some View {List {
+        Section{
+            NavigationLink{DefaultTemplateView(model:model)}label:{MenuRow("默认模板","checkmark.seal")}
+            NavigationLink{TemplateList(model:model,kind:.complete)}label:{MenuRow("我的完整模板","rectangle.stack")}
+            NavigationLink{List{ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.navigationTitle("子模板管理")}label:{MenuRow("子模板管理","square.stack")}
+            NavigationLink{TemplateImportView(model:model)}label:{MenuRow("导入模板文件","square.and.arrow.down")}
+            NavigationLink{List{ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){theme in NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.preset(theme),name:theme.label)}label:{MenuRow(theme.label,"doc.richtext")}}}.navigationTitle("预设模板")}label:{MenuRow("预设模板","swatchpalette")}
         }
-        Section("交换") { Toggle("确认有权使用导入的字体",isOn:$authorize);Button("导入模板文件",systemImage:"square.and.arrow.down"){importing=true};Text("模板文件可能含封面、简介及字体。请仅导入和分享有权使用的资源。").font(.caption).foregroundStyle(.secondary) }
-    }.navigationTitle("模板").onAppear{Task{await refresh()}}.fileImporter(isPresented:$importing,allowedContentTypes:[.json]){result in let allowed=authorize,store=model.templates;Task{do{let url=try result.get();if await model.work({_ in let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=96*1024*1024 else{throw BookError.limit("template file")};return try store.importArchive(Data(contentsOf:url),confirmFont:allowed)}) != nil {await refresh()}}catch{model.error=String(describing:error)}}} }
-    func refresh() async { let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c} }
+        Section{NavigationLink{AssetLibraryView(model:model)}label:{MenuRow("导入文件管理","folder")}}
+    }.navigationTitle("模板").navigationBarTitleDisplayMode(.inline)}
+}
+struct TemplateImportView:View {
+    let model:Workspace
+    @State private var importing=false
+    @State private var imported=""
+    var body:some View{List{Button("选择模板文件",systemImage:"square.and.arrow.down"){importing=true};if !imported.isEmpty{Text(imported).foregroundStyle(.secondary)}}.navigationTitle("导入模板文件").fileImporter(isPresented:$importing,allowedContentTypes:[.item]){result in
+        do{let url=try result.get(),scope=url.startAccessingSecurityScopedResource(),allowed=model.preferences.fontRights,store=model.templates
+            Task{defer{if scope{url.stopAccessingSecurityScopedResource()}};if let item=await model.work({_ in try store.importArchive(ImportFileAccess.read(url,limit:96*1024*1024),confirmFont:allowed)}){imported="已导入：\(item.name)"}}
+        }catch{model.error=String(describing:error)}
+    }}
 }
 struct TemplateList:View {
     let model:Workspace;let kind:TemplateKind

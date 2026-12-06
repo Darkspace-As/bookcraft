@@ -91,7 +91,7 @@ public actor AutomationQueue {
                         #if os(iOS) || os(macOS)
                         let access=url.startAccessingSecurityScopedResource();defer {if access {url.stopAccessingSecurityScopedResource()}}
                         #endif
-                        let data=try Self.readBounded(url,limit:min(ZIP.totalLimit,512*1024*1024-total));total+=data.count
+                        let data=try ImportFileAccess.read(url,limit:min(ZIP.totalLimit,512*1024*1024-total));total+=data.count
                         let inputDir=dir.appendingPathComponent("input",isDirectory:true);try fm.createDirectory(at:inputDir,withIntermediateDirectories:true)
                         try data.write(to:inputDir.appendingPathComponent(name),options:.withoutOverwriting);job.encoding=encoding
                     case .project(let projectID):
@@ -108,7 +108,7 @@ public actor AutomationQueue {
     }
     static func safeName(_ s:String)->Bool { !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\\") && !s.contains("\0") && s.utf8.count<=255 }
     static func readBounded(_ url:URL,limit:Int) throws -> Data {
-        let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile==true,let size=info.fileSize,size<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
+        let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile != false,(info.fileSize ?? 0)<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
         let handle=try FileHandle(forReadingFrom:url);defer {try? handle.close()};var data=Data()
         while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
         return data
@@ -154,7 +154,7 @@ public actor AutomationQueue {
             let book=try store.book(d),name=Self.outputName(d.title,format:format)
             try fm.createDirectory(at:out,withIntermediateDirectories:true);let destination=out.appendingPathComponent(name)
             if format == .epub {
-                let data=try BookEngine.export(book,as:.epub,design:d.design)
+                let data=try BookEngine.export(book,as:.epub,design:d.effectiveDesign)
                 let output=try BookEngine.parse(data,format:.epub)
                 do {
                     let audit=try ResourceAudit.inspect(output)

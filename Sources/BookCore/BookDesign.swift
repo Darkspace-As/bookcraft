@@ -20,6 +20,8 @@ public struct Typography: Codable, Sendable {
     public var foreground: String? = nil
     public var background: String? = nil
     public var notes: NoteStyle? = nil
+    public var hyphenation:Bool? = nil
+    public var wrapLongWords:Bool? = nil
     public init() {}
     func overlay(_ incoming:Typography)->Typography {
         var t=self
@@ -28,6 +30,7 @@ public struct Typography: Codable, Sendable {
         t.marginEm=incoming.marginEm ?? t.marginEm;t.letterSpacingEm=incoming.letterSpacingEm ?? t.letterSpacingEm;t.alignment=incoming.alignment ?? t.alignment
         t.headingAlignment=incoming.headingAlignment ?? t.headingAlignment;t.headingSizeEm=incoming.headingSizeEm ?? t.headingSizeEm
         t.foreground=incoming.foreground ?? t.foreground;t.background=incoming.background ?? t.background;t.notes=incoming.notes ?? t.notes
+        t.hyphenation=incoming.hyphenation ?? t.hyphenation;t.wrapLongWords=incoming.wrapLongWords ?? t.wrapLongWords
         return t
     }
     func css(embedded: String?) throws -> String {
@@ -45,6 +48,8 @@ public struct Typography: Codable, Sendable {
         css += "body{font-family:\(family);font-size:\(sizeEm ?? 1)em;font-weight:\(weight ?? 400);line-height:\(lineHeight ?? 1.8);margin:\(marginEm ?? 1)em;letter-spacing:\(letterSpacingEm ?? 0)em;text-align:\(alignment?.rawValue ?? "justify");"
         if let foreground { css += "color:\(foreground);" }; if let background { css += "background-color:\(background);" }
         css += "}p{white-space:pre-wrap;text-indent:\(indent ?? 2)em;margin:0 0 \(paragraphSpacing ?? 0.6)em;}h1{font-size:\(headingSizeEm ?? 1.2)em;text-align:\(headingAlignment?.rawValue ?? "center");}img{max-width:100%;height:auto;}"
+        if hyphenation==true {css += "body,p{-webkit-hyphens:auto;hyphens:auto;}"}
+        if wrapLongWords==true {css += "p{overflow-wrap:break-word;word-wrap:break-word;}"}
         if notes == .subtle { css += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}" }
         css += "\n.bc-page{text-align:center;padding:12% 5%;}.bc-page p{text-indent:0;text-align:center;}.bc-rule{width:35%;margin:2em auto;border:0;border-top:1px solid currentColor;}.bc-classic{color:#5b4834;background:#f5efe3;}.bc-modern{color:#e7e9e8;background:#263237;}.bc-paper{color:#384c3e;background:#e8eee5;}.bc-minimal{color:#222222;background:#ffffff;}.bc-cover{margin:0;text-align:center;}.bc-cover img{max-width:100%;max-height:95vh;width:auto;height:auto;}"
         return css
@@ -72,6 +77,8 @@ public struct InfoPage: Codable, Sendable {
     public var synopsis: String? = nil
     public var edition: String? = nil
     public var showChapterCount: Bool? = nil
+    public var showWordCount:Bool? = nil
+    public var details:BookDetails? = nil
     public init() {}
 }
 public struct BookDesign: Codable, Sendable {
@@ -234,7 +241,11 @@ public enum DesignEngine {
         }
         if let info=design.infoPage {
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
-            try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(book.chapters.count)</p>" : "")<p>\(synopsis)</p></body>")
+            try info.details?.validate()
+            var extra=""
+            if info.showWordCount==true {extra += "<p>字数：\(book.wordCount)</p>"}
+            for (label,value) in info.details?.rows ?? [] {extra += "<p>\(try BookEngine.escape(label))：\(try BookEngine.escape(value))</p>"}
+            try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(book.chapters.count)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
         }
         // Preserve old manifest/spine entries and all old XHTML body bytes, changing only head links.
         let items=Dictionary(uniqueKeysWithValues:manifest.children.filter{$0.name=="item"}.compactMap { item in item.attrs["id"].map{($0,item)} })

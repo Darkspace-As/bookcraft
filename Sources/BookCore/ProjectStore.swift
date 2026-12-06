@@ -14,6 +14,15 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var templateID: UUID? = nil
     public var templateRevision: Int? = nil
     public var editorHistory: EditorHistory? = nil
+    public var imported:Date? = nil
+    public var wordCount:Int? = nil
+    public var details:BookDetails? = nil
+    public var includeDetails:Bool? = nil
+    public var effectiveDesign:BookDesign? {
+        guard includeDetails==true else{return design}
+        var d=design ?? BookDesign(),info=d.infoPage ?? InfoPage()
+        info.details=details;info.showWordCount=true;d.infoPage=info;return d
+    }
     public var modified: Date
 }
 
@@ -54,7 +63,8 @@ public struct ProjectStore: Sendable {
     }
     public func importFile(_ url: URL, encoding: TextEncoding? = nil) throws -> ProjectDraft {
         let book=try BookEngine.load(url,encoding:encoding)
-        let d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:book.format.rawValue,title:book.title,author:book.author,encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
+        var d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:book.format.rawValue,title:book.title,author:book.author,encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
+        d.imported=d.modified;d.wordCount=book.wordCount;d.details=book.details
         try fm.createDirectory(at:folder(d.id),withIntermediateDirectories:true)
         do { try book.source.write(to:source(d),options:.withoutOverwriting); try write(d); return d }
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
@@ -93,8 +103,9 @@ public struct ProjectStore: Sendable {
         }
         guard old.modified==draft.modified else {throw BookError.conflict}
         let candidate=try book(draft)
-        if let design=draft.design { _=try BookEngine.export(candidate,as:.epub,design:design) }
-        var d=draft; d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
+        try draft.details?.validate()
+        if let design=draft.effectiveDesign { _=try BookEngine.export(candidate,as:.epub,design:design) }
+        var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=candidate.wordCount;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
     }
     public func book(_ d: ProjectDraft) throws -> Book {
         let url=try source(d)
@@ -134,7 +145,7 @@ public struct ProjectStore: Sendable {
         let raw=d.title.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_" : String($0) }.joined()
         let name=String(raw.prefix(60)).trimmingCharacters(in:.whitespacesAndNewlines)
         let target=out.appendingPathComponent(name.isEmpty || name=="." || name==".." ? "BookCraft" : name).appendingPathExtension(format.rawValue)
-        do { try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy,design:format == .epub ? d.design : nil); return target }
+        do { try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy,design:format == .epub ? d.effectiveDesign : nil); return target }
         catch { try? fm.removeItem(at:out); throw error }
     }
     // Freeze a saved project into an independent job store; neither draft nor source is edited.

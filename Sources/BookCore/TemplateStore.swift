@@ -118,7 +118,7 @@ public enum TemplateEngine {
         if template.kind == .complete || template.kind == .info, var info=r.design?.infoPage { info.synopsis=expand(info.synopsis,values:values);info.edition=expand(info.edition,values:values);r.design?.infoPage=info }
         d.design=r.design;d.plan=r.plan;d.preferredOutput=r.output;d.templateID=template.id;d.templateRevision=template.revision
         // Validate against actual source before offering confirmation, without writing a draft.
-        let candidate=try store.book(d);if let design=d.design { _=try BookEngine.export(candidate,as:.epub,design:design) }
+        let candidate=try store.book(d);if let design=d.effectiveDesign { _=try BookEngine.export(candidate,as:.epub,design:design) }
         return TemplateApplication(draft:d,report:report)
     }
 }

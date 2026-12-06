@@ -20,6 +20,8 @@ public struct Book: Sendable {
     public func resourceSize(at path:String) -> Int? { resources[path]?.count }
     public var navigation: [NavigationEntry] = []
     public var documentPaths: [String] = []
+    public var details: BookDetails? = nil
+    public var wordCount:Int { chapters.reduce(0){$0+$1.text.reduce(0){$0+($1.isWhitespace ? 0:1)}} }
 }
 public struct NavigationEntry: Sendable, Equatable {
     public let title: String
@@ -61,9 +63,11 @@ final class XMLReader: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser,foundCharacters string: String) { stack.last?.parts.append(.text(string)) }
     func parser(_ parser: XMLParser,foundCDATA CDATABlock: Data) { if let s=String(data:CDATABlock,encoding:.utf8) { stack.last?.parts.append(.text(s)) } }
     static func parse(_ data: Data) throws -> XMLNode {
-        // Limit this baseline to UTF-8 XML without DTD/entities, including internal entities.
-        guard let s=String(data:data,encoding:.utf8), !s.contains("\0"), !s.uppercased().contains("<!DOCTYPE"), !s.uppercased().contains("<!ENTITY") else { throw BookError.unsupported("XML encoding/DTD") }
-        let reader=XMLReader(), parser=XMLParser(data:data); parser.shouldResolveExternalEntities=false; parser.delegate=reader
+        // Accept inert HTML5 doctype, but never resolve or accept custom entities.
+        guard var xml=String(data:data,encoding:.utf8),!xml.contains("\0") else{throw BookError.unsupported("XML encoding")}
+        if let r=xml.range(of:#"(?i)\A(?:\uFEFF)?\s*(?:<\?xml[^?]*\?>\s*)?(<!DOCTYPE\s+html\s*>)"#,options:.regularExpression),let d=xml.range(of:#"(?i)<!DOCTYPE\s+html\s*>"#,options:.regularExpression,range:r){xml.removeSubrange(d)}
+        guard !xml.uppercased().contains("<!DOCTYPE"),!xml.uppercased().contains("<!ENTITY") else{throw BookError.unsupported("XML external/internal DTD")}
+        let reader=XMLReader(), parser=XMLParser(data:Data(xml.utf8)); parser.shouldResolveExternalEntities=false; parser.delegate=reader
         guard parser.parse(), !reader.bad, let root=reader.root else { throw BookError.invalid("XML") }; return root
     }
 }
@@ -79,10 +83,8 @@ public enum BookEngine {
         let result=parts.joined(separator:"/"); guard ZIP.safe(result) else { throw BookError.invalid("resource path") }; return result
     }
     public static func load(_ url: URL, encoding: TextEncoding? = nil) throws -> Book {
-        let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
-        guard size<=ZIP.totalLimit else { throw BookError.limit("input size") }
         guard let format=BookFormat(rawValue:url.pathExtension.lowercased()) else { throw BookError.unsupported("extension") }
-        return try parse(AutomationQueue.readBounded(url,limit:ZIP.totalLimit),format:format,title:url.deletingPathExtension().lastPathComponent,encoding:encoding)
+        return try parse(ImportFileAccess.read(url,limit:ZIP.totalLimit),format:format,title:url.deletingPathExtension().lastPathComponent,encoding:encoding)
     }
     public static func parse(_ data: Data, format: BookFormat, title: String = "Untitled", encoding: TextEncoding? = nil) throws -> Book {
         guard data.count<=ZIP.totalLimit else { throw BookError.limit("input size") }
@@ -136,7 +138,13 @@ public enum BookEngine {
                 if let href=point.children.first(where:{$0.name=="content"})?.attrs["src"] { try addLink(point.children.first(where:{$0.name=="navLabel"})?.text ?? href,href,ncx) }
             }
         }
-        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files,navigation:navigation,documentPaths:documentPaths)
+        var details=BookDetails()
+        details.tags=metadata?.all("subject").map(\.text).joined(separator:"、") ?? ""
+        details.synopsis=metadata?.all("description").first?.text ?? ""
+        details.publisher=metadata?.all("publisher").first?.text ?? ""
+        details.published=metadata?.all("date").first?.text ?? ""
+        details.language=metadata?.all("language").first?.text ?? ""
+        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files,navigation:navigation,documentPaths:documentPaths,details:details)
     }
     static func escape(_ s: String) throws -> String {
         guard s.unicodeScalars.allSatisfy({ $0.value==9 || $0.value==10 || $0.value==13 || (0x20...0xd7ff).contains($0.value) || (0xe000...0xfffd).contains($0.value) || (0x10000...0x10ffff).contains($0.value) }) else { throw BookError.invalid("XML character") }

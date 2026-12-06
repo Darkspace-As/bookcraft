@@ -1,0 +1,73 @@
+import Foundation
+
+public enum ImportFileAccess {
+    public static func read(_ url:URL,limit:Int=128*1024*1024)throws->Data {
+        #if os(iOS) || os(macOS)
+        let scoped=url.startAccessingSecurityScopedResource()
+        defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+        var failure:NSError?,result:Result<Data,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:url,options:[],error:&failure){resolved in
+            result=Result{try AutomationQueue.readBounded(resolved,limit:limit)}
+        }
+        if let result{return try result.get()}
+        if let failure{throw failure}
+        throw BookError.invalid("file provider did not return a readable file")
+        #else
+        return try AutomationQueue.readBounded(url,limit:limit)
+        #endif
+    }
+}
+public struct BookDetails:Codable,Sendable,Equatable {
+    public var tags="",characters="",synopsis="",review="",translator="",publisher="",published="",series="",status="",language=""
+    public var rating=0
+    public init(){}
+    public var rows:[(String,String)] {
+        [("标签",tags),("角色",characters),("简介",synopsis),("书评",review),("译者",translator),("出版社",publisher),("出版时间",published),("系列",series),("阅读状态",status),("语言",language),("评分",rating==0 ? "":"\(rating)/5")].filter{!$0.1.isEmpty}
+    }
+    func validate()throws {
+        guard (0...5).contains(rating),rows.allSatisfy({$0.1.utf8.count<=65536}) else{throw BookError.limit("book details")}
+    }
+}
+public enum LocalAssetKind:String,Codable,CaseIterable,Sendable {
+    case image,font,css,other
+    public var label:String {switch self{case .image:"图片";case .font:"字体";case .css:"CSS 样式";case .other:"其他文件"}}
+    static func identify(_ ext:String)->Self {
+        switch ext.lowercased(){case "png","jpg","jpeg","webp","gif","svg","heic":.image;case "ttf","otf","woff","woff2","ttc":.font;case "css":.css;default:.other}
+    }
+}
+public struct LocalAsset:Codable,Identifiable,Sendable {
+    public let id:UUID,name:String,kind:LocalAssetKind,size:Int
+}
+public struct LocalAssetStore:Sendable {
+    public let root:URL
+    public init(root:URL){self.root=root}
+    private func folder(_ id:UUID)->URL{root.appendingPathComponent(id.uuidString,isDirectory:true)}
+    public func list()throws->[LocalAsset] {
+        let fm=FileManager.default
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        return try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).compactMap{url in
+            guard let id=UUID(uuidString:url.lastPathComponent) else{return nil}
+            let a=try JSONDecoder().decode(LocalAsset.self,from:AutomationQueue.readBounded(url.appendingPathComponent("asset.json"),limit:8192))
+            guard a.id==id,AutomationQueue.safeName(a.name),a.size>=0,a.size<=16*1024*1024,fm.fileExists(atPath:try file(a).path) else{throw BookError.invalid("local asset")}
+            return a
+        }.sorted{$0.name.localizedStandardCompare($1.name) == .orderedAscending}
+    }
+    public func file(_ a:LocalAsset)throws->URL {
+        guard AutomationQueue.safeName(a.name) else{throw BookError.invalid("asset filename")}
+        return folder(a.id).appendingPathComponent("data").appendingPathComponent(a.name)
+    }
+    public func bytes(_ a:LocalAsset)throws->Data{try AutomationQueue.readBounded(file(a),limit:16*1024*1024)}
+    public func add(_ url:URL)throws->LocalAsset {
+        try add(name:url.lastPathComponent,data:ImportFileAccess.read(url,limit:16*1024*1024))
+    }
+    public func add(name:String,data:Data)throws->LocalAsset {
+        guard AutomationQueue.safeName(name),data.count<=16*1024*1024 else{throw BookError.limit("asset name or size")}
+        let existing=try list()
+        guard existing.count<500,existing.reduce(data.count,{$0+$1.size})<=256*1024*1024 else{throw BookError.limit("asset library")}
+        let a=LocalAsset(id:UUID(),name:name,kind:LocalAssetKind.identify((name as NSString).pathExtension),size:data.count)
+        let fm=FileManager.default,dir=folder(a.id)
+        do{let target=try file(a);try fm.createDirectory(at:target.deletingLastPathComponent(),withIntermediateDirectories:true);try data.write(to:target,options:.withoutOverwriting);try JSONEncoder().encode(a).write(to:dir.appendingPathComponent("asset.json"),options:.atomic);return a}
+        catch{try? fm.removeItem(at:dir);throw error}
+    }
+    public func remove(_ a:LocalAsset)throws{guard try list().contains(where:{$0.id==a.id}) else{throw BookError.invalid("asset not found")};try FileManager.default.removeItem(at:folder(a.id))}
+}

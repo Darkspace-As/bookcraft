@@ -24,7 +24,7 @@ struct ProjectView:View {
             Section { VStack(alignment:.leading,spacing:8) { Text(draft.title).font(.title2.bold()); Text("\(draft.format.uppercased()) · \(book?.chapters.count ?? 0) 个文档").font(.subheadline).foregroundStyle(.secondary); if dirty { Text("有未保存的修改").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary) } }.padding(.vertical,8) }
             Section("模板") { NavigationLink { ApplyTemplateView(model:model,draft:$draft,dirty:$dirty) } label:{ MenuRow("应用模板","rectangle.stack","默认模板、组合与保存") };if draft.format=="epub"{NavigationLink{ExtractStyleView(model:model,draft:draft)}label:{MenuRow("提取原书排版","text.magnifyingglass","保存为排版子模板")}} }
             Section("编辑") {
-                NavigationLink { MetadataView(draft:$draft,dirty:$dirty) } label:{ MenuRow("书籍资料","info.circle","书名、作者") }
+                NavigationLink { MetadataView(model:model,draft:$draft,dirty:$dirty,book:book) } label:{ MenuRow("书籍资料","info.circle") }
                 NavigationLink { ContentView(draft:$draft,dirty:$dirty,model:model,book:book) } label:{ MenuRow("内容管理","list.bullet.rectangle","章节、正文、智能整理") }
                 NavigationLink { PageDesignView(draft:$draft,dirty:$dirty) } label:{ MenuRow("页面设计","doc.richtext","扉页、封面、信息页") }
                 NavigationLink { TypographyView(draft:$draft,dirty:$dirty) } label:{ MenuRow("排版设计","textformat","字体、段落、标题、页面") }
@@ -51,8 +51,17 @@ struct ProjectView:View {
     func save() async { checkpointTask?.cancel();let d=draft;if let saved=await model.work({try $0.save(d)}) { draft=saved;dirty=false;model.upsert(saved);await reload() }else{writeCheckpoint()} }
 }
 struct MetadataView:View {
-    @Binding var draft:ProjectDraft; @Binding var dirty:Bool
-    var body:some View { Form { Section("基本信息") { TextField("书名",text:$draft.title).disabled(draft.format != "txt");TextField("作者",text:$draft.author).disabled(draft.format != "txt") }; Section { LabeledContent("原文件",value:draft.filename); if draft.format != "txt" { Text("EPUB 元数据请在高级工具中使用保真编辑。") } } }.navigationTitle("书籍资料").onChange(of:draft.title){dirty=true}.onChange(of:draft.author){dirty=true} }
+    let model:Workspace
+    @Binding var draft:ProjectDraft;@Binding var dirty:Bool
+    let book:Book?
+    var details:Binding<BookDetails>{Binding(get:{draft.details ?? BookDetails()},set:{draft.details=$0;dirty=true})}
+    var body:some View{Form {
+        Section("基本信息"){if draft.format=="txt"{TextField("书名",text:$draft.title);TextField("作者",text:$draft.author)}else{NavigationLink{EPUBMetadataEditor(context:EditContext(model:model,draft:$draft,dirty:$dirty))}label:{LabeledContent("书名与作者",value:draft.title)}}
+            LabeledContent("字数",value:book.map{String($0.wordCount)} ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
+        Section("书籍资料"){TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.navigationTitle("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.navigationTitle("书评")}label:{MenuRow("书评","text.bubble")}}
+        Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
+        Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:Binding(get:{draft.includeDetails==true},set:{draft.includeDetails=$0;dirty=true}));Text("扩展资料保存在项目中；打开此选项后会写入新生成的信息页。").font(.caption).foregroundStyle(.secondary)}
+    }.navigationTitle("书籍资料").onChange(of:draft.title){dirty=true}.onChange(of:draft.author){dirty=true}}
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
@@ -87,5 +96,5 @@ struct TextPlanView:View {
         Section("文本清洗") { Toggle("清除行尾空白",isOn:$plan.trimTrailingWhitespace);Toggle("合并连续空行",isOn:$plan.collapseBlankLines);Toggle("修复可能的断行",isOn:$plan.joinWrappedLines); Picker("简繁转换",selection:$plan.script){ Text("不转换").tag(ScriptConversion.none);Text("简体").tag(ScriptConversion.simplified);Text("繁体").tag(ScriptConversion.traditional) } }
         Button("生成变更预览") { let d=draft,p=plan;Task { if let r=await model.work({try $0.previewPlan(d,plan:p).report}) {report=r} } }.disabled(model.busy)
         if let report { Section("变更报告") { LabeledContent("字符数",value:"\(report.originalCharacters) → \(report.resultCharacters)"); LabeledContent("章节 / 卷",value:"\(report.chapterCount) / \(report.volumeCount)");ForEach(Array(report.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:"\(c.count)")};ForEach(Array(report.warnings.enumerated()),id:\.offset){_,w in Text(w).font(.caption)};Button("确认并保存整理方案") { let d=draft,p=plan;Task { if let saved=await model.work({try $0.confirmPlan(d,plan:p,confirm:true)}) {draft=saved;dirty=false;model.upsert(saved)} } }.disabled(model.busy) } }
-    }.navigationTitle("智能整理").onAppear{if !ready {plan=draft.plan ?? TextPlan();ready=true}}.onChange(of:planKey){report=nil} }
+    }.navigationTitle("智能整理").onAppear{if !ready {plan=draft.plan ?? model.preferences.plan;ready=true}}.onChange(of:planKey){report=nil} }
 }

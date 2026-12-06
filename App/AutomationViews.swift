@@ -44,7 +44,7 @@ struct AutomationSchemesView:View {
 }
 struct AutomationSetup:View {
     let model:Workspace;let single:Bool;var scheme:AutomationScheme?=nil
-    @State private var files:[URL]=[];@State private var projects=Set<UUID>();@State private var templates:[TemplateRevision]=[];@State private var selection:UUID?=nil
+    @State private var stagingDirectory:URL?;@State private var files:[URL]=[];@State private var projects=Set<UUID>();@State private var templates:[TemplateRevision]=[];@State private var selection:UUID?=nil
     @State private var options=AutomationOptions();@State private var encoding:TextEncoding?=nil;@State private var importing=false;@State private var initialized=false;@State private var staging=false;@State private var createdID:UUID?=nil;@State private var showBatch=false;@State private var schemeName=""
     var count:Int{files.count+projects.count}
     var body:some View {Form{
@@ -54,11 +54,18 @@ struct AutomationSetup:View {
         Section{Button(single ? "开始一键排版":"创建并开始批量任务",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized);Text("任务建立时复制输入并冻结模板；暂停、取消在当前书处理完毕后生效。原文件不修改。") .font(.caption).foregroundStyle(.secondary)}
     }.navigationTitle(single ? "一键排版":"批量配置").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
     .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};if let scheme{if let id=scheme.templateID,!templates.contains(where:{$0.id==id}){model.queue.error="方案引用的模板已删除，请重新选择。"};selection=templates.contains(where:{$0.id==scheme.templateID}) ? scheme.templateID:nil;options.output=scheme.output}else{selection=c.defaultID};encoding=model.encoding;initialized=true}catch{model.queue.error=String(describing:error)}}
-    .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:!single){result in switch result{case .success(let urls):if single{projects=[];files=Array(urls.prefix(1))}else{let combined=files+urls.filter{!files.contains($0)};if combined.count+projects.count>50{model.queue.error="每批最多 50 本，请减少选择。"}else{files=combined}};case .failure(let e):model.queue.error=e.localizedDescription}}
+    .fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:!single){result in switch result{case .success(let urls):
+        guard urls.allSatisfy({["txt","epub"].contains($0.pathExtension.lowercased())}) else{model.queue.error="请选择 TXT 或 EPUB 文件";return}
+        guard (single ? urls.count : files.count+projects.count+urls.count)<=50 else{model.queue.error="每批最多 50 本";return}
+        let scopes=urls.map{$0.startAccessingSecurityScopedResource()};staging=true
+        let dir=stagingDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("BookCraft-Import-"+UUID().uuidString,isDirectory:true);stagingDirectory=dir
+        Task{defer{staging=false;for (i,url) in urls.enumerated() where scopes[i]{url.stopAccessingSecurityScopedResource()}}
+            if let copies=await model.work({_ in var total=0;var output=[URL]();do{for url in urls{let data=try ImportFileAccess.read(url,limit:min(128*1024*1024,512*1024*1024-total));total+=data.count;let folder=dir.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);let target=folder.appendingPathComponent(url.lastPathComponent);try data.write(to:target,options:.withoutOverwriting);output.append(target)};return output}catch{for target in output{try? FileManager.default.removeItem(at:target.deletingLastPathComponent())};throw error}}){if single{projects=[];files=Array(copies.prefix(1))}else{files+=copies}}}
+        case .failure(let e):model.queue.error=e.localizedDescription}}
     .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}} }
     func toggle(_ id:UUID){if projects.contains(id){projects.remove(id)}else{if single{files=[];projects=[]};if count<50{projects.insert(id)}else{model.queue.error="每批最多 50 本。"}}}
     func create(){staging=true;let inputs=files.map{JobInput.file($0,encoding)}+model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
-        Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;model.queue.start(b.id)}}}
+        Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;if let dir=stagingDirectory{try? FileManager.default.removeItem(at:dir);stagingDirectory=nil;files=[]};model.queue.start(b.id)}}}
 }
 struct BatchDetail:View {
     let model:Workspace;let id:UUID
