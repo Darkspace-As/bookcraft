@@ -62,14 +62,65 @@ final class XMLReader: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser,didEndElement elementName: String,namespaceURI: String?,qualifiedName qName: String?) { _=stack.popLast() }
     func parser(_ parser: XMLParser,foundCharacters string: String) { stack.last?.parts.append(.text(string)) }
     func parser(_ parser: XMLParser,foundCDATA CDATABlock: Data) { if let s=String(data:CDATABlock,encoding:.utf8) { stack.last?.parts.append(.text(s)) } }
-    static func parse(_ data: Data) throws -> XMLNode {
-        // Accept inert HTML5 doctype, but never resolve or accept custom entities.
+    /// Only standardized, inert declarations are recognized. The original archive is never changed by parsing.
+    static func sanitized(_ data:Data)throws->Data {
         guard var xml=String(data:data,encoding:.utf8),!xml.contains("\0") else{throw BookError.unsupported("XML encoding")}
-        if let r=xml.range(of:#"(?i)\A(?:\uFEFF)?\s*(?:<\?xml[^?]*\?>\s*)?(<!DOCTYPE\s+html\s*>)"#,options:.regularExpression),let d=xml.range(of:#"(?i)<!DOCTYPE\s+html\s*>"#,options:.regularExpression,range:r){xml.removeSubrange(d)}
+        let prolog = #"\A(?:\uFEFF)?(?:\s|<!--[\s\S]*?-->|<\?[\s\S]*?\?>)*"#
+        let pattern=prolog + #"(<!DOCTYPE\s+(html|ncx)(?:\s+(?:(PUBLIC)\s+("[^"<>]*"|'[^'<>]*')\s+|SYSTEM\s+)("[^"<>]*"|'[^'<>]*'))?\s*>)"#
+        let regex=try NSRegularExpression(pattern:pattern)
+        let ns=xml as NSString
+        if let m=regex.firstMatch(in:xml,range:NSRange(location:0,length:ns.length)) {
+            func value(_ i:Int)->String?{let r=m.range(at:i);return r.location==NSNotFound ? nil:ns.substring(with:r)}
+            func unquote(_ s:String?)->String?{s.map{String($0.dropFirst().dropLast())}}
+            let root=value(2) ?? "",publicID=unquote(value(4)),systemID=unquote(value(5))
+            let known:[String:(String,String)]=[
+                "www.w3.org/TR/xhtml1/DTD/xhtml1-strict.dtd":("html","-//W3C//DTD XHTML 1.0 Strict//EN"),
+                "www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd":("html","-//W3C//DTD XHTML 1.0 Transitional//EN"),
+                "www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd":("html","-//W3C//DTD XHTML 1.0 Frameset//EN"),
+                "www.w3.org/TR/xhtml11/DTD/xhtml11.dtd":("html","-//W3C//DTD XHTML 1.1//EN"),
+                "www.daisy.org/z3986/2005/ncx-2005-1.dtd":("ncx","-//NISO//DTD ncx 2005-1//EN")
+            ]
+            if let systemID {
+                let key=systemID.hasPrefix("https://") ? String(systemID.dropFirst(8)):systemID.hasPrefix("http://") ? String(systemID.dropFirst(7)):""
+                guard let pair=known[key],pair.0==root,publicID==nil || publicID==pair.1 else{throw BookError.unsupported("XML unknown external DTD")}
+            } else if root != "html" {throw BookError.unsupported("XML unknown DTD")}
+            let mutable=NSMutableString(string:xml);mutable.replaceCharacters(in:m.range(at:1),with:"");xml=mutable as String
+            guard xml.range(of:prolog+"<"+root+#"(?=[\s/>])"#,options:.regularExpression) != nil else{throw BookError.invalid("XML doctype root")}
+            if root=="html" {
+                // Resolve a small, fixed offline set to numeric references. Never expand declarations or recurse.
+                let entities:[String:Int]=["nbsp":160,"iexcl":161,"cent":162,"pound":163,"yen":165,"sect":167,"copy":169,"laquo":171,"reg":174,"deg":176,"plusmn":177,"para":182,"middot":183,"raquo":187,"times":215,"divide":247,"ensp":8194,"emsp":8195,"thinsp":8201,"zwnj":8204,"zwj":8205,"lrm":8206,"rlm":8207,"ndash":8211,"mdash":8212,"lsquo":8216,"rsquo":8217,"sbquo":8218,"ldquo":8220,"rdquo":8221,"bdquo":8222,"dagger":8224,"Dagger":8225,"bull":8226,"hellip":8230,"permil":8240,"prime":8242,"Prime":8243,"lsaquo":8249,"rsaquo":8250,"euro":8364,"trade":8482,"minus":8722,"ne":8800,"le":8804,"ge":8805,"larr":8592,"rarr":8594]
+                let re=try NSRegularExpression(pattern:#"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|&([A-Za-z][A-Za-z0-9]*);"#)
+                let source=xml as NSString,output=NSMutableString(string:xml)
+                for hit in re.matches(in:xml,range:NSRange(location:0,length:source.length)).reversed() {
+                    let r=hit.range(at:1);if r.location==NSNotFound{continue}
+                    let name=source.substring(with:r)
+                    if ["amp","lt","gt","quot","apos"].contains(name){continue}
+                    guard let scalar=entities[name] else{throw BookError.unsupported("XML named entity: "+name)}
+                    output.replaceCharacters(in:hit.range,with:"&#\(scalar);")
+                }
+                xml=output as String
+            }
+        }
+        // Fail closed for all other declarations, including internal subsets and parameter entities.
         guard !xml.uppercased().contains("<!DOCTYPE"),!xml.uppercased().contains("<!ENTITY") else{throw BookError.unsupported("XML external/internal DTD")}
-        let reader=XMLReader(), parser=XMLParser(data:Data(xml.utf8)); parser.shouldResolveExternalEntities=false; parser.delegate=reader
-        guard parser.parse(), !reader.bad, let root=reader.root else { throw BookError.invalid("XML") }; return root
+        return Data(xml.utf8)
     }
+    static func parse(_ data: Data, file:String?=nil) throws -> XMLNode {
+        do {
+            let reader=XMLReader(),parser=XMLParser(data:try sanitized(data));parser.shouldResolveExternalEntities=false;parser.delegate=reader
+            guard parser.parse(),!reader.bad,parser.parserError==nil,let root=reader.root else{throw BookError.invalid("XML line \(parser.lineNumber), column \(parser.columnNumber)")}
+            return root
+        } catch let error as BookError {
+            guard let file else{throw error}
+            switch error {
+            case .unsupported(let reason):throw BookError.unsupported("\(file): \(reason)")
+            case .invalid(let reason):throw BookError.invalid("\(file): \(reason)")
+            case .limit(let reason):throw BookError.limit("\(file): \(reason)")
+            default:throw error
+            }
+        }
+    }
+
 }
 public enum BookEngine {
     static let mime=Data("application/epub+zip".utf8)
@@ -96,9 +147,9 @@ public enum BookEngine {
         let files=try ZIP.read(data)
         guard files["mimetype"]==mime, let container=files["META-INF/container.xml"] else { throw BookError.invalid("EPUB container") }
         guard files["META-INF/encryption.xml"]==nil else { throw BookError.unsupported("encrypted EPUB") }
-        let root=try XMLReader.parse(container)
+        let root=try XMLReader.parse(container,file:"META-INF/container.xml")
         guard let opf=root.all("rootfile").first?.attrs["full-path"], ZIP.safe(opf), let packageData=files[opf] else { throw BookError.invalid("OPF path") }
-        let package=try XMLReader.parse(packageData)
+        let package=try XMLReader.parse(packageData,file:opf)
         guard package.name=="package", let manifest=package.children.first(where:{$0.name=="manifest"}), let spine=package.children.first(where:{$0.name=="spine"}) else { throw BookError.invalid("OPF structure") }
         var items=[String:(String,String)](); var navPath:String?=nil
         for item in manifest.children where item.name=="item" {
@@ -111,7 +162,7 @@ public enum BookEngine {
         for ref in spine.children where ref.name=="itemref" {
             guard let id=ref.attrs["idref"], seenSpine.insert(id).inserted, let (p,type)=items[id], let content=files[p] else { throw BookError.invalid("spine reference") }
             guard type=="application/xhtml+xml" else { throw BookError.unsupported("spine media type") }
-            let doc=try XMLReader.parse(content); guard let body=doc.all("body").first else { throw BookError.invalid("XHTML body") }
+            let doc=try XMLReader.parse(content,file:p); guard let body=doc.all("body").first else { throw BookError.invalid("\(p): XHTML body") }
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
             guard textBytes<=ZIP.totalLimit else { throw BookError.limit("spine text") }
@@ -128,12 +179,12 @@ public enum BookEngine {
             navigation.append(NavigationEntry(title:label,path:resolved,fragment:fragment))
         }
         if let navPath, let navData=files[navPath] {
-            let navDoc=try XMLReader.parse(navData)
+            let navDoc=try XMLReader.parse(navData,file:navPath)
             if let toc=navDoc.all("nav").first(where:{ ($0.attrs["epub:type"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("toc") }) {
                 for link in toc.all("a") { if let href=link.attrs["href"] { try addLink(link.text,href,navPath) } }
             }
         } else if let id=spine.attrs["toc"], let (ncx, _)=items[id], let ncxData=files[ncx] {
-            let doc=try XMLReader.parse(ncxData)
+            let doc=try XMLReader.parse(ncxData,file:ncx)
             for point in doc.all("navPoint") {
                 if let href=point.children.first(where:{$0.name=="content"})?.attrs["src"] { try addLink(point.children.first(where:{$0.name=="navLabel"})?.text ?? href,href,ncx) }
             }

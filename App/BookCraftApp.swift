@@ -49,7 +49,19 @@ import CoreText
         guard !busy else { error="正在处理其他操作，请稍后重试。";return nil }; busy=true; defer { busy=false }
         let store=self.store
         do { return try await Task.detached(priority:.userInitiated) { try operation(store) }.value }
-        catch { self.error=String(describing:error); return nil }
+        catch {
+            let raw=String(describing:error);log("技术详情："+raw)
+            if let e=error as? BookError {
+                switch e {
+                case .unsupported(let reason) where reason.contains("XML"):
+                    self.error="电子书的 XML 声明或实体暂不支持。\n\(reason)\n原文件没有修改，详细原因可在设置 → 日志查看。"
+                case .invalid(let reason) where reason.contains("XML") || reason.contains("XHTML"):
+                    self.error="电子书内部文档格式有误。\n\(reason)\n原文件没有修改。"
+                default:self.error=raw
+                }
+            }else{self.error=raw}
+            return nil
+        }
     }
     func refresh() async { if let result=await work({try $0.inventory()}) { projects=result.projects;unreadableProjects=result.unreadable } }
     func upsert(_ d:ProjectDraft) { projects.removeAll{$0.id==d.id}; projects.insert(d,at:0) }
@@ -151,6 +163,32 @@ struct MenuRow: View {
     init(_ title:String,_ icon:String,_ detail:String="") { self.title=title;self.icon=icon;self.detail=detail }
     var body:some View { Label { VStack(alignment:.leading,spacing:4) { Text(title); if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) } } } icon: { Image(systemName:icon).foregroundStyle(.tint).frame(width:26) } }
 }
+
+/// Large first-level menu rows. NavigationLink supplies its own disclosure indicator.
+struct PrimaryMenuRow:View {
+    let title:String,icon:String,subtitle:String
+    var showsChevron=false
+    @ScaledMetric(relativeTo:.title3) private var iconSize:CGFloat=42
+    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false){
+        self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron
+    }
+    var body:some View {
+        HStack(spacing:15) {
+            Image(systemName:icon).font(.title2.weight(.medium)).foregroundStyle(.tint)
+                .frame(width:iconSize,height:iconSize)
+                .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
+                .accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:5) {
+                Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+                Text(subtitle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            }
+            Spacer(minLength:4)
+            if showsChevron {Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
+        }.frame(maxWidth:.infinity,minHeight:74,alignment:.leading).padding(.vertical,5).contentShape(Rectangle())
+        .accessibilityElement(children:.combine)
+    }
+}
+
 enum LibrarySort:String,CaseIterable {case modified="最近编辑",imported="导入时间",title="书名 A–Z",author="作者 A–Z",filename="文件名 A–Z",words="字数",rating="评分"}
 struct RootView:View {
     @Bindable var model:Workspace
@@ -159,8 +197,15 @@ struct RootView:View {
     @State private var query=""
     @AppStorage("BookCraft.librarySort") private var sort=LibrarySort.modified
     @AppStorage("BookCraft.libraryReverse") private var reverse=false
+    @AppStorage("BookCraft.libraryFormatFilter") private var formatFilter="all"
+    @AppStorage("BookCraft.libraryStatusFilter") private var statusFilter="all"
     var filteredProjects:[ProjectDraft] {
-        let result=model.projects.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.author.localizedCaseInsensitiveContains(query) || $0.filename.localizedCaseInsensitiveContains(query) || ($0.details?.tags ?? "").localizedCaseInsensitiveContains(query)}
+        let result=model.projects.filter{d in
+            guard formatFilter=="all" || d.format==formatFilter else{return false}
+            guard statusFilter=="all" || (d.details?.status ?? "")==statusFilter else{return false}
+            let fields=[d.title,d.author,d.filename,d.details?.tags ?? "",d.details?.series ?? "",d.details?.publisher ?? "",d.details?.translator ?? ""]
+            return query.isEmpty || fields.contains(where:{$0.localizedCaseInsensitiveContains(query)})
+        }
         return result.sorted{a,b in
             let order:ComparisonResult
             switch sort {
@@ -195,22 +240,22 @@ struct RootView:View {
         TabView(selection:Binding(get:{tab},set:{next in if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}})) {
             NavigationStack {
                 List {
-                    Section {Button(action:selectFile){HStack(spacing:16){Image(systemName:"plus.circle.fill").font(.system(size:35,weight:.light)).foregroundStyle(.tint);Text("导入电子书").font(.headline).foregroundStyle(.primary);Spacer();Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)}.padding(.vertical,8).contentShape(Rectangle())}.accessibilityIdentifier("import-book").contextMenu{NavigationLink{LocalInboxView(model:model)}label:{Label("本机导入目录",systemImage:"folder")}}}
+                    Section {Button(action:selectFile){PrimaryMenuRow("导入电子书","plus.circle.fill","导入 TXT 或 EPUB，创建制作项目",showsChevron:true)}.accessibilityIdentifier("import-book").contextMenu{NavigationLink{LocalInboxView(model:model)}label:{Label("本机导入目录",systemImage:"folder")}}}
                     Section("快捷入口") {
-                        NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack")}
-                        NavigationLink{AutomationSetup(model:model,single:true)}label:{MenuRow("一键排版","wand.and.stars")}
-                        NavigationLink{AutomationSchemesView(model:model)}label:{MenuRow("自动化方案","slider.horizontal.3")}
-                        NavigationLink{TaskHistoryView(model:model)}label:{MenuRow("历史任务","clock.arrow.circlepath")}
+                        NavigationLink{AutomationSetup(model:model,single:false)}label:{PrimaryMenuRow("批量转换","square.stack","一次处理多本电子书")}
+                        NavigationLink{AutomationSetup(model:model,single:true)}label:{PrimaryMenuRow("一键排版","wand.and.stars","使用模板快速生成成品")}
+                        NavigationLink{AutomationSchemesView(model:model)}label:{PrimaryMenuRow("自动化方案","slider.horizontal.3","保存并复用常用制作流程")}
+                        NavigationLink{TaskHistoryView(model:model)}label:{PrimaryMenuRow("历史任务","clock.arrow.circlepath","查看转换结果和任务记录")}
                     }
-                    Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.navigationTitle("最近项目")}label:{MenuRow("最近项目","clock")}}
+                    Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.navigationTitle("最近项目")}label:{PrimaryMenuRow("最近项目","clock","继续编辑最近处理的书籍")}}
                 }.navigationTitle("工作台").navigationBarTitleDisplayMode(.inline)
             }.tabItem{Label("工作台",systemImage:"house")}.tag(0)
             NavigationStack(path:$path) {
                 List {if !model.unreadableProjects.isEmpty{Section{NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.navigationTitle("异常项目")}}}
                     ForEach(filteredProjects) { d in NavigationLink(value:d.id){HStack(spacing:12){Image(systemName:"book.closed.fill").foregroundStyle(.tint).frame(width:28);VStack(alignment:.leading,spacing:4){Text(d.title).foregroundStyle(.primary);Text([d.author,d.format.uppercased(),d.wordCount.map{"\($0) 字"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)};Spacer()}} }
                 }.overlay{if filteredProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
-                .navigationTitle("书库").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"书名、作者、标签")
-                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse)}label:{Image(systemName:"arrow.up.arrow.down")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
+                .navigationTitle("书库").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"书名、作者、标签、系列")
+                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
                 .navigationDestination(for:UUID.self){id in if let d=model.projects.first(where:{$0.id==id}){ProjectView(model:model,initial:d)}else{ContentUnavailableView("项目不存在",systemImage:"book")}}
             }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
             NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)

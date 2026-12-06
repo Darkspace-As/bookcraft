@@ -32,9 +32,9 @@ struct AppAppearance:ViewModifier {
 struct SettingsHome:View {
     let model:Workspace
     var body:some View{List {
-        Section{NavigationLink{AppearanceSettings(model:model)}label:{MenuRow("主题与外观","paintpalette")};NavigationLink{IconSettings(model:model)}label:{MenuRow("应用图标","app.badge")}}
-        Section{NavigationLink{BookDefaultsSettings(model:model)}label:{MenuRow("书籍与文本","book.closed")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{MenuRow("排版增强","textformat")}}
-        Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{ActivityLogView(model:model)}label:{MenuRow("日志","doc.text.magnifyingglass")};NavigationLink{AboutSettings()}label:{MenuRow("关于书匠","info.circle")}}
+        Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
+        Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","英文断词和默认排版")}}
+        Section{NavigationLink{PermissionsSettings(model:model)}label:{PrimaryMenuRow("权限与说明","lock.shield","文件访问、字体授权与隐私")};NavigationLink{ActivityLogView(model:model)}label:{PrimaryMenuRow("日志","doc.text.magnifyingglass","查看和导出运行诊断")};NavigationLink{AboutSettings()}label:{PrimaryMenuRow("关于书匠","info.circle","版本、帮助与项目资料")}}
     }.navigationTitle("设置").navigationBarTitleDisplayMode(.inline)}
 }
 struct AppearanceSettings:View {
@@ -132,7 +132,7 @@ struct CustomIconView:View {
     }
 }
 struct AboutSettings:View {
-    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.2");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "102");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
+    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.3");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "103");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
 }
 struct AssetLibraryView:View {
     let model:Workspace

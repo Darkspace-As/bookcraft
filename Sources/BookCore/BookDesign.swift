@@ -98,6 +98,7 @@ struct XMLPatch {
     let text: String
     let tags: [Tag]
     init(_ data: Data) throws {
+        let data=try XMLReader.sanitized(data)
         _ = try XMLReader.parse(data)
         guard let text=String(data:data,encoding:.utf8) else { throw BookError.invalid("XML encoding") }
         self.text=text

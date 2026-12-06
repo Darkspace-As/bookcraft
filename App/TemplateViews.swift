@@ -10,13 +10,13 @@ struct TemplateHome:View {
     @State private var catalog=TemplateCatalog()
     var body:some View {List {
         Section{
-            NavigationLink{DefaultTemplateView(model:model)}label:{MenuRow("默认模板","checkmark.seal")}
-            NavigationLink{TemplateList(model:model,kind:.complete)}label:{MenuRow("我的完整模板","rectangle.stack")}
-            NavigationLink{List{ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.navigationTitle("子模板管理")}label:{MenuRow("子模板管理","square.stack")}
-            NavigationLink{TemplateImportView(model:model)}label:{MenuRow("导入模板文件","square.and.arrow.down")}
-            NavigationLink{List{ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){theme in NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.preset(theme),name:theme.label)}label:{MenuRow(theme.label,"doc.richtext")}}}.navigationTitle("预设模板")}label:{MenuRow("预设模板","swatchpalette")}
+            NavigationLink{DefaultTemplateView(model:model)}label:{PrimaryMenuRow("默认模板","checkmark.seal","选择常用制作模板")}
+            NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack","创建和管理完整制作模板")}
+            NavigationLink{List{ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.navigationTitle("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack","分别管理扉页、正文和封面")}
+            NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down","从文件导入模板包")}
+            NavigationLink{List{ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){theme in NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.preset(theme),name:theme.label)}label:{MenuRow(theme.label,"doc.richtext")}}}.navigationTitle("预设模板")}label:{PrimaryMenuRow("预设模板","swatchpalette","浏览内置排版风格")}
         }
-        Section{NavigationLink{AssetLibraryView(model:model)}label:{MenuRow("导入文件管理","folder")}}
+        Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder","集中管理图片、字体和 CSS")}}
     }.navigationTitle("模板").navigationBarTitleDisplayMode(.inline)}
 }
 struct TemplateImportView:View {
