@@ -92,6 +92,12 @@ public struct ProjectStore: Sendable {
         let arranged=try d.plan.map { try TextTransform.preview(base,plan:$0).accept(confirmChanges:true) } ?? base
         return try d.editorHistory.map {try ProfessionalEditor.apply(arranged,history:$0)} ?? arranged
     }
+    // Source-level editor must not silently flatten already recognized chapters.
+    public func editableText(_ d:ProjectDraft) throws -> String {
+        guard d.format=="txt",d.editorHistory?.operations.isEmpty != false else {throw BookError.unsupported("source text editor requires TXT without professional history")}
+        if let text=d.textOverride {return text}
+        return try TextImport.decode(AutomationQueue.readBounded(source(d),limit:ZIP.entryLimit),encoding:d.encoding).text
+    }
     public func previewPlan(_ d:ProjectDraft,plan:TextPlan) throws -> TextPreview {
         guard d.editorHistory?.operations.isEmpty != false else {throw BookError.invalid("undo professional edits before changing text plan")}
         var base=d; base.plan=nil

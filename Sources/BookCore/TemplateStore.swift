@@ -23,6 +23,7 @@ public struct TemplateCatalog: Codable, Sendable {
     public var schemaVersion = 1
     public var revisions: [TemplateRevision] = []
     public var defaultID: UUID? = nil
+    public init() {}
     public var latest: [TemplateRevision] {
         var seen=Set<UUID>(); return revisions.reversed().filter{seen.insert($0.id).inserted}
     }
@@ -116,16 +117,25 @@ public struct TemplateStore: Sendable {
     public func load() throws -> TemplateCatalog {
         guard FileManager.default.fileExists(atPath:file.path) else { return TemplateCatalog() }
         guard (try file.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=Self.limit else { throw BookError.limit("template catalog") }
-        let c=try JSONDecoder().decode(TemplateCatalog.self,from:Data(contentsOf:file));guard c.schemaVersion==1,c.revisions.count<=1000 else { throw BookError.unsupported("template catalog version/size") };return c
+        let c=try JSONDecoder().decode(TemplateCatalog.self,from:AutomationQueue.readBounded(file,limit:Self.limit));guard c.schemaVersion==1,c.revisions.count<=1000 else { throw BookError.unsupported("template catalog version/size") }
+        var last=[UUID:TemplateRevision]()
+        for t in c.revisions {
+            let previous=last[t.id]
+            guard t.revision==(previous?.revision ?? 0)+1,previous==nil || previous?.kind==t.kind,!t.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,t.name.utf8.count<=256 else {throw BookError.invalid("template catalog revision")}
+            last[t.id]=t
+        }
+        if let id=c.defaultID {guard last[id]?.kind == .complete else {throw BookError.invalid("template default reference")}}
+        return c
     }
     private func write(_ c:TemplateCatalog) throws {
         let bytes=try JSONEncoder().encode(c);guard bytes.count<=Self.limit,c.revisions.count<=1000 else { throw BookError.limit("template catalog") }
         try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);try bytes.write(to:file,options:.atomic)
     }
-    public func save(name:String,kind:TemplateKind,recipe:TemplateRecipe,id:UUID?=nil) throws -> TemplateRevision {
+    public func save(name:String,kind:TemplateKind,recipe:TemplateRecipe,id:UUID?=nil,expectedRevision:Int?=nil) throws -> TemplateRevision {
         let clean=name.trimmingCharacters(in:.whitespacesAndNewlines);guard !clean.isEmpty,clean.utf8.count<=256 else { throw BookError.invalid("template name") }
         var c=try load();let old=c.latest.first{$0.id==id}
         if id != nil { guard let old,old.kind==kind else { throw BookError.invalid("template identity/kind") } }
+        if let expectedRevision {guard old?.revision==expectedRevision else {throw BookError.conflict}}
         let r=TemplateEngine.component(recipe,kind:kind);try TemplateEngine.validate(r)
         let t=TemplateRevision(id:id ?? UUID(),revision:(old?.revision ?? 0)+1,name:clean,kind:kind,recipe:r,created:Date());c.revisions.append(t);try write(c);return t
     }

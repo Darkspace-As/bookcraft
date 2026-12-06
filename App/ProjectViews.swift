@@ -45,7 +45,7 @@ struct ContentView:View {
     let model:Workspace;let book:Book?
     var body:some View { List {
         NavigationLink { ChapterList(model:model,draft:draft) } label:{MenuRow("章节与目录","list.number")}
-        if draft.format=="txt" { NavigationLink { TextEditorPage(draft:$draft,dirty:$dirty,initial:book?.chapters.map(\.text).joined(separator:"\n") ?? "") } label:{MenuRow("正文编辑","pencil")}.disabled(book==nil || draft.editorHistory?.operations.isEmpty == false); NavigationLink { TextPlanView(model:model,draft:$draft,dirty:$dirty) } label:{MenuRow("智能整理","wand.and.stars") }.disabled(draft.editorHistory?.operations.isEmpty == false) }
+        if draft.format=="txt" { NavigationLink { TextEditorPage(model:model,draft:$draft,dirty:$dirty) } label:{MenuRow("正文编辑","pencil")}.disabled(book==nil || draft.editorHistory?.operations.isEmpty == false); NavigationLink { TextPlanView(model:model,draft:$draft,dirty:$dirty) } label:{MenuRow("智能整理","wand.and.stars") }.disabled(draft.editorHistory?.operations.isEmpty == false) }
         else { Text("EPUB 正文请在高级工具中进行段落编辑。").foregroundStyle(.secondary) }
     }.navigationTitle("内容管理") }
 }
@@ -55,11 +55,14 @@ struct ChapterList:View {
     var body:some View { List { if let book { ForEach(Array(book.chapters.enumerated()),id:\.offset) { _,c in NavigationLink { ScrollView { Text(c.text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled) }.navigationTitle(c.title) } label:{ MenuRow(c.title,"doc.text",c.volume ?? "") } } } }.navigationTitle("章节与目录").task { let d=draft;book=await model.work{try $0.book(d)} } }
 }
 struct TextEditorPage:View {
-    @Binding var draft:ProjectDraft;@Binding var dirty:Bool
-    let initial:String
-    @State private var text=""
-    @State private var loaded=false
-    var body:some View { Group { if initial.utf8.count>500_000 { ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请使用智能整理或章节预览。可在高级工具中使用章节分块编辑。")) } else { TextEditor(text:$text).padding(8).toolbar { Button("应用") { draft.textOverride=text;draft.plan=nil;dirty=true }.disabled(text.utf8.count>500_000 || !loaded) } } }.navigationTitle("正文编辑").onAppear { if !loaded { text=draft.textOverride ?? initial;loaded=true } } }
+    let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
+    @State private var text:String?;@State private var edited="";@State private var resetPlan=false
+    var body:some View {
+        Group {if let text {if text.utf8.count>500_000 {ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请在高级工具中使用章节分块编辑。"))}else{VStack(alignment:.leading){Text("编辑整理前的原始正文，保留章节标题。应用后需重新确认智能整理方案。").font(.caption).foregroundStyle(.secondary).padding(.horizontal);TextEditor(text:$edited).padding(8)}.toolbar{Button("应用"){if draft.plan != nil{resetPlan=true}else{apply()}}.disabled(edited==text || edited.utf8.count>500_000)}}}else{ContentUnavailableView("正文尚未载入",systemImage:"doc.text")}}
+        .navigationTitle("原始正文编辑").task{if text==nil {let d=draft;if let value=await model.work({try $0.editableText(d)}){text=value;edited=value}}}
+        .confirmationDialog("修改原始正文将清除已确认的整理方案，需重新生成变更预览。",isPresented:$resetPlan,titleVisibility:.visible){Button("应用并清除整理方案",role:.destructive){apply()};Button("取消",role:.cancel){}}
+    }
+    func apply(){draft.textOverride=edited;draft.plan=nil;dirty=true;text=edited}
 }
 struct TextPlanView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool

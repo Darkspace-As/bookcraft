@@ -19,13 +19,13 @@ struct TemplateHome:View {
             NavigationLink {DefaultTemplateView(model:model)} label:{MenuRow("默认模板","checkmark.seal",catalog.latest.first{$0.id==catalog.defaultID}?.name ?? "未设置")}
         }
         Section("交换") { Toggle("确认有权使用导入的字体",isOn:$authorize);Button("导入模板文件",systemImage:"square.and.arrow.down"){importing=true};Text("模板文件可能含封面、简介及字体。请仅导入和分享有权使用的资源。").font(.caption).foregroundStyle(.secondary) }
-    }.navigationTitle("模板").task{await refresh()}.fileImporter(isPresented:$importing,allowedContentTypes:[.json]){result in let allowed=authorize,store=model.templates;Task{do{let url=try result.get();if await model.work({_ in let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=96*1024*1024 else{throw BookError.limit("template file")};return try store.importArchive(Data(contentsOf:url),confirmFont:allowed)}) != nil {await refresh()}}catch{model.error=String(describing:error)}}} }
+    }.navigationTitle("模板").onAppear{Task{await refresh()}}.fileImporter(isPresented:$importing,allowedContentTypes:[.json]){result in let allowed=authorize,store=model.templates;Task{do{let url=try result.get();if await model.work({_ in let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=96*1024*1024 else{throw BookError.limit("template file")};return try store.importArchive(Data(contentsOf:url),confirmFont:allowed)}) != nil {await refresh()}}catch{model.error=String(describing:error)}}} }
     func refresh() async { let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c} }
 }
 struct TemplateList:View {
     let model:Workspace;let kind:TemplateKind
     @State private var catalog=TemplateCatalog()
-    var body:some View {List {ForEach(catalog.latest.filter{$0.kind==kind}){t in NavigationLink{TemplateEditor(model:model,initial:t.recipe,name:t.name,kind:t.kind,existing:t)}label:{MenuRow(t.name,"doc.richtext","版本 \(t.revision)")}};NavigationLink{TemplateEditor(model:model,initial:TemplateRecipe(),kind:kind)}label:{MenuRow("新建","plus")}}.navigationTitle(kind.label).task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}}
+    var body:some View {List {ForEach(catalog.latest.filter{$0.kind==kind}){t in NavigationLink{TemplateEditor(model:model,initial:t.recipe,name:t.name,kind:t.kind,existing:t)}label:{MenuRow(t.name,"doc.richtext","版本 \(t.revision)")}};NavigationLink{TemplateEditor(model:model,initial:TemplateRecipe(),kind:kind)}label:{MenuRow("新建","plus")}}.navigationTitle(kind.label).onAppear{Task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}}}
 }
 struct DefaultTemplateView:View {
     let model:Workspace;@State private var catalog=TemplateCatalog()
@@ -58,7 +58,7 @@ struct TemplateEditor:View {
     }.navigationTitle("模板编辑").task{await refresh()}.confirmationDialog("删除模板及其历史版本？",isPresented:$deleting){Button("删除",role:.destructive){guard let id=existing?.id else{return};let store=model.templates;Task{if await model.work({_ in try store.delete(id);return true})==true{dismiss()}}}}
     }
     func refresh() async{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}
-    func save(_ copy:Bool){let store=model.templates,n=name,r=recipe,k=kind,id=copy ? nil:existing?.id;Task{if let t=await model.work({_ in try store.save(name:n,kind:k,recipe:r,id:id)}){existing=t;exported=nil;await refresh()}}}
+    func save(_ copy:Bool){let store=model.templates,n=name,r=recipe,k=kind,id=copy ? nil:existing?.id,revision=copy ? nil:existing?.revision;Task{if let t=await model.work({_ in try store.save(name:n,kind:k,recipe:r,id:id,expectedRevision:revision)}){existing=t;exported=nil;await refresh()}}}
     func share(){guard let t=existing else{return};let store=model.templates;Task{exported=await model.work{_ in let data=try store.export(t);let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-template.json");try data.write(to:url,options:.withoutOverwriting);return url}}}
 }
 struct TemplateCleanup:View {
