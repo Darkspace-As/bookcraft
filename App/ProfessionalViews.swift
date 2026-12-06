@@ -21,7 +21,7 @@ struct ProfessionalView:View {
     var body:some View { List {
         Section("内容") {
             if draft.format=="txt" {NavigationLink{ProfessionalChapters(context:context)}label:{MenuRow("章节编辑","list.number","拆分、合并、重命名、分块编辑")}}
-            else {NavigationLink{EPUBMetadataEditor(context:context)}label:{MenuRow("EPUB 书籍资料","info.circle","保留原 OPF 结构")};NavigationLink{ProfessionalResources(context:context,kind:.paragraph)}label:{MenuRow("EPUB 正文编辑","pencil","安全修改纯文本段落")}}
+            else {NavigationLink{EPUBChapterStructureView(context:context)}label:{MenuRow("EPUB 章节重组","list.number","按正文块拆分、相邻章节合并")};NavigationLink{EPUBMetadataEditor(context:context)}label:{MenuRow("EPUB 书籍资料","info.circle","保留原 OPF 结构")};NavigationLink{ProfessionalResources(context:context,kind:.paragraph)}label:{MenuRow("EPUB 正文编辑","pencil","安全修改纯文本段落")}}
             NavigationLink{ProfessionalSearch(context:context)}label:{MenuRow("全文搜索与替换","magnifyingglass","先预览，再确认")}
         }
         if draft.format=="epub" {Section("资源") {NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{MenuRow("CSS 编辑","curlybraces","本地受控样式")};NavigationLink{ProfessionalResources(context:context,kind:.image)}label:{MenuRow("图片资源替换","photo","同格式 PNG / JPEG")}}}
@@ -31,10 +31,10 @@ struct ProfessionalView:View {
 }
 struct ProfessionalChapters:View {
     let context:EditContext;@State private var book:Book?
-    var body:some View {List {if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{ChapterOperations(context:context,chapter:book.chapters[i],index:i,canMerge:i+1<book.chapters.count && book.chapters[i].volume==book.chapters[i+1].volume)}label:{MenuRow(book.chapters[i].title,"doc.text",book.chapters[i].volume ?? "第 \(i+1) 个文档")}}}else{ProgressView()}}.navigationTitle("章节编辑").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
+    var body:some View {List {if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{ChapterOperations(context:context,chapter:book.chapters[i],index:i,canMerge:i+1<book.chapters.count && book.chapters[i].volume==book.chapters[i+1].volume,canMoveUp:i>0 && book.chapters[i].volume==book.chapters[i-1].volume)}label:{MenuRow(book.chapters[i].title,"doc.text",book.chapters[i].volume ?? "第 \(i+1) 个文档")}}}else{ProgressView()}}.navigationTitle("章节编辑").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
 }
 struct ChapterOperations:View {
-    let context:EditContext;let chapter:Chapter;let index:Int;let canMerge:Bool
+    let context:EditContext;let chapter:Chapter;let index:Int;let canMerge:Bool;let canMoveUp:Bool
     @Environment(\.dismiss) private var dismiss
     @State private var title="";@State private var splitLine=1;@State private var splitTitle="新章节";@State private var merging=false
     var lineCount:Int {chapter.text.utf8.reduce(1){$0+($1==10 ? 1:0)}}
@@ -42,7 +42,7 @@ struct ChapterOperations:View {
         Section("章节") {TextField("章节标题",text:$title);Button("应用标题"){run(.rename(chapter:index,title:title))};LabeledContent("行数",value:"\(lineCount)")}
         Section("正文") {NavigationLink{ChapterBlockEditor(context:context,chapter:chapter,index:index)}label:{MenuRow("分块编辑","square.split.2x1","每次最多 100 行")}}
         Section("拆分") {if lineCount>1 {Stepper("在第 \(splitLine) 行后拆分",value:$splitLine,in:1...max(1,lineCount-1));TextField("新章节标题",text:$splitTitle);Button("确认拆分"){run(.split(chapter:index,line:splitLine,title:splitTitle))}}else{Text("单行章节不能按行拆分。")}}
-        Section {Button("合并下一章"){merging=true}.disabled(!canMerge)}
+        Section("顺序") {Button("上移一章"){run(.move(chapter:index,to:index-1))}.disabled(!canMoveUp);Button("下移一章"){run(.move(chapter:index,to:index+1))}.disabled(!canMerge);Button("合并下一章"){merging=true}.disabled(!canMerge)}
     }.navigationTitle(chapter.title).onAppear{title=chapter.title}.confirmationDialog("合并相邻同卷章节？正文顺序不变。",isPresented:$merging,titleVisibility:.visible){Button("合并"){run(.merge(chapter:index))}} }
     func run(_ op:EditorOperation){Task{if await context.apply(op){dismiss()}}}
 }
@@ -91,4 +91,21 @@ struct ProfessionalSearch:View {
 struct StructureCheckView:View {
     let context:EditContext;@State private var report:StructureReport?
     var body:some View {List {Button("检查当前成品结构",systemImage:"checkmark.shield"){let d=context.draft.wrappedValue;Task{report=await context.model.work{store in let b=try store.book(d),output=try BookEngine.export(b,as:.epub,design:d.design);return try ProfessionalEditor.validate(BookEngine.parse(output,format:.epub))}}};if let report {Section("统计"){LabeledContent("文档",value:"\(report.documents)");LabeledContent("资源",value:"\(report.resources)");LabeledContent("链接",value:"\(report.links)");LabeledContent("错误",value:"\(report.errors.count)")};Section("错误"){if report.errors.isEmpty{Text("未发现已检查范围内的结构错误。")};ForEach(report.errors,id:\.self){Text($0).font(.caption)}};Section("警告"){ForEach(report.warnings,id:\.self){Text($0).font(.caption)}}}}.navigationTitle("结构校验") }
+}
+
+struct EPUBChapterStructureView:View {
+    let context:EditContext;@State private var book:Book?
+    var body:some View {List {
+        Section {Text("仅支持通过结构检查的可重排 EPUB3。拆分会迁移脚注与目录链接；合并要求相邻章节目录、样式及锚点兼容。原文件不修改。 ").font(.caption).foregroundStyle(.secondary)}
+        if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{EPUBChapterStructureDetail(context:context,chapter:i,title:book.chapters[i].title,canMerge:i+1<book.chapters.count)}label:{MenuRow(book.chapters[i].title,"doc.text","第 \(i+1) 个文档")}}}else{ProgressView()}
+    }.navigationTitle("EPUB 章节重组").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
+}
+struct EPUBChapterStructureDetail:View {
+    let context:EditContext;let chapter:Int;let title:String;let canMerge:Bool
+    @State private var blocks:Int?;@State private var split=1;@State private var name="新章节";@State private var confirm=false
+    @Environment(\.dismiss) private var dismiss
+    func move(_ j:Int){let i=chapter;Task{if await context.apply(.move(chapter:i,to:j)){dismiss()}}}
+    var body:some View {Form {
+        if let blocks {Section("拆分") {LabeledContent("正文顶层块",value:String(blocks));if blocks>1 {Stepper("在第 \(split) 块后拆分",value:$split,in:1...max(1,blocks-1));TextField("新章节目录标题",text:$name);Button("拆分章节"){let i=chapter,b=split,n=name;Task{if await context.apply(.epubSplit(chapter:i,block:b,title:n)){dismiss()}}}}};Section("顺序") {Button("上移一章"){move(chapter-1)}.disabled(chapter==0);Button("下移一章"){move(chapter+1)}.disabled(!canMerge);Button("合并下一章"){confirm=true}.disabled(!canMerge)}}else{Text("结构未通过检查，或正在检查。 ").foregroundStyle(.secondary)}
+    }.navigationTitle(title).task{let d=context.draft.wrappedValue,i=chapter;blocks=await context.model.work{try EPUBStructure.blockCount($0.book(d),chapter:i)}}.confirmationDialog("合并相邻文档并迁移链接？",isPresented:$confirm){Button("确认合并"){let i=chapter;Task{if await context.apply(.epubMerge(chapter:i)){dismiss()}}}} }
 }

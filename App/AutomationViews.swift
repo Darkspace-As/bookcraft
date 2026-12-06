@@ -27,6 +27,7 @@ import BookCore
     func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{error=String(describing:error)}}
     func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{error=String(describing:error)}}
     func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{error=String(describing:error);return []}}
+    func archiveURL(_ id:UUID) async -> URL? {do{return try await engine.archiveOutputs(id)}catch{error=String(describing:error);return nil}}
     func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{error=String(describing:error);return nil}}
 }
 
@@ -61,16 +62,16 @@ struct AutomationSetup:View {
 }
 struct BatchDetail:View {
     let model:Workspace;let id:UUID
-    @State private var urls:[URL]=[];@State private var report:URL?;@State private var confirmingCancel=false;@State private var confirmingDelete=false
+    @State private var archive:URL?;@State private var urls:[URL]=[];@State private var report:URL?;@State private var confirmingCancel=false;@State private var confirmingDelete=false
     @Environment(\.dismiss) private var dismiss
     var batch:AutomationBatch?{model.queue.batches.first{$0.id==id}}
     var body:some View {List{if let b=batch{
         Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if model.queue.runningID==id{Text(b.paused ? "当前书完成后暂停":"正在处理当前书…").foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消未处理任务",role:.destructive){confirmingCancel=true}}}}
         Section("文件任务"){ForEach(b.jobs){j in NavigationLink{JobDetail(model:model,batchID:id,jobID:j.id)}label:{MenuRow(j.name,j.status.symbol,j.status.label+" · 尝试 \(j.attempts) 次")}}}
-        Section("导出与报告"){Button("刷新成品和报告"){Task{await refreshOutputs()}};if !urls.isEmpty{ShareLink(items:urls){MenuRow("分享全部成品","square.and.arrow.up","\(urls.count) 本")}};if let report{ShareLink(item:report){MenuRow("分享任务报告","doc.text")}};Text("报告含文件名及处理告警；分享前请确认隐私。") .font(.caption)}
+        Section("导出与报告"){Button("刷新成品和报告"){Task{await refreshOutputs()}};if !urls.isEmpty{Button("打包成 ZIP"){Task{archive=await model.queue.archiveURL(id)}};if let archive {ShareLink(item:archive){MenuRow("分享 ZIP 成品包","archivebox")}};ShareLink(items:urls){MenuRow("分享全部成品","square.and.arrow.up","\(urls.count) 本")}};if let report{ShareLink(item:report){MenuRow("分享任务报告","doc.text")}};Text("报告含文件名及处理告警；分享前请确认隐私。") .font(.caption)}
         Section{Button("删除本地任务与成品",role:.destructive){confirmingDelete=true}.disabled(model.queue.runningID==id)}
     }else{ContentUnavailableView("任务不存在",systemImage:"tray")}}.navigationTitle("任务详情").task{await model.queue.refresh();await refreshOutputs()}.task(id:model.queue.runningID){while model.queue.runningID==id && !Task.isCancelled{try? await Task.sleep(for:.seconds(1));if !Task.isCancelled{await model.queue.refresh()}}}.onChange(of:batch?.settled){Task{await refreshOutputs()}}.confirmationDialog("取消剩余任务？正在处理的书会先完成。",isPresented:$confirmingCancel){Button("取消队列",role:.destructive){Task{await model.queue.cancel(id)}}}.confirmationDialog("删除此任务、快照与成品？",isPresented:$confirmingDelete){Button("删除",role:.destructive){Task{await model.queue.remove(id);dismiss()}}} }
-    func refreshOutputs() async {urls=await model.queue.outputURLs(id);report=await model.queue.reportURL(id)}
+    func refreshOutputs() async {archive=nil;urls=await model.queue.outputURLs(id);report=await model.queue.reportURL(id)}
 }
 struct JobDetail:View {
     let model:Workspace;let batchID:UUID;let jobID:UUID

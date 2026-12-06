@@ -9,7 +9,7 @@ struct PreviewExportView:View {
     @State private var format:BookFormat = .epub
     var body:some View { List {
         Section("预览") { Button("生成成品预览",systemImage:"eye"){let d=draft;Task{if let b=await model.work({store in try BookEngine.parse(BookEngine.export(store.book(d),as:.epub,design:d.design),format:.epub)}){preview=b;page=0}}}.disabled(model.busy)
-            if let preview,!preview.chapters.isEmpty { NavigationLink { OutputPreview(book:preview,draft:draft) } label:{MenuRow("打开预览","book","\(preview.chapters.count) 个文档")};Text("预览使用实际成品的文档顺序、文本及生成样式。原书 CSS、图片、嵌入字体字形与脚注跳转需在阅读器验收。 ").font(.caption).foregroundStyle(.secondary) }
+            if let preview,!preview.chapters.isEmpty { NavigationLink { OutputPreview(book:preview,draft:draft) } label:{MenuRow("打开预览","book","\(preview.chapters.count) 个文档")};Text("安全预览使用实际成品结构、生成样式、限额内 PNG / JPEG 和当前文档脚注；其他图片、原 CSS、嵌入字体与跨章跳转需在阅读器验收。 ").font(.caption).foregroundStyle(.secondary) }
         }
         Section("输出") { Picker("文件格式",selection:$format){Text("EPUB").tag(BookFormat.epub);Text("TXT").tag(BookFormat.txt)};if format == .txt {Text("TXT 不包含封面、图片、排版或字体。 ").font(.caption).foregroundStyle(.secondary)};Button("保存草稿并生成新文件",systemImage:"square.and.arrow.up"){if format == .txt && draft.format=="epub"{lossy=true}else{run(false)}}.disabled(model.busy);if let result {ShareLink(item:result){MenuRow("分享或存储成品","square.and.arrow.up",result.lastPathComponent)}} }
     }.navigationTitle("预览与导出").confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
@@ -23,9 +23,17 @@ struct OutputPreview:View {
 }
 private struct SafePreview:UIViewRepresentable {
     let html:String
+    final class Coordinator:NSObject,WKNavigationDelegate {
+        func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
+            let url=navigationAction.request.url
+            let allowed=url?.scheme=="about" && url?.host==nil && (navigationAction.navigationType == .other || url?.fragment != nil)
+            decisionHandler(allowed ? .allow:.cancel)
+        }
+    }
+    func makeCoordinator()->Coordinator {Coordinator()}
     func makeUIView(context:Context)->WKWebView {
         let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.defaultWebpagePreferences.allowsContentJavaScript=false
-        let web=WKWebView(frame:.zero,configuration:config);web.loadHTMLString(html,baseURL:nil);return web
+        let web=WKWebView(frame:.zero,configuration:config);web.navigationDelegate=context.coordinator;web.loadHTMLString(html,baseURL:nil);return web
     }
     func updateUIView(_ web:WKWebView,context:Context) {}
 }

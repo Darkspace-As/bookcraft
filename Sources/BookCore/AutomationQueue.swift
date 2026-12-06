@@ -168,6 +168,16 @@ public actor AutomationQueue {
             let url=jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n);guard fm.fileExists(atPath:url.path) else {throw BookError.invalid("missing output")};return url
         }
     }
+    public func archiveOutputs(_ id:UUID) throws -> URL {
+        let urls=try outputs(id);guard !urls.isEmpty else {throw BookError.invalid("no completed output")}
+        var entries=[(String,Data)](),total=0
+        for (i,url) in urls.enumerated() {
+            let data=try Self.readBounded(url,limit:min(ZIP.entryLimit,ZIP.totalLimit-total));total+=data.count
+            entries.append((String(format:"%03d",i+1)+"/"+url.lastPathComponent,data))
+        }
+        let archive=try ZIP.write(entries),url=folder(id).appendingPathComponent("BookCraft-"+UUID().uuidString+".zip")
+        try archive.write(to:url,options:.withoutOverwriting);return url
+    }
     private func safeOutput(_ name:String)->Bool {Self.safeName(name)}
     public func reportFile(_ id:UUID) throws -> URL {
         let b=try read(id),url=folder(id).appendingPathComponent("report.json"),encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys]

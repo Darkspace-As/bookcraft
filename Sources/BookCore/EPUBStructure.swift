@@ -1,0 +1,161 @@
+import Foundation
+
+/// Conservative reflowable EPUB3 chapter restructuring. All changes are staged in memory.
+/// Same-directory documents preserve relative asset URLs; unsupported link mechanisms fail closed.
+public enum EPUBStructure {
+    struct Item { let id:String, path:String, media:String, node:XMLNode }
+    struct Layout {
+        let opf:String, package:XMLNode, items:[Item], spine:[Item], nav:Item
+        init(_ book:Book) throws {
+            guard book.format == .epub,book.resources["META-INF/signatures.xml"]==nil,
+                  let container=book.resources["META-INF/container.xml"] else {throw BookError.unsupported("unsigned EPUB3 required")}
+            let roots=try XMLReader.parse(container).all("rootfile")
+            guard roots.count==1,let opf=roots[0].attrs["full-path"],let data=book.resources[opf] else {throw BookError.unsupported("rendition")}
+            self.opf=opf;let p=try XMLReader.parse(data);package=p
+            guard p.attrs["xmlns"]=="http://www.idpf.org/2007/opf",p.attrs["version"]?.hasPrefix("3.")==true,
+                  p.all("guide").isEmpty,p.all("collection").isEmpty,p.all("link").isEmpty,
+                  !p.all("meta").contains(where:{$0.attrs["property"]=="rendition:layout" && $0.text.contains("pre-paginated")}),
+                  let m=p.children.first(where:{$0.name=="manifest"}),let s=p.children.first(where:{$0.name=="spine"}),s.attrs["toc"]==nil else {throw BookError.unsupported("simple reflowable EPUB3 package required")}
+            var list=[Item](),ids=Set<String>(),paths=Set<String>()
+            for n in m.children where n.name=="item" {
+                guard let id=n.attrs["id"],let href=n.attrs["href"],let media=n.attrs["media-type"],ids.insert(id).inserted,n.attrs["media-overlay"]==nil,n.attrs["fallback"]==nil else {throw BookError.unsupported("manifest reference")}
+                let path=try BookEngine.path(href,relativeTo:opf);guard paths.insert(path).inserted else {throw BookError.unsupported("shared manifest path")}
+                list.append(Item(id:id,path:path,media:media,node:n))
+            }
+            items=list;let navs=list.filter{($0.node.attrs["properties"] ?? "").split(separator:" ").contains("nav")}
+            guard navs.count==1,navs[0].media=="application/xhtml+xml" else {throw BookError.unsupported("EPUB3 navigation required")};nav=navs[0]
+            let refs=s.children.filter{$0.name=="itemref"};spine=try refs.map{r in
+                guard r.attrs.count==1,let id=r.attrs["idref"],let item=list.first(where:{$0.id==id}),item.media=="application/xhtml+xml",item.id != navs[0].id else {throw BookError.unsupported("simple linear spine required")};return item
+            }
+            try EPUBStructure.inspect(p)
+            for i in list {
+                guard let bytes=book.resources[i.path] else {throw BookError.invalid("missing resource")}
+                if i.media=="text/css" {guard let css=String(data:bytes,encoding:.utf8),!css.contains("\\"),!css.lowercased().contains("url") else {throw BookError.unsupported("CSS references require manual review")}}
+                else if ["application/xhtml+xml","image/svg+xml"].contains(i.media) {try EPUBStructure.inspect(XMLReader.parse(bytes))}
+                else if !["image/png","image/jpeg","image/gif","image/webp","font/ttf","font/otf","font/woff2","application/vnd.ms-opentype"].contains(i.media) {throw BookError.unsupported("unhandled resource type: \(i.media)")}
+            }
+            guard try ProfessionalEditor.validate(book).errors.isEmpty else {throw BookError.invalid("repair existing broken links first")}
+        }
+    }
+    static func inspect(_ root:XMLNode) throws {
+        var stack=[root]
+        while let n=stack.popLast() {
+            guard !["script","style","base","iframe","object","embed","form","math","svg"].contains(n.name),n.attrs.keys.allSatisfy({k in !["xml:base","srcset","style","aria-labelledby","aria-describedby","aria-controls","aria-owns","aria-activedescendant","aria-flowto","aria-details","aria-errormessage","for","headers","usemap","idref","refines","poster","data","background","action","formaction","cite","longdesc","ping","srcdoc","manifest"].contains(k) && !k.lowercased().hasPrefix("on") && !(k.contains(":") && !["xml:lang","xml:id","epub:type","xlink:href"].contains(k) && !k.hasPrefix("xmlns:"))}) else {
+                // OPF itemref has an idref by design; permit only that attribute on that element.
+                if n.name=="itemref",n.attrs.count==1,n.attrs["idref"] != nil {continue}
+                throw BookError.unsupported("complex reference or inline style: \(n.name)")
+            }
+            stack.append(contentsOf:n.children)
+        }
+    }
+    struct Document {
+        let prefix:String, body:String, suffix:String, blocks:[Int], ids:Set<String>, normalizedPrefix:String
+        init(_ data:Data) throws {
+            let root=try XMLReader.parse(data),patch=try XMLPatch(data),ns=patch.text as NSString
+            guard root.name=="html",root.attrs["xmlns"]=="http://www.w3.org/1999/xhtml",let body=root.children.first(where:{$0.name=="body"}),body.attrs.isEmpty,
+                  body.parts.allSatisfy({if case .text(let t)=$0 {return t.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty};return true}) else {throw BookError.unsupported("plain body container required")}
+            let a=try patch.unique("body",parent:["html"],closing:false),b=try patch.unique("body",parent:["html"],closing:true)
+            let start=NSMaxRange(a.range);prefix=ns.substring(to:start);suffix=ns.substring(from:b.range.location);self.body=ns.substring(with:NSRange(location:start,length:b.range.location-start))
+            blocks=patch.tags.filter{!$0.closing && $0.parents==["html","body"]}.map{$0.range.location-start}
+            let t=try patch.unique("title",parent:["html","head"],closing:false),u=try patch.unique("title",parent:["html","head"],closing:true)
+            let prefixString=NSMutableString(string:prefix);prefixString.replaceCharacters(in:NSRange(location:NSMaxRange(t.range),length:u.range.location-NSMaxRange(t.range)),with:"");normalizedPrefix=prefixString as String
+            ids=EPUBStructure.identifiers(root)
+            guard blocks.count==body.children.count else {throw BookError.invalid("body blocks")}
+        }
+        func data(_ body:String)->Data {Data((prefix+body+suffix).utf8)}
+    }
+    static func identifiers(_ root:XMLNode)->Set<String> {var ids=Set<String>(),stack=[root];while let n=stack.popLast(){if let id=n.attrs["id"] ?? n.attrs["xml:id"] {ids.insert(id)};stack.append(contentsOf:n.children)};return ids}
+    static func uri(_ path:String,_ fragment:String?,from:String)throws->String {
+        let base=path==from && fragment != nil ? "" : try DesignEngine.relative(path,from:from)
+        guard let fragment else{return base};return base+"#"+fragment
+    }
+    static func target(_ href:String,from:String)throws->(String,String?)? {
+        if href.contains(":") || href.hasPrefix("//") {return nil}
+        let p=href.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false),name=String(p[0]);return (name.isEmpty ? from : try BookEngine.path(name,relativeTo:from),p.count==2 ? String(p[1]):nil)
+    }
+    // Locate attributes only inside real XML start tags. The XML parser decodes entities before mapping.
+    static func rewrite(_ data:Data,from:String,to:String,map:(String,String?)->(String,String?))throws->Data {
+        let patch=try XMLPatch(data),ns=patch.text as NSString
+        let regex=try NSRegularExpression(pattern:#"\s+([A-Za-z_][A-Za-z0-9_.:-]*)\s*=\s*("[^"]*"|'[^']*')"#);var edits=[(NSRange,String)]()
+        for tag in patch.tags where !tag.closing {
+            let token=ns.substring(with:tag.range),ts=token as NSString
+            for m in regex.matches(in:token,range:NSRange(location:0,length:ts.length)) where ["href","src","xlink:href"].contains(ts.substring(with:m.range(at:1))) {
+                let r=m.range(at:2),raw=ts.substring(with:r),value=try XMLReader.parse(Data(("<x a="+raw+"/>").utf8)).attrs["a"] ?? ""
+                guard let (p,f)=try target(value,from:from) else {continue};let (next,frag)=map(p,f)
+                if next != p || frag != f || (from != to && p==from && (value.hasPrefix("#") || value.isEmpty)) {
+                    let encoded=try BookEngine.escape(uri(next,frag,from:to));edits.append((NSRange(location:tag.range.location+r.location,length:r.length),"\""+encoded+"\""))
+                }
+            }
+        };return try patch.applying(edits)
+    }
+    static func element(_ patch:XMLPatch,name:String,parent:[String],index:Int)throws->NSRange {
+        let opens=patch.tags.filter{$0.name==name && $0.parents==parent && !$0.closing};guard opens.indices.contains(index) else {throw BookError.invalid("XML element index")};let a=opens[index]
+        if a.empty {return a.range};guard let b=patch.tags.first(where:{$0.closing && $0.name==name && $0.parents==parent && $0.range.location>=NSMaxRange(a.range)}) else {throw BookError.invalid("XML closing element")};return NSRange(location:a.range.location,length:NSMaxRange(b.range)-a.range.location)
+    }
+    public static func blockCount(_ book:Book,chapter:Int)throws->Int {let l=try Layout(book);guard l.spine.indices.contains(chapter) else {throw BookError.invalid("chapter index")};return try Document(book.resources[l.spine[chapter].path]!).blocks.count}
+    static func timestamp(_ l:Layout,patch:XMLPatch)throws->(NSRange,String) {
+        let modified=l.package.children.first(where:{$0.name=="metadata"})?.children.filter{$0.name=="meta"} ?? []
+        let indices=modified.indices.filter{modified[$0].attrs["property"]=="dcterms:modified"},stamp=ISO8601DateFormatter().string(from:Date()),value="<meta property=\"dcterms:modified\">\(stamp)</meta>"
+        if indices.isEmpty {let end=try patch.unique("metadata",parent:["package"],closing:true);return (NSRange(location:end.range.location,length:0),value)}
+        guard indices.count==1,modified[indices[0]].attrs.count==1 else {throw BookError.unsupported("modified metadata")};return (try element(patch,name:"meta",parent:["package","metadata"],index:indices[0]),value)
+    }
+    static func swap(_ book:Book,index:Int,other:Int)throws->Book {
+        let l=try Layout(book);guard l.spine.indices.contains(index),l.spine.indices.contains(other),abs(index-other)==1 else {throw BookError.invalid("adjacent chapter required")}
+        let i=min(index,other),j=max(index,other),a=l.spine[i],b=l.spine[j];var files=book.resources
+        let nav=try XMLPatch(files[l.nav.path]!),root=try XMLReader.parse(files[l.nav.path]!)
+        guard root.all("nav").count==1,root.all("nav")[0].attrs["epub:type"]=="toc" else {throw BookError.unsupported("single TOC required")}
+        let links=nav.tags.filter{$0.name=="a" && !$0.closing},nodes=root.all("a"),ns=nav.text as NSString;guard links.count==nodes.count else {throw BookError.invalid("TOC mapping")}
+        func itemRange(_ path:String)throws->NSRange {
+            let matches=try nodes.indices.filter{k in guard let href=nodes[k].attrs["href"],let t=try target(href,from:l.nav.path) else{return false};return t.0==path}
+            guard matches.count==1,let href=nodes[matches[0]].attrs["href"],let t=try target(href,from:l.nav.path),t.1==nil else {throw BookError.unsupported("unique file-level TOC link required")}
+            let link=links[matches[0]],parent=Array(link.parents.dropLast());guard link.parents.last=="li",link.parents.contains("nav"),let open=nav.tags.last(where:{$0.name=="li" && !$0.closing && $0.parents==parent && $0.range.location<link.range.location}),let close=nav.tags.first(where:{$0.name=="li" && $0.closing && $0.parents==parent && $0.range.location>link.range.location}) else {throw BookError.unsupported("TOC list item")}
+            let r=NSRange(location:open.range.location,length:NSMaxRange(close.range)-open.range.location)
+            guard links.filter({NSLocationInRange($0.range.location,r)}).count==1,!nav.tags.contains(where:{$0.name=="ol" && NSLocationInRange($0.range.location,r)}) else {throw BookError.unsupported("TOC item contains child entries")};return r
+        }
+        let ra=try itemRange(a.path),rb=try itemRange(b.path)
+        guard NSMaxRange(ra)<=rb.location,ns.substring(with:NSRange(location:NSMaxRange(ra),length:rb.location-NSMaxRange(ra))).trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else {throw BookError.unsupported("adjacent TOC siblings required")}
+        files[l.nav.path]=try nav.applying([(ra,ns.substring(with:rb)),(rb,ns.substring(with:ra))])
+        let opf=try XMLPatch(files[l.opf]!),ps=opf.text as NSString,sa=try element(opf,name:"itemref",parent:["package","spine"],index:i),sb=try element(opf,name:"itemref",parent:["package","spine"],index:j)
+        files[l.opf]=try opf.applying([(sa,ps.substring(with:sb)),(sb,ps.substring(with:sa)),try timestamp(l,patch:opf)])
+        let output=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),result=try BookEngine.parse(output,format:.epub)
+        var paths=book.documentPaths;paths.swapAt(i,j);guard result.documentPaths==paths,try ProfessionalEditor.validate(result).errors.isEmpty else {throw BookError.invalid("chapter move validation")};return result
+    }
+    static func transform(_ book:Book,index:Int,split:Int?,title:String?)throws->Book {
+        let l=try Layout(book);guard l.spine.indices.contains(index) else {throw BookError.invalid("chapter index")};let a=l.spine[index],doc=try Document(book.resources[a.path]!);var files=book.resources
+        guard a.node.attrs.count==3 else {throw BookError.unsupported("chapter manifest properties")}
+        let opf=try XMLPatch(files[l.opf]!),manifestEnd=try opf.unique("manifest",parent:["package"],closing:true),spineRange=try element(opf,name:"itemref",parent:["package","spine"],index:index)
+        var expected=book.chapters.count,edits=[(NSRange,String)]()
+        if let split,let title {
+            try ProfessionalEditor.validTitle(title);guard split>0,split<doc.blocks.count else {throw BookError.invalid("split block")}
+            // Deterministic path allocation makes persisted edit history replayable.
+            var n=1,newID="",newPath="";repeat {newID="bc-split-\(n)";newPath=(a.path as NSString).deletingLastPathComponent;newPath=(newPath.isEmpty ? "" : newPath+"/")+newID+".xhtml";n+=1} while files[newPath] != nil || l.items.contains(where:{$0.id==newID})
+            let body=doc.body as NSString,first=doc.data(body.substring(to:doc.blocks[split])),second=doc.data(body.substring(from:doc.blocks[split]));let moved=identifiers(try XMLReader.parse(second)),remaining=identifiers(try XMLReader.parse(first))
+            guard moved.isDisjoint(with:remaining) else {throw BookError.unsupported("duplicated head/body anchors")}
+            func map(_ p:String,_ f:String?)->(String,String?) {if p==a.path,let f,moved.contains(f.removingPercentEncoding ?? f){return(newPath,f)};return(p,f)}
+            for item in l.items where item.media=="application/xhtml+xml" {files[item.path]=try rewrite(item.path==a.path ? first : files[item.path]!,from:item.path,to:item.path,map:map)}
+            let rewritten=try rewrite(second,from:a.path,to:newPath,map:map),p=try XMLPatch(rewritten),start=try p.unique("title",parent:["html","head"],closing:false),end=try p.unique("title",parent:["html","head"],closing:true)
+            files[newPath]=try p.applying([(NSRange(location:NSMaxRange(start.range),length:end.range.location-NSMaxRange(start.range)),try BookEngine.escape(title))])
+            // Insert a new entry at the same nested TOC level, after the matching chapter list item.
+            let nav=try XMLPatch(files[l.nav.path]!),navRoot=try XMLReader.parse(files[l.nav.path]!)
+            guard navRoot.all("nav").count==1,navRoot.all("nav")[0].attrs["epub:type"]=="toc" else {throw BookError.unsupported("single TOC required")}
+            let links=nav.tags.filter{$0.name=="a" && !$0.closing},nodes=navRoot.all("a");guard links.count==nodes.count else {throw BookError.invalid("TOC mapping")}
+            let matches=try nodes.indices.filter{i in guard let href=nodes[i].attrs["href"],let t=try target(href,from:l.nav.path) else{return false};return t.0==a.path && t.1==nil}
+            guard matches.count==1 else {throw BookError.unsupported("one chapter TOC entry required")};let link=links[matches[0]],parents=link.parents;guard parents.last=="li",parents.contains("nav"),let close=nav.tags.first(where:{$0.name=="li" && $0.closing && $0.parents==Array(parents.dropLast()) && $0.range.location>link.range.location}) else {throw BookError.unsupported("TOC list structure")}
+            let newLink="<li><a href=\"\(try BookEngine.escape(uri(newPath,nil,from:l.nav.path)))\">\(try BookEngine.escape(title))</a></li>"
+            files[l.nav.path]=try nav.applying([(NSRange(location:NSMaxRange(close.range),length:0),newLink)])
+            edits=[(NSRange(location:manifestEnd.range.location,length:0),"<item id=\"\(newID)\" href=\"\(try BookEngine.escape(DesignEngine.relative(newPath,from:l.opf)))\" media-type=\"application/xhtml+xml\"/>"),(NSRange(location:NSMaxRange(spineRange),length:0),"<itemref idref=\"\(newID)\"/>")];expected+=1
+        } else {
+            guard index+1<l.spine.count else {throw BookError.invalid("no following chapter")};let b=l.spine[index+1],other=try Document(files[b.path]!)
+            guard b.node.attrs.count==3,(a.path as NSString).deletingLastPathComponent==(b.path as NSString).deletingLastPathComponent,doc.normalizedPrefix==other.normalizedPrefix,doc.suffix==other.suffix,doc.ids.isDisjoint(with:other.ids) else {throw BookError.unsupported("merge requires matching headers, directory and distinct anchors")}
+            var n=1,marker="bc-merged-1";while doc.ids.contains(marker) || other.ids.contains(marker){n+=1;marker="bc-merged-\(n)"}
+            func map(_ p:String,_ f:String?)->(String,String?) {p==b.path ? (a.path,(f?.isEmpty==false ? f:marker)):(p,f)}
+            for item in l.items where item.media=="application/xhtml+xml" && item.path != b.path {files[item.path]=try rewrite(files[item.path]!,from:item.path,to:item.path,map:map)}
+            let left=try Document(files[a.path]!),right=try Document(rewrite(files[b.path]!,from:b.path,to:a.path,map:map));files[a.path]=left.data(left.body+"<div id=\"\(marker)\"></div>"+right.body);files[b.path]=nil
+            let manifestIndex=l.items.firstIndex(where:{$0.id==b.id})!;edits=[(try element(opf,name:"item",parent:["package","manifest"],index:manifestIndex),""),(try element(opf,name:"itemref",parent:["package","spine"],index:index+1),"")];expected-=1
+        }
+        edits.append(try timestamp(l,patch:opf))
+        files[l.opf]=try opf.applying(edits)
+        let data=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        let result=try BookEngine.parse(data,format:.epub);guard result.chapters.count==expected,try ProfessionalEditor.validate(result).errors.isEmpty else {throw BookError.invalid("chapter restructuring validation")};return result
+    }
+}

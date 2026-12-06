@@ -1,23 +1,72 @@
 import Foundation
 
-/// Generates a safe layout preview from the actual output's text projection.
-/// Original EPUB XHTML, links, scripts and remote resources are never executed.
+/// Builds a resource-backed, sanitized preview, not a general-purpose EPUB browser.
+/// No original scripts, arbitrary CSS, remote links or remote images are executed.
 public enum PreviewRenderer {
     public static func html(book:Book, page:Int, design:BookDesign?) throws -> String {
         guard book.chapters.indices.contains(page) else { throw BookError.invalid("preview page") }
         var typography=design?.typography ?? Typography()
-        // Font file rendering is deferred to an Apple reader; no untrusted font is loaded here.
         if typography.font == .embedded { typography.font = .serif }
-        let css=try typography.css(embedded:nil)
-        let chapter=book.chapters[page]
-        let limited=String(chapter.text.prefix(30_000))
-        let paragraphs=try limited.components(separatedBy:"\n").enumerated().map { index,line in
-            let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==chapter.title ? "h1":"p"
-            return "<\(tag)>\(try BookEngine.escape(line))</\(tag)>"
-        }.joined()
+        let css=try typography.css(embedded:nil),chapter=book.chapters[page]
+        var content:String,cls="",notice=""
         let pages=design?.frontPages ?? []
-        let cls=pages.indices.contains(page) ? "bc-page bc-\((pages[page].theme ?? .classic).rawValue)" : ""
-        let truncated=limited.count<chapter.text.count ? "<p>仅预览前 30,000 字符。</p>" : ""
-        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css)</style></head><body class=\"\(cls)\">\(paragraphs)\(truncated)</body></html>"
+        if book.documentPaths.indices.contains(page),let data=book.resources[book.documentPaths[page]],data.count<=512*1024 {
+            let path=book.documentPaths[page],root=try XMLReader.parse(data)
+            guard let body=root.all("body").first else {throw BookError.invalid("preview body")}
+            var budget=4*1024*1024
+            content=try renderParts(body,book:book,path:path,budget:&budget)
+            cls=className(body.attrs["class"])
+            notice="<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；原书 CSS、嵌入字体和跨章链接未还原。</p>"
+        } else {
+            let limited=String(chapter.text.prefix(30_000))
+            content=try limited.components(separatedBy:"\n").enumerated().map { index,line in
+                let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==chapter.title ? "h1":"p"
+                return "<\(tag)>\(try BookEngine.escape(line))</\(tag)>"
+            }.joined()
+            cls=pages.indices.contains(page) ? "bc-page bc-\((pages[page].theme ?? .classic).rawValue)" : ""
+            notice="<p class=\"bc-preview-notice\">文字预览，最多 30,000 字符。</p>"
+        }
+        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css).bc-preview-notice{font:12px sans-serif;color:#777;text-indent:0;}a{overflow-wrap:anywhere}</style></head><body class=\"\(cls)\">\(content)\(notice)</body></html>"
+    }
+    private static func className(_ raw:String?)->String {
+        let known=Set(["bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule","noteref","footnote"])
+        return (raw ?? "").split(whereSeparator:{$0.isWhitespace}).map(String.init).filter{known.contains($0)}.joined(separator:" ")
+    }
+    private static func renderParts(_ node:XMLNode,book:Book,path:String,budget:inout Int)throws->String {
+        var result=""
+        for part in node.parts {
+            switch part {case .text(let text):result += try BookEngine.escape(text);case .node(let child):result += try render(child,book:book,path:path,budget:&budget)}
+        };return result
+    }
+    static func dimensions(_ data:Data)->(String,Int,Int)? {
+        let a=Array(data)
+        if a.count>=24,a.starts(with:[137,80,78,71,13,10,26,10]),Array(a[12..<16])==Array("IHDR".utf8) {return ("image/png",a[16..<20].reduce(0){$0*256+Int($1)},a[20..<24].reduce(0){$0*256+Int($1)})}
+        guard a.count>=4,a.starts(with:[255,216,255]),a.suffix(2)==[255,217] else{return nil}
+        var i=2
+        while i+3<a.count {
+            guard a[i]==255 else{return nil};while i<a.count && a[i]==255 {i+=1};guard i<a.count else{return nil};let marker=a[i];i+=1
+            if marker==0xd9 || marker==0xda {return nil};if marker==0x01 || (0xd0...0xd7).contains(marker){continue}
+            guard i+2<=a.count else{return nil};let length=Int(a[i])*256+Int(a[i+1]);guard length>=2,i+length<=a.count else{return nil}
+            if [0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].contains(marker),length>=7 {return ("image/jpeg",Int(a[i+5])*256+Int(a[i+6]),Int(a[i+3])*256+Int(a[i+4]))};i+=length
+        };return nil
+    }
+    private static func render(_ node:XMLNode,book:Book,path:String,budget:inout Int)throws->String {
+        let safe=Set(["p","div","section","aside","h1","h2","h3","h4","h5","h6","span","strong","b","em","i","u","s","small","sup","sub","blockquote","pre","code","ol","ul","li","table","thead","tbody","tr","th","td","ruby","rt","rp","br","hr","a","img","figure","figcaption"])
+        let tag=node.name.lowercased()
+        if ["script","style","iframe","object","embed","form","svg","math","audio","video","base","meta","link"].contains(tag){return ""}
+        guard safe.contains(tag) else {return try renderParts(node,book:book,path:path,budget:&budget)}
+        var attrs=""
+        if let id=node.attrs["id"] ?? node.attrs["xml:id"],id.utf8.count<=256 {attrs += " id=\"\(try BookEngine.escape(id))\""}
+        let cls=className(node.attrs["class"]);if !cls.isEmpty {attrs += " class=\"\(cls)\""}
+        if let role=node.attrs["role"], ["doc-noteref","doc-footnote"].contains(role) {attrs += " role=\"\(role)\""}
+        if tag=="a",let href=node.attrs["href"],href.hasPrefix("#"),href.utf8.count<=512 {attrs += " href=\"\(try BookEngine.escape(href))\""}
+        if tag=="img" {
+            let alt=try BookEngine.escape(node.attrs["alt"] ?? "图片")
+            guard let src=node.attrs["src"],let target=try? BookEngine.path(src,relativeTo:path),let image=book.resources[target],image.count<=2*1024*1024,image.count<=budget else {return "<span>[\(alt)：未预览]</span>"}
+            guard let (media,w,h)=dimensions(image),w>0,h>0,w<=8192,h<=8192,w*h<=16_000_000 else {return "<span>[\(alt)：图片格式或尺寸超出预览上限]</span>"}
+            budget-=image.count;return "<img\(attrs) src=\"data:\(media);base64,\(image.base64EncodedString())\" alt=\"\(alt)\">"
+        }
+        if ["br","hr"].contains(tag){return "<\(tag)\(attrs)>"}
+        return "<\(tag)\(attrs)>\(try renderParts(node,book:book,path:path,budget:&budget))</\(tag)>"
     }
 }

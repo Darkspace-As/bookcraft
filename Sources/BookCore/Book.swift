@@ -18,6 +18,7 @@ public struct Book: Sendable {
     let resources: [String:Data]
     public var resourcePaths: [String] { resources.keys.sorted() }
     public var navigation: [NavigationEntry] = []
+    public var documentPaths: [String] = []
 }
 public struct NavigationEntry: Sendable, Equatable {
     public let title: String
@@ -80,7 +81,7 @@ public enum BookEngine {
         let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
         guard size<=ZIP.totalLimit else { throw BookError.limit("input size") }
         guard let format=BookFormat(rawValue:url.pathExtension.lowercased()) else { throw BookError.unsupported("extension") }
-        return try parse(Data(contentsOf:url),format:format,title:url.deletingPathExtension().lastPathComponent,encoding:encoding)
+        return try parse(AutomationQueue.readBounded(url,limit:ZIP.totalLimit),format:format,title:url.deletingPathExtension().lastPathComponent,encoding:encoding)
     }
     public static func parse(_ data: Data, format: BookFormat, title: String = "Untitled", encoding: TextEncoding? = nil) throws -> Book {
         guard data.count<=ZIP.totalLimit else { throw BookError.limit("input size") }
@@ -102,7 +103,7 @@ public enum BookEngine {
             let resolved=try path(href,relativeTo:opf); guard files[resolved] != nil else { throw BookError.invalid("missing resource: \(resolved)") }; items[id]=(resolved,type)
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { navPath=resolved }
         }
-        var chapters=[Chapter](), seenSpine=Set<String>(); var textBytes=0; let metadata=package.children.first(where:{$0.name=="metadata"})
+        var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0; let metadata=package.children.first(where:{$0.name=="metadata"})
         let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
         for ref in spine.children where ref.name=="itemref" {
             guard let id=ref.attrs["idref"], seenSpine.insert(id).inserted, let (p,type)=items[id], let content=files[p] else { throw BookError.invalid("spine reference") }
@@ -111,7 +112,7 @@ public enum BookEngine {
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
             guard textBytes<=ZIP.totalLimit else { throw BookError.limit("spine text") }
-            chapters.append(Chapter(title:name,text:text))
+            chapters.append(Chapter(title:name,text:text));documentPaths.append(p)
         }
         guard !chapters.isEmpty else { throw BookError.invalid("empty spine") }
         var navigation=[NavigationEntry]()
@@ -134,7 +135,7 @@ public enum BookEngine {
                 if let href=point.children.first(where:{$0.name=="content"})?.attrs["src"] { try addLink(point.children.first(where:{$0.name=="navLabel"})?.text ?? href,href,ncx) }
             }
         }
-        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files,navigation:navigation)
+        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files,navigation:navigation,documentPaths:documentPaths)
     }
     static func escape(_ s: String) throws -> String {
         guard s.unicodeScalars.allSatisfy({ $0.value==9 || $0.value==10 || $0.value==13 || (0x20...0xd7ff).contains($0.value) || (0xe000...0xfffd).contains($0.value) || (0x10000...0x10ffff).contains($0.value) }) else { throw BookError.invalid("XML character") }

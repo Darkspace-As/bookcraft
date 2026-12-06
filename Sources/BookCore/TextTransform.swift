@@ -10,6 +10,7 @@ public struct ReplaceRule: Codable, Sendable {
 public struct TextPlan: Codable, Sendable {
     public var detectChapters = true
     public var chaptersPerVolume: Int? = nil
+    public var charactersPerVolume: Int? = nil
     public var trimTrailingWhitespace = false
     public var collapseBlankLines = false
     public var joinWrappedLines = false
@@ -42,7 +43,23 @@ public struct TextPreview: Sendable {
 public enum TextTransform {
     private static let heading = try! NSRegularExpression(pattern: #"^\s*(?:第[零〇一二三四五六七八九十百千万两兩0-9]{1,12}[章节節回卷部篇](?:\s*[^。！？!?；;]{0,64})?|(?:序章|楔子|前言|后记|後記|尾声|尾聲|番外)(?:\s*[^。！？!?；;]{0,48})?)\s*$"#)
     private static let volume = try! NSRegularExpression(pattern: #"^\s*第[零〇一二三四五六七八九十百千万两兩0-9]{1,12}[卷部]"#)
-    private static let number = try! NSRegularExpression(pattern: #"^第([0-9]{1,9})[章节節回]"#)
+    private static let number = try! NSRegularExpression(pattern: #"^第([零〇一二三四五六七八九十百千万两兩0-9]{1,12})[章节節回]"#)
+    static func chapterNumber(_ raw:String)->Int? {
+        if let n=Int(raw) {return n}
+        let digits:[Character:Int]=["零":0,"〇":0,"一":1,"二":2,"两":2,"兩":2,"三":3,"四":4,"五":5,"六":6,"七":7,"八":8,"九":9]
+        let units:[Character:Int]=["十":10,"百":100,"千":1000]
+        if raw.allSatisfy({digits[$0] != nil}) {return raw.reduce(0){$0*10+digits[$1]!}}
+        func section(_ s:Substring)->Int? {
+            if s.isEmpty{return 0};var sum=0,pending:Int?,lastUnit=10_000
+            for c in s {if let d=digits[c] {if pending != nil && pending != 0 {return nil};pending=d}
+                else if let u=units[c],u<lastUnit {guard pending != 0, pending != nil || (u==10 && sum==0) else{return nil};sum+=(pending ?? 1)*u;pending=nil;lastUnit=u}
+                else{return nil}}
+            return sum+(pending ?? 0)
+        }
+        let parts=raw.split(separator:"万",omittingEmptySubsequences:false)
+        if parts.count==1{return section(parts[0])}
+        if parts.count==2,let high=section(parts[0]),high>0,let low=section(parts[1]){return high*10_000+low};return nil
+    }
     static func match(_ regex: NSRegularExpression,_ s: String) -> Bool { regex.firstMatch(in:s,range:NSRange(s.startIndex...,in:s)) != nil }
     static func isHeading(_ s: String) -> Bool { s.utf16.count<=100 && match(heading,s) }
     // Conservative regex subset: no groups, alternation, escapes with backreferences,
@@ -71,7 +88,7 @@ public enum TextTransform {
     }
     public static func preview(_ book: Book, plan: TextPlan = TextPlan()) throws -> TextPreview {
         guard book.format == .txt else { throw BookError.unsupported("EPUB text transformation requires explicit TXT projection") }
-        guard plan.replacements.count<=32, plan.chaptersPerVolume.map({ (1...10000).contains($0) }) ?? true else { throw BookError.invalid("text plan") }
+        guard plan.replacements.count<=32, (plan.chaptersPerVolume.map({ (1...10000).contains($0) }) ?? true), (plan.charactersPerVolume.map({ (1000...10_000_000).contains($0) }) ?? true), plan.chaptersPerVolume==nil || plan.charactersPerVolume==nil else { throw BookError.invalid("text plan") }
         let original=book.chapters.map(\.text).joined(separator:"\n"); var text=original, changes=[TextChange](), warnings=[String]()
         guard text.utf8.count<=ZIP.entryLimit else { throw BookError.limit("text size") }
         func record(_ name:String,_ count:Int) { if count>0 { changes.append(TextChange(rule:name,count:count)) } }
@@ -104,7 +121,7 @@ public enum TextTransform {
                 if match(volume,title) { currentVolume=title; previous=nil; seen.removeAll() }
                 else {
                     if !seen.insert(title).inserted && warnings.count<100 { warnings.append("Duplicate heading: \(title)") }
-                    if let m=number.firstMatch(in:title,range:NSRange(title.startIndex...,in:title)), let r=Range(m.range(at:1),in:title), let value=Int(title[r]) {
+                    if let m=number.firstMatch(in:title,range:NSRange(title.startIndex...,in:title)), let r=Range(m.range(at:1),in:title), let value=chapterNumber(String(title[r])) {
                         if let p=previous, value != p+1, warnings.count<100 { warnings.append("Chapter sequence: \(p) → \(value)") }; previous=value
                     } else { previous=nil }
                 }
@@ -117,9 +134,18 @@ public enum TextTransform {
             var index=0
             chapters=chapters.map { c in if c.volume != nil { return c }; defer { index += 1 }; return Chapter(title:c.title,text:c.text,volume:"第\(index/size+1)卷（自动）") }
         }
+        if let size=plan.charactersPerVolume {
+            var volume=1,used=0
+            chapters=chapters.map { c in
+                guard c.volume==nil else{return c};let count=c.text.count
+                if used>0 && used+count>size {volume+=1;used=0};used+=count
+                if count>size && warnings.count<100 {warnings.append("Chapter exceeds volume target: \(c.title)")}
+                return Chapter(title:c.title,text:c.text,volume:"第\(volume)卷（自动）")
+            }
+        }
         let proposed=Book(title:book.title,author:book.author,chapters:chapters,format:.txt,source:book.source,resources:book.resources)
         let reconstructed=chapters.map(\.text).joined(separator:"\n")
         guard reconstructed==text else { throw BookError.invalid("chapter split changed text") }
-        return TextPreview(original:book,proposed:proposed,report:TextReport(originalCharacters:original.count,resultCharacters:text.count,chapterCount:chapters.count,volumeCount:Set(chapters.compactMap(\.volume)).count,changes:changes,warnings:warnings,requiresConfirmation:original != text || headingCount>0))
+        return TextPreview(original:book,proposed:proposed,report:TextReport(originalCharacters:original.count,resultCharacters:text.count,chapterCount:chapters.count,volumeCount:Set(chapters.compactMap(\.volume)).count,changes:changes,warnings:warnings,requiresConfirmation:original != text || headingCount>0 || plan.chaptersPerVolume != nil || plan.charactersPerVolume != nil))
     }
 }

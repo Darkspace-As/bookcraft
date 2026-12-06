@@ -28,7 +28,7 @@ struct FrontPageForm:View {
 }
 struct CoverView:View {
     @Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
-    var body:some View { Form { if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:260)};Button("选择 PNG / JPEG",systemImage:"photo"){importing=true};Button("移除新增封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil);Text("已有官方封面的 EPUB 暂不支持替换；导出时会明确提示。 ").foregroundStyle(.secondary) }.navigationTitle("封面设计").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do { design.coverImage=try AssetRead.read(result.get()) } catch {self.error=String(describing:error)} }.assetError($error) }
+    var body:some View { Form { if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:260)};Button("选择 PNG / JPEG",systemImage:"photo"){importing=true};Button("移除新增封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil);Text("已有官方封面的 EPUB 支持唯一同格式封面替换；其他情况会拒绝。 ").foregroundStyle(.secondary) }.navigationTitle("封面设计").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do { design.coverImage=try AssetRead.read(result.get()) } catch {self.error=String(describing:error)} }.assetError($error) }
 }
 struct InfoPageView:View {
     @Binding var design:BookDesign

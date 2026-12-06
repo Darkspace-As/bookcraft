@@ -173,10 +173,18 @@ public enum DesignEngine {
             let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
             try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"><h1>\(title)</h1>\(p.divider==false ? "" : "<hr class=\"bc-rule\"/>")<p>\(subtitle)</p>\(p.showAuthor==false || author.isEmpty ? "" : "<p>\(author)</p>")<p>\(imprint)</p></body>")
         }
+        var replacedCover:String?=nil
         if let cover=design.coverImage {
-            guard !manifest.children.contains(where:{($0.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image")}),!metadata.all("meta").contains(where:{$0.attrs["name"]=="cover"}) else { throw BookError.unsupported("existing official cover; replacement deferred") }
-            let (ext,media)=try image(cover); _=try add("cover."+ext,cover,media,prefix+"-cover-image","cover-image")
-            try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>")
+            let (ext,media)=try image(cover)
+            let official=manifest.children.filter{($0.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image")}
+            let legacy=metadata.all("meta").filter{$0.attrs["name"]=="cover"}
+            if !official.isEmpty || !legacy.isEmpty {
+                guard official.count==1,legacy.allSatisfy({$0.attrs["content"]==official[0].attrs["id"]}),official[0].attrs["media-type"]==media,let href=official[0].attrs["href"] else {throw BookError.unsupported("cover replacement requires a unique same-format cover")}
+                let target=try BookEngine.path(href,relativeTo:opf);guard files[target] != nil else {throw BookError.invalid("cover resource")};files[target]=cover;replacedCover=target
+            } else {
+                _=try add("cover."+ext,cover,media,prefix+"-cover-image","cover-image")
+                try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>")
+            }
         }
         if let info=design.infoPage {
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
@@ -213,7 +221,7 @@ public enum DesignEngine {
         let output=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
         let verified=try BookEngine.parse(output,format:.epub)
         guard verified.chapters.count==original.chapters.count+newPages.count,Array(verified.chapters.dropFirst(newPages.count))==original.chapters,verified.navigation==original.navigation else { throw BookError.invalid("design changed original content/order") }
-        for (path,data) in original.resources where path != opf && changed[path]==nil { guard verified.resources[path]==data else { throw BookError.invalid("resource changed") } }
+        for (path,data) in original.resources where path != opf && path != replacedCover && changed[path]==nil { guard verified.resources[path]==data else { throw BookError.invalid("resource changed") } }
         return output
     }
 }

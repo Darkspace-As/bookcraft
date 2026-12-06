@@ -1,6 +1,9 @@
 import Foundation
 
 public enum EditorOperation: Codable, Sendable {
+    case epubSplit(chapter:Int,block:Int,title:String)
+    case epubMerge(chapter:Int)
+    case move(chapter:Int,to:Int)
     case split(chapter:Int,line:Int,title:String)
     case merge(chapter:Int)
     case rename(chapter:Int,title:String)
@@ -43,7 +46,24 @@ public enum ProfessionalEditor {
     static func apply(_ book:Book,history:EditorHistory) throws -> Book {
         guard history.operations.count<=32,(0...history.operations.count).contains(history.cursor),try JSONEncoder().encode(history).count<=24*1024*1024 else {throw BookError.limit("edit history")}
         if history.cursor==0 {return book}
-        if book.format == .epub {return try epub(book,Array(history.operations.prefix(history.cursor)))}
+        if book.format == .epub {
+            var result=book, pending=[EditorOperation]()
+            for op in history.operations.prefix(history.cursor) {
+                switch op {
+                case let .epubSplit(i,block,title):
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.transform(result,index:i,split:block,title:title)
+                case let .epubMerge(i):
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.transform(result,index:i,split:nil,title:nil)
+                case let .move(i,j):
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.swap(result,index:i,other:j)
+                default:pending.append(op)
+                }
+            }
+            return pending.isEmpty ? result : try epub(result,pending)
+        }
         var chapters=book.chapters
         for op in history.operations.prefix(history.cursor) {
             func check(_ i:Int) throws {guard chapters.indices.contains(i) else {throw BookError.invalid("chapter index")}}
@@ -55,6 +75,8 @@ public enum ProfessionalEditor {
             case let .merge(i):
                 try check(i);guard i+1<chapters.count,chapters[i].volume==chapters[i+1].volume else {throw BookError.invalid("merge requires adjacent same-volume chapters")}
                 let a=chapters[i],b=chapters[i+1];chapters.replaceSubrange(i...i+1,with:[Chapter(title:a.title,text:a.text+"\n"+b.text,volume:a.volume)])
+            case let .move(i,j):
+                try check(i);try check(j);guard abs(i-j)==1,chapters[i].volume==chapters[j].volume else {throw BookError.invalid("move requires adjacent same-volume chapters")};chapters.swapAt(i,j)
             case let .rename(i,title):try check(i);try validTitle(title);let c=chapters[i];chapters[i]=Chapter(title:title,text:c.text,volume:c.volume)
             case let .replaceChapter(i,text):try check(i);guard text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.limit("chapter text")};let c=chapters[i];chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)
             case let .replaceLines(i,start,count,text):

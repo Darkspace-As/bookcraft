@@ -15,7 +15,10 @@ final class BookDesignTests:XCTestCase {
         let css=try XCTUnwrap(files.first{$0.key.contains("bcdesign-") && $0.key.hasSuffix("style.css")}?.value); XCTAssertTrue(String(decoding:css,as:UTF8.self).contains("font-size:1.3em"))
         XCTAssertEqual(files.first{$0.key.hasSuffix("/cover.png")}?.value,png); XCTAssertTrue(String(decoding:files["EPUB/book.opf"]!,as:UTF8.self).contains("properties=\"cover-image\""))
         XCTAssertEqual(parsed.navigation.map(\.title),["山 & 海"])
-        XCTAssertThrowsError(try BookEngine.export(parsed,as:.epub,design:d)) // do not silently replace existing cover
+        var replacement=BookDesign();replacement.coverImage=png
+        let updated=try BookEngine.parse(BookEngine.export(parsed,as:.epub,design:replacement),format:.epub)
+        XCTAssertEqual(updated.chapters.count,parsed.chapters.count);XCTAssertEqual(updated.resourcePaths.filter{$0.hasSuffix("/cover.png")}.count,1)
+        XCTAssertEqual(updated.navigation,parsed.navigation)
     }
     func testPreservesReviewAndFootnoteMarkup() throws {
         let book=try BookEngine.parse(Data("正文".utf8),format:.txt)

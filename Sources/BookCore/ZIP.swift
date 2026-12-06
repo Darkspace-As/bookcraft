@@ -32,6 +32,18 @@ struct ZIP {
         guard status == Z_STREAM_END, stream.total_out == size, stream.total_in == data.count else { throw BookError.invalid("deflate size") }
         return Data(output.prefix(size))
     }
+    static func deflateRaw(_ data:Data) throws -> Data {
+        var stream=z_stream()
+        guard deflateInit2_(&stream,Z_DEFAULT_COMPRESSION,Z_DEFLATED,-MAX_WBITS,8,Z_DEFAULT_STRATEGY,ZLIB_VERSION,Int32(MemoryLayout<z_stream>.size))==Z_OK else {throw BookError.invalid("deflate init")}
+        defer {deflateEnd(&stream)}
+        let capacity=Int(deflateBound(&stream,uLong(data.count)));var output=Data(count:capacity)
+        let status=data.withUnsafeBytes {src in output.withUnsafeMutableBytes {dst in
+            stream.next_in=UnsafeMutablePointer(mutating:src.bindMemory(to:UInt8.self).baseAddress);stream.avail_in=uInt(data.count)
+            stream.next_out=dst.bindMemory(to:UInt8.self).baseAddress;stream.avail_out=uInt(capacity)
+            return CZlib.deflate(&stream,Z_FINISH)
+        }}
+        guard status==Z_STREAM_END,stream.total_in==data.count else {throw BookError.invalid("deflate output")};return Data(output.prefix(Int(stream.total_out)))
+    }
     static func read(_ input: Data) throws -> [String: Data] {
         let data = Data(input) // normalize a sliced Data value to zero-based offsets
         guard data.count >= 22, data.count <= totalLimit else { throw BookError.limit("ZIP size") }
@@ -63,7 +75,16 @@ struct ZIP {
             let ln=try n(local+26,2), le=try n(local+28,2), offset=local+30+ln+le
             guard try bytes(local+30,ln)==Data(name.utf8), offset+compressed<=start else { throw BookError.invalid("ZIP local name/size") }
             if flags & 8 == 0 { guard try n(local+14,4)==checksum, try n(local+18,4)==compressed, try n(local+22,4)==size else { throw BookError.invalid("local size/CRC") } }
-            ranges.append(local..<offset+compressed)
+            var endOfEntry=offset+compressed
+            if flags & 8 != 0 {
+                // A descriptor is mandatory when bit 3 is set; match the central directory.
+                let d=endOfEntry
+                func matches(_ p:Int)throws->Bool {guard p+12<=start else{return false};return try n(p,4)==checksum && n(p+4,4)==compressed && n(p+8,4)==size}
+                if d+16<=start,try n(d,4)==0x08074b50,try matches(d+4) {endOfEntry=d+16}
+                else if try matches(d) {endOfEntry=d+12}
+                else {throw BookError.invalid("ZIP data descriptor")}
+            }
+            ranges.append(local..<endOfEntry)
             let raw=try bytes(offset,compressed), value=method==0 ? raw : try inflateRaw(raw,size:size)
             guard value.count==size, crc(value)==UInt32(checksum) else { throw BookError.invalid("ZIP CRC/size") }
             if !directory { result[path]=value } else if size != 0 { throw BookError.invalid("directory data") }
@@ -81,9 +102,11 @@ struct ZIP {
             let path=Data(name.utf8), size=body.count, offset=data.count, checksum=Int(crc(body))
             guard safe(name), seen.insert(name).inserted, path.count<=65535, size<=entryLimit, total+size<=totalLimit else { throw BookError.limit("ZIP output") }
             total += size
-            for (v,w) in [(0x04034b50,4),(20,2),(0x800,2),(0,2),(0,2),(33,2),(checksum,4),(size,4),(size,4),(path.count,2),(0,2)] { add(v,w,to:&data) }
-            data.append(path); data.append(body)
-            for (v,w) in [(0x02014b50,4),(20,2),(20,2),(0x800,2),(0,2),(0,2),(33,2),(checksum,4),(size,4),(size,4),(path.count,2),(0,2),(0,2),(0,2),(0,2),(0,4),(offset,4)] { add(v,w,to:&directory) }
+            let deflated=name != "mimetype" && size>=128 ? try deflateRaw(body) : body
+            let method=deflated.count<size ? 8:0, payload=method==8 ? deflated:body
+            for (v,w) in [(0x04034b50,4),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2)] { add(v,w,to:&data) }
+            data.append(path); data.append(payload)
+            for (v,w) in [(0x02014b50,4),(20,2),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2),(0,2),(0,2),(0,2),(0,4),(offset,4)] { add(v,w,to:&directory) }
             directory.append(path)
         }
         let offset=data.count; data.append(directory)

@@ -19,6 +19,7 @@ import XCTest
         var updated=d;updated.title="后来改名";_ = try store.save(updated);_ = try templates.save(name:"新版本",kind:.complete,recipe:TemplateEngine.preset(.modern),id:t.id);try Data("被替换".utf8).write(to:source)
         try await q.resume(b.id);while try await q.runNext(b.id) {}
         let result=try await q.read(b.id),urls=try await q.outputs(b.id);XCTAssertEqual(result.completed,2);XCTAssertEqual(result.template?.revision,1);XCTAssertEqual(urls.count,2);XCTAssertNotEqual(urls[0],urls[1]);XCTAssertEqual(urls[0].lastPathComponent,urls[1].lastPathComponent)
+        let archive=try await q.archiveOutputs(b.id),entries=try ZIP.read(Data(contentsOf:archive));XCTAssertEqual(entries.count,2);XCTAssertEqual(entries["001/"+urls[0].lastPathComponent],try Data(contentsOf:urls[0]));XCTAssertEqual(entries["002/"+urls[1].lastPathComponent],try Data(contentsOf:urls[1]))
         let books=try urls.map{try BookEngine.load($0)};XCTAssertEqual(books[0].title,"小说");XCTAssertEqual(books[0].chapters,books[1].chapters);XCTAssertTrue(books[0].chapters.map(\.text).joined().contains("乙"));XCTAssertEqual(try store.read(d.id).title,"后来改名")
         let report=try await q.reportFile(b.id);XCTAssertTrue(FileManager.default.fileExists(atPath:report.path));XCTAssertFalse(String(decoding:try Data(contentsOf:report),as:UTF8.self).contains("fontData"))
     }

@@ -1,0 +1,23 @@
+name: BookCraft validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'App/**'
+      - 'Sources/**'
+      - 'Tests/**'
+      - 'BookCraft.xcodeproj/**'
+      - 'Package.swift'
+      - 'Scripts/validate.sh'
+      - '.github/workflows/validation.yml'
+permissions:
+  contents: read
+jobs:
+  apple-sdk:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Core tests and unsigned simulator build
+        run: bash Scripts/validate.sh

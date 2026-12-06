@@ -44,6 +44,14 @@ public enum TextImport {
         if bytes.starts(with:[0xef,0xbb,0xbf]) { return [.utf8] }
         if bytes.starts(with:[0xff,0xfe]) { return [.utf16LE] }
         if bytes.starts(with:[0xfe,0xff]) { return [.utf16BE] }
+        // BOM-less UTF-16 is inferred only from a strong alternating zero-byte signal.
+        // Chinese-only ambiguous data still requires explicit selection.
+        if bytes.count>=8,bytes.count%2==0 {
+            let sample=Array(bytes.prefix(4096)),pairs=sample.count/2
+            var even=0,odd=0;for i in 0..<pairs {if sample[i*2]==0 {even+=1};if sample[i*2+1]==0 {odd+=1}}
+            if odd*4>=pairs*3,even==0,decodeExact(bytes,.utf16LE) != nil {return [.utf16LE]}
+            if even*4>=pairs*3,odd==0,decodeExact(bytes,.utf16BE) != nil {return [.utf16BE]}
+        }
         if decodeExact(bytes,.utf8) != nil { return [.utf8] }
         return [.gb18030,.gbk,.big5].filter { decodeExact(bytes,$0) != nil }
     }

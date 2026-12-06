@@ -28,9 +28,10 @@ struct ProjectView:View {
         }.navigationTitle("电子书编辑").navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(dirty)
         .toolbar { if dirty { ToolbarItem(placement:.topBarLeading){Button("返回"){discarding=true}} };ToolbarItem(placement:.topBarTrailing){Button("保存") { Task { await save() } }.disabled(!dirty || model.busy)} }
-        .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){dismiss()};Button("取消",role:.cancel){}}
+        .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){model.unsavedProject=nil;dismiss()};Button("取消",role:.cancel){}}
         .task { await reload() }
-        .confirmationDialog("删除本地项目？原始外部文件不受影响。",isPresented:$deleting,titleVisibility:.visible) { Button("删除",role:.destructive) { let id=draft.id;Task { if await model.work({try $0.delete(id);return true}) == true { model.projects.removeAll{$0.id==id};dismiss() } } } }
+        .onChange(of:dirty){model.unsavedProject=dirty ? draft.id:nil}
+        .confirmationDialog("删除本地项目？原始外部文件不受影响。",isPresented:$deleting,titleVisibility:.visible) { Button("删除",role:.destructive) { let id=draft.id;Task { if await model.work({try $0.delete(id);return true}) == true { model.projects.removeAll{$0.id==id};model.unsavedProject=nil;dismiss() } } } }
     }
     func reload() async { let d=draft;if let b=await model.work({try $0.book(d)}) { book=b } }
     func save() async { let d=draft;if let saved=await model.work({try $0.save(d)}) { draft=saved;dirty=false;model.upsert(saved);await reload() } }
@@ -65,7 +66,7 @@ struct TextPlanView:View {
     @State private var plan=TextPlan();@State private var report:TextReport?;@State private var ready=false
     var planKey:Data? {let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];return try? encoder.encode(plan)}
     var body:some View { Form {
-        Section("章节与分卷") { Toggle("识别章节",isOn:$plan.detectChapters);Toggle("自动分卷",isOn:Binding(get:{plan.chaptersPerVolume != nil},set:{plan.chaptersPerVolume=$0 ? 100:nil}));if plan.chaptersPerVolume != nil { Stepper("每卷 \(plan.chaptersPerVolume ?? 100) 章",value:Binding(get:{plan.chaptersPerVolume ?? 100},set:{plan.chaptersPerVolume=$0}),in:1...1000) } }
+        Section("章节与分卷") { Toggle("识别章节",isOn:$plan.detectChapters);Toggle("自动分卷",isOn:Binding(get:{plan.chaptersPerVolume != nil},set:{plan.chaptersPerVolume=$0 ? 100:nil;if $0{plan.charactersPerVolume=nil}}));if plan.chaptersPerVolume != nil { Stepper("每卷 \(plan.chaptersPerVolume ?? 100) 章",value:Binding(get:{plan.chaptersPerVolume ?? 100},set:{plan.chaptersPerVolume=$0}),in:1...1000) };Toggle("按字符数分卷",isOn:Binding(get:{plan.charactersPerVolume != nil},set:{plan.charactersPerVolume=$0 ? 100_000:nil;if $0{plan.chaptersPerVolume=nil}}));if plan.charactersPerVolume != nil {Stepper("每卷约 \(plan.charactersPerVolume ?? 100_000) 字符",value:Binding(get:{plan.charactersPerVolume ?? 100_000},set:{plan.charactersPerVolume=$0}),in:10_000...1_000_000,step:10_000)} }
         Section("文本清洗") { Toggle("清除行尾空白",isOn:$plan.trimTrailingWhitespace);Toggle("合并连续空行",isOn:$plan.collapseBlankLines);Toggle("修复可能的断行",isOn:$plan.joinWrappedLines); Picker("简繁转换",selection:$plan.script){ Text("不转换").tag(ScriptConversion.none);Text("简体").tag(ScriptConversion.simplified);Text("繁体").tag(ScriptConversion.traditional) } }
         Button("生成变更预览") { let d=draft,p=plan;Task { if let r=await model.work({try $0.previewPlan(d,plan:p).report}) {report=r} } }.disabled(model.busy)
         if let report { Section("变更报告") { LabeledContent("字符数",value:"\(report.originalCharacters) → \(report.resultCharacters)"); LabeledContent("章节 / 卷",value:"\(report.chapterCount) / \(report.volumeCount)");ForEach(Array(report.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:"\(c.count)")};ForEach(Array(report.warnings.enumerated()),id:\.offset){_,w in Text(w).font(.caption)};Button("确认并保存整理方案") { let d=draft,p=plan;Task { if let saved=await model.work({try $0.confirmPlan(d,plan:p,confirm:true)}) {draft=saved;dirty=false;model.upsert(saved)} } }.disabled(model.busy) } }

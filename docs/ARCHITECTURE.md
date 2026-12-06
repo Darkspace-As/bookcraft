@@ -41,4 +41,8 @@ App/、Packages/（按上述逻辑模块逐步建包）、Tests/Fixtures/、docs
 
 ## V0.7 专业编辑接入
 
-ProjectDraft.editorHistory 是可选 Codable 操作日志，cursor 指向有效操作前缀；ProjectStore.book 从源快照和固定基础整理计划重放有效操作，编辑/撤销/重做返回候选草稿，显式保存后持久化。模板禁止更改已有历史依赖的 TXT 整理规则，批量 freeze 复制整个草稿和源，沿用同一导出路径。ProfessionalEditor 提供 TXT 章节操作、分块编辑与搜索；受支持 EPUB3 局部 XMLPatch、OPF 修改时间、同路径 CSS/图片替换和链接差异检查，不重建正文或重写现有目录。完整跨文档 EPUB 重组、流式存储、独立稳定 ID 与完整校验仍开放。
+ProjectDraft.editorHistory 是可选 Codable 操作日志，cursor 指向有效操作前缀；ProjectStore.book 从源快照和固定基础整理计划重放有效操作，编辑/撤销/重做返回候选草稿，显式保存后持久化。模板禁止更改已有历史依赖的 TXT 整理规则，批量 freeze 复制整个草稿和源，沿用同一导出路径。ProfessionalEditor 提供 TXT 章节操作、分块编辑与搜索；受支持 EPUB3 局部 XMLPatch、OPF 修改时间、同路径 CSS/图片替换和链接差异检查，不重建正文或重写现有目录。V0.8 增加受控跨文档重组，复杂格式、流式存储、独立稳定 ID 与完整校验仍开放。
+
+## V0.8 交叉完善
+
+EPUBStructure 通过现有 ProfessionalEditor 操作日志重放，受控地更新 XHTML、OPF spine/manifest、nav 和链接；要求支持的结构及原书链接预检通过，失败不提交。ProjectStore 报告损坏项目并检查过期草稿时间戳；非多写者事务保证。PreviewRenderer 消费真实文档路径与受控结构，允许本地限额图片及同页脚注，不执行原书脚本。ZIP 复用系统 zlib 压缩，保持 mimetype 首项 STORE 并验证描述符；批量归档沿用 ZIP 及成品目录。不另造第二条生产链。所有边界见 V0.8 实际记录。

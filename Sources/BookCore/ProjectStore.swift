@@ -17,6 +17,9 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var modified: Date
 }
 
+public struct ProjectInventory:Sendable {
+    public let projects:[ProjectDraft], unreadable:[UUID]
+}
 public struct ProjectStore: Sendable {
     public let root: URL
     public init(root: URL) { self.root=root }
@@ -33,6 +36,15 @@ public struct ProjectStore: Sendable {
             guard let id=UUID(uuidString:url.lastPathComponent) else { return nil }
             return try read(id)
         }.sorted { $0.modified > $1.modified }
+    }
+    public func inventory() throws -> ProjectInventory {
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        var valid=[ProjectDraft](),invalid=[UUID]()
+        for url in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil) {
+            guard let id=UUID(uuidString:url.lastPathComponent) else {continue}
+            do {valid.append(try read(id))}catch {invalid.append(id)}
+        }
+        return ProjectInventory(projects:valid.sorted{$0.modified>$1.modified},unreadable:invalid.sorted{$0.uuidString<$1.uuidString})
     }
     public func read(_ id: UUID) throws -> ProjectDraft {
         let bytes=try AutomationQueue.readBounded(manifest(id),limit:96*1024*1024)
@@ -58,6 +70,7 @@ public struct ProjectStore: Sendable {
         if old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
             let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
         }
+        guard old.modified==draft.modified else {throw BookError.conflict}
         let candidate=try book(draft)
         if let design=draft.design { _=try BookEngine.export(candidate,as:.epub,design:design) }
         var d=draft; d.modified=Date(); try write(d); return d
@@ -65,7 +78,7 @@ public struct ProjectStore: Sendable {
     public func book(_ d: ProjectDraft) throws -> Book {
         let url=try source(d)
         guard let f=BookFormat(rawValue:d.format), (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=ZIP.totalLimit else { throw BookError.limit("snapshot size") }
-        let original=try BookEngine.parse(Data(contentsOf:url),format:f,title:(d.filename as NSString).deletingPathExtension,encoding:d.encoding)
+        let original=try BookEngine.parse(AutomationQueue.readBounded(url,limit:ZIP.totalLimit),format:f,title:(d.filename as NSString).deletingPathExtension,encoding:d.encoding)
         guard !d.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, d.title.utf8.count<=4096,d.author.utf8.count<=4096 else { throw BookError.invalid("book metadata") }
         if original.format == .epub {
             guard d.textOverride==nil,d.plan==nil else { throw BookError.unsupported("EPUB content editing deferred") }
