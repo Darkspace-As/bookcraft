@@ -4,7 +4,7 @@
 
 面向 iPhone 的本地电子书制作工作室。导入 TXT / EPUB，以自定义模板自动整理、排版、预览并导出新文件。既支持一键处理和批量转换，也提供专业编辑能力。
 
-**状态：V0.1 核心转换源码候选，Linux 测试通过；尚未构建或发行 iPhone 应用。**
+**状态：V0.2 智能文本整理核心候选，Linux 测试通过；尚未构建或发行 iPhone 应用。**
 
 ## 核心能力（规划）
 - TXT / EPUB2 / EPUB3 导入，TXT / EPUB3 导出。
@@ -30,3 +30,7 @@
 ## 当前可验证进展
 
 [ V0.1 实现与验收记录](docs/V0.1.md) · [技术决策 ADR 0001](docs/adr/0001-core-baseline.md)。开发机执行 `swift test`；CLI 使用 `swift run bookcraft input.txt output.epub --front-page`。现有 EPUB 仅保真复制或经明确许可转换纯文本，完整重排待后续阶段。
+
+### V0.2
+
+中文编码识别与手动选择、章节分卷、可选清洗/替换/简繁转换、变更预览、EPUB 目录生成及资源保留。详见 [V0.2 开发记录](docs/V0.2.md)。V0.1–V0.7 的非阻断遗留统一登记至 [V0.8 补全清单](docs/V0.8_BACKLOG.md)。

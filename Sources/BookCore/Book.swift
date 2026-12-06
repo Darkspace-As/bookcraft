@@ -7,6 +7,7 @@ public enum BookFormat: String, Sendable { case txt, epub }
 public struct Chapter: Sendable, Equatable {
     public let title: String
     public let text: String
+    public var volume: String? = nil
 }
 public struct Book: Sendable {
     public let title: String
@@ -15,6 +16,13 @@ public struct Book: Sendable {
     public let format: BookFormat
     let source: Data
     let resources: [String:Data]
+    public var resourcePaths: [String] { resources.keys.sorted() }
+    public var navigation: [NavigationEntry] = []
+}
+public struct NavigationEntry: Sendable, Equatable {
+    public let title: String
+    public let path: String
+    public let fragment: String?
 }
 public struct Template: Codable, Sendable {
     public var frontPage = false
@@ -68,19 +76,17 @@ public enum BookEngine {
         }
         let result=parts.joined(separator:"/"); guard ZIP.safe(result) else { throw BookError.invalid("resource path") }; return result
     }
-    public static func load(_ url: URL) throws -> Book {
+    public static func load(_ url: URL, encoding: TextEncoding? = nil) throws -> Book {
         let size=try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0
         guard size<=ZIP.totalLimit else { throw BookError.limit("input size") }
         guard let format=BookFormat(rawValue:url.pathExtension.lowercased()) else { throw BookError.unsupported("extension") }
-        return try parse(Data(contentsOf:url),format:format,title:url.deletingPathExtension().lastPathComponent)
+        return try parse(Data(contentsOf:url),format:format,title:url.deletingPathExtension().lastPathComponent,encoding:encoding)
     }
-    public static func parse(_ data: Data, format: BookFormat, title: String = "Untitled") throws -> Book {
+    public static func parse(_ data: Data, format: BookFormat, title: String = "Untitled", encoding: TextEncoding? = nil) throws -> Book {
         guard data.count<=ZIP.totalLimit else { throw BookError.limit("input size") }
         if format == .txt {
             guard data.count<=ZIP.entryLimit else { throw BookError.limit("TXT size") }
-            let encoding: String.Encoding = data.starts(with:[0xff,0xfe]) || data.starts(with:[0xfe,0xff]) ? .utf16 : .utf8
-            guard var text=String(data:data,encoding:encoding), !text.contains("\0") else { throw BookError.unsupported("TXT encoding") }
-            if text.hasPrefix("\u{feff}") { text.removeFirst() }; text=text.replacingOccurrences(of:"\r\n",with:"\n").replacingOccurrences(of:"\r",with:"\n")
+            let text=try TextImport.decode(data,encoding:encoding).text
             return Book(title:title,author:"",chapters:[Chapter(title:title,text:text)],format:format,source:data,resources:[:])
         }
         let files=try ZIP.read(data)
@@ -90,10 +96,11 @@ public enum BookEngine {
         guard let opf=root.all("rootfile").first?.attrs["full-path"], ZIP.safe(opf), let packageData=files[opf] else { throw BookError.invalid("OPF path") }
         let package=try XMLReader.parse(packageData)
         guard package.name=="package", let manifest=package.children.first(where:{$0.name=="manifest"}), let spine=package.children.first(where:{$0.name=="spine"}) else { throw BookError.invalid("OPF structure") }
-        var items=[String:(String,String)]()
+        var items=[String:(String,String)](); var navPath:String?=nil
         for item in manifest.children where item.name=="item" {
             guard let id=item.attrs["id"], let href=item.attrs["href"], let type=item.attrs["media-type"], items[id]==nil else { throw BookError.invalid("manifest") }
             let resolved=try path(href,relativeTo:opf); guard files[resolved] != nil else { throw BookError.invalid("missing resource: \(resolved)") }; items[id]=(resolved,type)
+            if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { navPath=resolved }
         }
         var chapters=[Chapter](), seenSpine=Set<String>(); var textBytes=0; let metadata=package.children.first(where:{$0.name=="metadata"})
         let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
@@ -107,7 +114,27 @@ public enum BookEngine {
             chapters.append(Chapter(title:name,text:text))
         }
         guard !chapters.isEmpty else { throw BookError.invalid("empty spine") }
-        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files)
+        var navigation=[NavigationEntry]()
+        func addLink(_ label:String,_ href:String,_ base:String) throws {
+            let parts=href.split(separator:"#",maxSplits:1,omittingEmptySubsequences:false)
+            let target=parts.first.map(String.init) ?? ""
+            let resolved=target.isEmpty ? base : try path(target,relativeTo:base)
+            guard files[resolved] != nil else { throw BookError.invalid("missing navigation target") }
+            let fragment=parts.count==2 ? String(parts[1]) : nil
+            navigation.append(NavigationEntry(title:label,path:resolved,fragment:fragment))
+        }
+        if let navPath, let navData=files[navPath] {
+            let navDoc=try XMLReader.parse(navData)
+            if let toc=navDoc.all("nav").first(where:{ ($0.attrs["epub:type"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("toc") }) {
+                for link in toc.all("a") { if let href=link.attrs["href"] { try addLink(link.text,href,navPath) } }
+            }
+        } else if let id=spine.attrs["toc"], let (ncx, _)=items[id], let ncxData=files[ncx] {
+            let doc=try XMLReader.parse(ncxData)
+            for point in doc.all("navPoint") {
+                if let href=point.children.first(where:{$0.name=="content"})?.attrs["src"] { try addLink(point.children.first(where:{$0.name=="navLabel"})?.text ?? href,href,ncx) }
+            }
+        }
+        return Book(title:bookTitle,author:author,chapters:chapters,format:format,source:data,resources:files,navigation:navigation)
     }
     static func escape(_ s: String) throws -> String {
         guard s.unicodeScalars.allSatisfy({ $0.value==9 || $0.value==10 || $0.value==13 || (0x20...0xd7ff).contains($0.value) || (0xe000...0xfffd).contains($0.value) || (0x10000...0x10ffff).contains($0.value) }) else { throw BookError.invalid("XML character") }
@@ -129,25 +156,40 @@ public enum BookEngine {
         let header="<html xmlns=\"http://www.w3.org/1999/xhtml\" xml:lang=\"zh-CN\"><head><title>\(title)</title><link rel=\"stylesheet\" href=\"style.css\"/></head><body>"
         var entries:[(String,Data)]=[("mimetype",mime),("META-INF/container.xml",Data("<container xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\" version=\"1.0\"><rootfiles><rootfile full-path=\"EPUB/book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>".utf8)),("EPUB/style.css",Data(css.utf8))]
         var manifest="<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/><item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>", spine="", nav=""
+        var activeVolume: String? = nil
         if template.frontPage {
             entries.append(("EPUB/front.xhtml",Data((header+"<h1>\(title)</h1><p>\(author)</p></body></html>").utf8)))
             manifest += "<item id=\"front\" href=\"front.xhtml\" media-type=\"application/xhtml+xml\"/>"; spine += "<itemref idref=\"front\"/>"
         }
         for (i,c) in book.chapters.enumerated() {
             let id="c\(i+1)", name=try escape(c.title)
-            let body=try c.text.components(separatedBy:"\n").map { "<p>\(try escape($0))</p>" }.joined()
+            let body=try c.text.components(separatedBy:"\n").enumerated().map { index,line in
+                let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==c.title ? "h1" : "p"
+                return "<\(tag)>\(try escape(line))</\(tag)>"
+            }.joined()
             entries.append(("EPUB/\(id).xhtml",Data((header+body+"</body></html>").utf8)))
-            manifest += "<item id=\"\(id)\" href=\"\(id).xhtml\" media-type=\"application/xhtml+xml\"/>"; spine += "<itemref idref=\"\(id)\"/>"; nav += "<li><a href=\"\(id).xhtml\">\(name)</a></li>"
+            manifest += "<item id=\"\(id)\" href=\"\(id).xhtml\" media-type=\"application/xhtml+xml\"/>"; spine += "<itemref idref=\"\(id)\"/>"; if c.volume != activeVolume {
+                if activeVolume != nil { nav += "</ol></li>" }
+                activeVolume=c.volume
+                if let volume=c.volume { nav += "<li><span>\(try escape(volume))</span><ol>" }
+            }
+            nav += "<li><a href=\"\(id).xhtml\">\(name)</a></li>"
         }
+        if activeVolume != nil { nav += "</ol></li>" }
         let modified=ISO8601DateFormatter().string(from:Date())
         let opf="<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\"><metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\"><dc:identifier id=\"uid\">urn:uuid:\(identifier)</dc:identifier><dc:title>\(title)</dc:title><dc:language>zh-CN</dc:language>\(author.isEmpty ? "" : "<dc:creator>\(author)</dc:creator>")<meta property=\"dcterms:modified\">\(modified)</meta></metadata><manifest>\(manifest)</manifest><spine>\(spine)</spine></package>"
         entries.append(("EPUB/book.opf",Data(opf.utf8))); entries.append(("EPUB/nav.xhtml",Data("<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"zh-CN\"><head><title>目录</title></head><body><nav epub:type=\"toc\"><h1>目录</h1><ol>\(nav)</ol></nav></body></html>".utf8)))
         let output=try ZIP.write(entries); _=try parse(output,format:.epub); return output
     }
-    public static func convert(from source: URL,to destination: URL,template: Template = Template(),allowLossy: Bool = false) throws {
+    public static func convert(from source: URL,to destination: URL,template: Template = Template(),allowLossy: Bool = false, encoding: TextEncoding? = nil, plan: TextPlan? = nil, confirmChanges: Bool = false) throws {
+        let original=try load(source,encoding:encoding)
+        let book=try plan.map { try TextTransform.preview(original,plan:$0).accept(confirmChanges:confirmChanges) } ?? original
+        try save(book,to:destination,protecting:source,template:template,allowLossy:allowLossy)
+    }
+    public static func save(_ book: Book,to destination: URL,protecting source: URL,template: Template = Template(),allowLossy: Bool = false) throws {
         guard source.standardizedFileURL.resolvingSymlinksInPath() != destination.standardizedFileURL.resolvingSymlinksInPath(), !FileManager.default.fileExists(atPath:destination.path) else { throw BookError.conflict }
         guard let format=BookFormat(rawValue:destination.pathExtension.lowercased()) else { throw BookError.unsupported("output extension") }
-        let output=try export(load(source),as:format,template:template,allowLossy:allowLossy)
+        let output=try export(book,as:format,template:template,allowLossy:allowLossy)
         // Same-directory temporary file then no-overwrite move. A failed move leaves the source intact.
         let temporary=destination.deletingLastPathComponent().appendingPathComponent(".bookcraft-\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at:temporary) }
