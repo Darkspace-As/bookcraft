@@ -56,7 +56,8 @@ jobs:
           retention-days: 30
 
   publish-candidate:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.0-rc.1')
+    if: >-
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.0-rc.1')
     needs: [apple-sdk, epub-conformance, release-smoke]
     runs-on: ubuntu-latest
     permissions:
