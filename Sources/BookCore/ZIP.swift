@@ -94,23 +94,52 @@ struct ZIP {
         ranges.sort { $0.lowerBound<$1.lowerBound }; for (a,b) in zip(ranges,ranges.dropFirst()) where a.overlaps(b) { throw BookError.invalid("overlapping ZIP entries") }
         return result
     }
+    // Shared ZIP encoder for memory and disk sinks. Lazy providers retain
+    // only one uncompressed entry and its compressed payload at a time.
     static func write(_ entries: [(String,Data)]) throws -> Data {
-        guard entries.count<=countLimit else { throw BookError.limit("ZIP entries") }
-        var data=Data(), directory=Data(), seen=Set<String>(), total=0
-        func add(_ value: Int,_ width: Int,to target: inout Data) { for i in 0..<width { target.append(UInt8(truncatingIfNeeded:value>>(8*i))) } }
-        for (name,body) in entries {
-            let path=Data(name.utf8), size=body.count, offset=data.count, checksum=Int(crc(body))
-            guard safe(name), seen.insert(name).inserted, path.count<=65535, size<=entryLimit, total+size<=totalLimit else { throw BookError.limit("ZIP output") }
-            total += size
-            let deflated=name != "mimetype" && size>=128 ? try deflateRaw(body) : body
-            let method=deflated.count<size ? 8:0, payload=method==8 ? deflated:body
-            for (v,w) in [(0x04034b50,4),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2)] { add(v,w,to:&data) }
-            data.append(path); data.append(payload)
-            for (v,w) in [(0x02014b50,4),(20,2),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2),(0,2),(0,2),(0,2),(0,4),(offset,4)] { add(v,w,to:&directory) }
+        var output=Data()
+        try write(count:entries.count,entry:{entries[$0]},emit:{output.append($0)})
+        return output
+    }
+    static func writeFile(to destination:URL,count:Int,entry:(Int)throws->(String,Data)) throws {
+        try AtomicOutput.write(to:destination) { handle in
+            try write(count:count,entry:entry,emit:{try handle.write(contentsOf:$0)})
+        }
+    }
+    private static func write(count:Int,entry:(Int)throws->(String,Data),emit:(Data)throws->Void) throws {
+        guard (0...countLimit).contains(count) else {throw BookError.limit("ZIP entries")}
+        var directory=Data(),seen=Set<String>(),total=0,offset=0
+        func add(_ value:Int,_ width:Int,to target:inout Data) {for i in 0..<width{target.append(UInt8(truncatingIfNeeded:value>>(8*i)))}}
+        func send(_ bytes:Data)throws {guard bytes.count<=totalLimit-offset else{throw BookError.limit("ZIP output bytes")};try emit(bytes);offset+=bytes.count}
+        for index in 0..<count {
+            let (name,body)=try entry(index),path=Data(name.utf8),size=body.count,start=offset
+            guard safe(name),seen.insert(name).inserted,path.count<=65535,size<=entryLimit,total+size<=totalLimit else{throw BookError.limit("ZIP output")}
+            total+=size;let checksum=Int(crc(body)),deflated=name != "mimetype" && size>=128 ? try deflateRaw(body):body
+            let method=deflated.count<size ? 8:0,payload=method==8 ? deflated:body
+            var header=Data()
+            for (v,w) in [(0x04034b50,4),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2)]{add(v,w,to:&header)}
+            header.append(path);try send(header);try send(payload)
+            guard directory.count+46+path.count<=totalLimit-offset else{throw BookError.limit("ZIP directory bytes")}
+            for (v,w) in [(0x02014b50,4),(20,2),(20,2),(0x800,2),(method,2),(0,2),(33,2),(checksum,4),(payload.count,4),(size,4),(path.count,2),(0,2),(0,2),(0,2),(0,2),(0,4),(start,4)]{add(v,w,to:&directory)}
             directory.append(path)
         }
-        let offset=data.count; data.append(directory)
-        for (v,w) in [(0x06054b50,4),(0,2),(0,2),(entries.count,2),(entries.count,2),(directory.count,4),(offset,4),(0,2)] { add(v,w,to:&data) }
-        guard data.count<=totalLimit else { throw BookError.limit("ZIP output bytes") }; return data
+        let start=offset,length=directory.count;try send(directory);var end=Data()
+        for (v,w) in [(0x06054b50,4),(0,2),(0,2),(count,2),(count,2),(length,4),(start,4),(0,2)]{add(v,w,to:&end)}
+        try send(end)
+    }
+}
+
+// No-overwrite file output shared by TXT and ZIP; publish only after close.
+enum AtomicOutput {
+    static func write(to destination:URL,body:(FileHandle)throws->Void)throws {
+        let fm=FileManager.default
+        guard !fm.fileExists(atPath:destination.path) else{throw BookError.conflict}
+        let temp=destination.deletingLastPathComponent().appendingPathComponent(".bookcraft-"+UUID().uuidString+".tmp")
+        try Data().write(to:temp,options:.withoutOverwriting)
+        defer{try? fm.removeItem(at:temp)}
+        let handle=try FileHandle(forWritingTo:temp)
+        do{try body(handle);try handle.synchronize();try handle.close()}
+        catch{try? handle.close();throw error}
+        try fm.moveItem(at:temp,to:destination)
     }
 }

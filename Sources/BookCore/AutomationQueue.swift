@@ -151,8 +151,10 @@ public actor AutomationQueue {
             let format=options.output ?? d.preferredOutput ?? .epub
             if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
             if format == .txt && (d.design != nil || d.format == "epub") {j.warnings.append("TXT cannot retain EPUB styling, images or links.")}
-            let book=try store.book(d),data=try BookEngine.export(book,as:format,allowLossy:options.allowLossy,design:format == .epub ? d.design:nil)
+            let book=try store.book(d),name=Self.outputName(d.title,format:format)
+            try fm.createDirectory(at:out,withIntermediateDirectories:true);let destination=out.appendingPathComponent(name)
             if format == .epub {
+                let data=try BookEngine.export(book,as:.epub,design:d.design)
                 let output=try BookEngine.parse(data,format:.epub)
                 do {
                     let audit=try ResourceAudit.inspect(output)
@@ -160,8 +162,8 @@ public actor AutomationQueue {
                     if !audit.unlisted.isEmpty {j.warnings.append("Resource audit: \(audit.unlisted.count) unlisted references")}
                     if audit.coverageLimited {j.warnings.append("Resource audit coverage limited: \(audit.limitations.count) notices")}
                 } catch {j.warnings.append("Resource audit could not complete; review output manually")}
-            }
-            let name=Self.outputName(d.title,format:format);try fm.createDirectory(at:out,withIntermediateDirectories:true);try data.write(to:out.appendingPathComponent(name),options:.atomic)
+                try AtomicOutput.write(to:destination){try $0.write(contentsOf:data)}
+            }else{try BookEngine.writeTXT(book,to:destination,allowLossy:options.allowLossy)}
             j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
         } catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
         return j
@@ -178,13 +180,11 @@ public actor AutomationQueue {
     }
     public func archiveOutputs(_ id:UUID) throws -> URL {
         let urls=try outputs(id);guard !urls.isEmpty else {throw BookError.invalid("no completed output")}
-        var entries=[(String,Data)](),total=0
-        for (i,url) in urls.enumerated() {
-            let data=try Self.readBounded(url,limit:min(ZIP.entryLimit,ZIP.totalLimit-total));total+=data.count
-            entries.append((String(format:"%03d",i+1)+"/"+url.lastPathComponent,data))
-        }
-        let archive=try ZIP.write(entries),url=folder(id).appendingPathComponent("BookCraft-"+UUID().uuidString+".zip")
-        try archive.write(to:url,options:.withoutOverwriting);return url
+        var total=0;let destination=folder(id).appendingPathComponent("BookCraft-"+UUID().uuidString+".zip")
+        try ZIP.writeFile(to:destination,count:urls.count){index in
+            let url=urls[index],data=try Self.readBounded(url,limit:min(ZIP.entryLimit,ZIP.totalLimit-total));total+=data.count
+            return (String(format:"%03d",index+1)+"/"+url.lastPathComponent,data)
+        };return destination
     }
     private func safeOutput(_ name:String)->Bool {Self.safeName(name)}
     public func reportFile(_ id:UUID) throws -> URL {

@@ -195,11 +195,23 @@ public enum BookEngine {
     public static func save(_ book: Book,to destination: URL,protecting source: URL,template: Template = Template(),allowLossy: Bool = false,design: BookDesign? = nil) throws {
         guard source.standardizedFileURL.resolvingSymlinksInPath() != destination.standardizedFileURL.resolvingSymlinksInPath(), !FileManager.default.fileExists(atPath:destination.path) else { throw BookError.conflict }
         guard let format=BookFormat(rawValue:destination.pathExtension.lowercased()) else { throw BookError.unsupported("output extension") }
+        if format == .txt {
+            try template.validate();guard design==nil else{throw BookError.unsupported("design requires EPUB output")}
+            try writeTXT(book,to:destination,allowLossy:allowLossy);return
+        }
         let output=try export(book,as:format,template:template,allowLossy:allowLossy,design:design)
-        // Same-directory temporary file then no-overwrite move. A failed move leaves the source intact.
-        let temporary=destination.deletingLastPathComponent().appendingPathComponent(".bookcraft-\(UUID().uuidString).tmp")
-        defer { try? FileManager.default.removeItem(at:temporary) }
-        try output.write(to:temporary,options:.withoutOverwriting)
-        try FileManager.default.moveItem(at:temporary,to:destination)
+        try AtomicOutput.write(to:destination){try $0.write(contentsOf:output)}
+    }
+    static func writeTXT(_ book:Book,to destination:URL,allowLossy:Bool)throws {
+        guard book.format != .epub || allowLossy else{throw BookError.lossyConversion}
+        try AtomicOutput.write(to:destination){handle in
+            var total=0,buffer=Data();buffer.reserveCapacity(64*1024)
+            func flush()throws {guard buffer.count<=ZIP.totalLimit-total else{throw BookError.limit("TXT output bytes")};try handle.write(contentsOf:buffer);total+=buffer.count;buffer.removeAll(keepingCapacity:true)}
+            for (index,chapter) in book.chapters.enumerated(){
+                if index>0 {buffer.append(10);if buffer.count>=64*1024{try flush()}}
+                for byte in chapter.text.utf8 {buffer.append(byte);if buffer.count>=64*1024{try flush()}}
+            }
+            if !buffer.isEmpty{try flush()}
+        }
     }
 }

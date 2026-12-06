@@ -10,11 +10,8 @@ else
   swiftc -frontend -parse App/*.swift
   echo 'Apple SDK build unavailable on this platform; NOT an iOS build pass.'
 fi
-if command -v epubcheck >/dev/null 2>&1; then
-  tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
-  printf '第一章\n正文\n' > "$tmp/input.txt"
-  swift run bookcraft "$tmp/input.txt" "$tmp/output.epub" --front-page
-  epubcheck "$tmp/output.epub"
+if [[ -n "${EPUBCHECK_JAR:-}" ]] || command -v epubcheck >/dev/null 2>&1; then
+  bash Scripts/check-epub.sh
 else
-  echo 'EPUBCheck unavailable; independent EPUB conformance gate remains open.'
+  echo 'EPUBCheck unavailable locally; independent conformance runs in a separate CI job.'
 fi
