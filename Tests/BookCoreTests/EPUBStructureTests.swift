@@ -35,3 +35,24 @@ final class EPUBStructureTests:XCTestCase {
         XCTAssertThrowsError(try EPUBStructure.transform(input,index:0,split:1,title:"拒绝"))
     }
 }
+
+extension EPUBStructureTests {
+    func testImageInsertRenameDeleteAndUndo()throws {
+        let original=try fixture(),png=original.resources["EPUB/pic.png"]!
+        var h=EditorHistory();h.operations=[.addImage(chapter:1,name:"new.png",data:png,alt:"图 & 文"),.renameImage(path:"EPUB/new.png",name:"renamed.png")];h.cursor=2
+        let changed=try ProfessionalEditor.apply(original,history:h)
+        XCTAssertEqual(changed.resources["EPUB/renamed.png"],png);XCTAssertNil(changed.resources["EPUB/new.png"])
+        XCTAssertTrue(String(decoding:changed.resources["EPUB/c2.xhtml"]!,as:UTF8.self).contains("src=\"renamed.png\" alt=\"图 &amp; 文\""))
+        XCTAssertEqual(changed.navigation,original.navigation);XCTAssertTrue(try ProfessionalEditor.validate(changed).errors.isEmpty)
+        h.operations.append(.deleteImage(path:"EPUB/renamed.png"));h.cursor=3;XCTAssertThrowsError(try ProfessionalEditor.apply(original,history:h))
+        h.cursor=1;XCTAssertEqual(try ProfessionalEditor.apply(original,history:h).resources["EPUB/new.png"],png)
+        h.cursor=0;XCTAssertEqual(try ProfessionalEditor.apply(original,history:h).source,original.source)
+        var files=original.resources;files["EPUB/c1.xhtml"]=Data(String(decoding:files["EPUB/c1.xhtml"]!,as:UTF8.self).replacingOccurrences(of:"<img src=\"pic.png\" alt=\"图\"/>",with:"").utf8)
+        let unused=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
+        let deleted=try EPUBStructure.editImage(unused,operation:.deleteImage(path:"EPUB/pic.png"));XCTAssertNil(deleted.resources["EPUB/pic.png"]);XCTAssertTrue(try ProfessionalEditor.validate(deleted).errors.isEmpty)
+        XCTAssertThrowsError(try EPUBStructure.editImage(original,operation:.deleteImage(path:"EPUB/pic.png")))
+        XCTAssertThrowsError(try EPUBStructure.editImage(original,operation:.addImage(chapter:0,name:"../bad.png",data:png,alt:"")))
+        XCTAssertThrowsError(try EPUBStructure.editImage(original,operation:.addImage(chapter:0,name:"pic.png",data:png,alt:"")))
+        XCTAssertThrowsError(try EPUBStructure.editImage(original,operation:.renameImage(path:"EPUB/pic.png",name:"wrong.jpg")))
+    }
+}

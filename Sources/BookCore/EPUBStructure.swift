@@ -159,3 +159,56 @@ public enum EPUBStructure {
         let result=try BookEngine.parse(data,format:.epub);guard result.chapters.count==expected,try ProfessionalEditor.validate(result).errors.isEmpty else {throw BookError.invalid("chapter restructuring validation")};return result
     }
 }
+
+extension EPUBStructure {
+    /// Manage images only in a verified simple package; reject unsupported reference mechanisms.
+    static func editImage(_ book:Book,operation:EditorOperation)throws->Book {
+        let layout=try Layout(book)
+        let known=Set(layout.items.map(\.path)+[layout.opf,"mimetype","META-INF/container.xml"])
+        guard Set(book.resources.keys).isSubset(of:known) else {throw BookError.unsupported("unlisted resources require manual review")}
+        var files=book.resources
+        let patch=try XMLPatch(files[layout.opf]!)
+        var edits=[try timestamp(layout,patch:patch)]
+        func safeName(_ name:String)throws {
+            guard name.utf8.count<=128,name.range(of:#"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(png|jpg|jpeg)$"#,options:.regularExpression) != nil else {throw BookError.invalid("use a simple PNG/JPEG filename")}
+        }
+        func media(_ name:String)->String {name.hasSuffix(".png") ? "image/png":"image/jpeg"}
+        func path(_ name:String,near:String)->String {let dir=(near as NSString).deletingLastPathComponent;return dir.isEmpty ? name:dir+"/"+name}
+        func unique(_ path:String)throws {guard !files.keys.contains(where:{$0.lowercased()==path.lowercased()}) else {throw BookError.conflict}}
+        func item(_ path:String)throws->(Int,Item) {
+            guard let i=layout.items.firstIndex(where:{$0.path==path}),["image/png","image/jpeg"].contains(layout.items[i].media) else {throw BookError.invalid("manifest image")};return(i,layout.items[i])
+        }
+        switch operation {
+        case let .addImage(chapter,name,data,alt):
+            try safeName(name);guard layout.spine.indices.contains(chapter),alt.utf8.count<=1024,data.count<=16*1024*1024 else {throw BookError.limit("image insertion")}
+            let kind=media(name)
+            guard (kind=="image/png" && data.count>=24 && data.starts(with:[137,80,78,71,13,10,26,10]) && Data(data.dropFirst(12).prefix(4))==Data("IHDR".utf8)) || (kind=="image/jpeg" && data.count>=4 && data.starts(with:[255,216,255]) && data.suffix(2)==Data([255,217])) else {throw BookError.invalid("image signature")}
+            let chapterPath=layout.spine[chapter].path,destination=path(name,near:chapterPath);try unique(destination)
+            var n=1;while layout.items.contains(where:{$0.id=="bc-image-\(n)"}){n+=1}
+            let end=try patch.unique("manifest",parent:["package"],closing:true)
+            edits.append((NSRange(location:end.range.location,length:0),"<item id=\"bc-image-\(n)\" href=\"\(try BookEngine.escape(uri(destination,nil,from:layout.opf)))\" media-type=\"\(kind)\"/>"))
+            let doc=try XMLPatch(files[chapterPath]!),body=try doc.unique("body",parent:["html"],closing:true)
+            files[chapterPath]=try doc.applying([(NSRange(location:body.range.location,length:0),"<p><img src=\"\(try BookEngine.escape(uri(destination,nil,from:chapterPath)))\" alt=\"\(try BookEngine.escape(alt))\"/></p>")]);files[destination]=data
+        case let .renameImage(old,name):
+            try safeName(name);let (i,image)=try item(old);guard image.media==media(name),image.node.attrs.count==3 else {throw BookError.unsupported("image properties or type")}
+            let destination=path(name,near:old);try unique(destination)
+            let range=try element(patch,name:"item",parent:["package","manifest"],index:i)
+            edits.append((range,"<item id=\"\(try BookEngine.escape(image.id))\" href=\"\(try BookEngine.escape(uri(destination,nil,from:layout.opf)))\" media-type=\"\(image.media)\"/>"))
+            for doc in layout.items where doc.media=="application/xhtml+xml" {files[doc.path]=try rewrite(files[doc.path]!,from:doc.path,to:doc.path){p,f in (p==old ? destination:p,f)}}
+            files[destination]=files.removeValue(forKey:old)
+        case let .deleteImage(old):
+            let (i,image)=try item(old);guard image.node.attrs.count==3 else {throw BookError.unsupported("protected image properties")}
+            // Fail closed for any package metadata references, including EPUB2 cover IDs.
+            var nodes=[layout.package];while let node=nodes.popLast(){if node !== image.node, node.attrs.values.contains(where:{$0==image.id || $0=="#"+image.id}) {throw BookError.invalid("image referenced by package")};nodes.append(contentsOf:node.children)}
+            for doc in layout.items where doc.media=="application/xhtml+xml" {
+                var referenced=false;_ = try rewrite(files[doc.path]!,from:doc.path,to:doc.path){p,f in if p==old{referenced=true};return(p,f)}
+                guard !referenced else {throw BookError.invalid("image is referenced")}
+            }
+            edits.append((try element(patch,name:"item",parent:["package","manifest"],index:i),""));files.removeValue(forKey:old)
+        default:throw BookError.unsupported("image operation")
+        }
+        files[layout.opf]=try patch.applying(edits)
+        let result=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
+        guard result.documentPaths==book.documentPaths,result.navigation==book.navigation,try ProfessionalEditor.validate(result).errors.isEmpty else {throw BookError.invalid("image edit validation")};return result
+    }
+}

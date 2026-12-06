@@ -14,6 +14,9 @@ public enum EditorOperation: Codable, Sendable {
     case paragraph(path:String,index:Int,text:String)
     case stylesheet(path:String,css:String)
     case image(path:String,data:Data)
+    case addImage(chapter:Int,name:String,data:Data,alt:String)
+    case renameImage(path:String,name:String)
+    case deleteImage(path:String)
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -59,6 +62,9 @@ public enum ProfessionalEditor {
                 case let .move(i,j):
                     if !pending.isEmpty {result=try epub(result,pending);pending=[]}
                     result=try EPUBStructure.swap(result,index:i,other:j)
+                case .addImage, .renameImage, .deleteImage:
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.editImage(result,operation:op)
                 default:pending.append(op)
                 }
             }

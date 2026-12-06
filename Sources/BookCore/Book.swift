@@ -17,6 +17,7 @@ public struct Book: Sendable {
     let source: Data
     let resources: [String:Data]
     public var resourcePaths: [String] { resources.keys.sorted() }
+    public func resourceSize(at path:String) -> Int? { resources[path]?.count }
     public var navigation: [NavigationEntry] = []
     public var documentPaths: [String] = []
 }
