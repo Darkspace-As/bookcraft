@@ -172,3 +172,45 @@ public struct ProjectStore: Sendable {
     }
     public func delete(_ id: UUID) throws { _=try read(id); try fm.removeItem(at:folder(id)) }
 }
+
+extension ProjectStore {
+    /// Read only a declared cover, never infer a random illustration. Does not change the original archive.
+    public func coverData(_ d:ProjectDraft)throws->Data? {
+        if let cover=d.design?.coverImage {return cover.count<=16*1024*1024 ? cover:nil}
+        guard d.format=="epub" else{return nil}
+        let files:[String:Data]
+        if let h=d.editorHistory,h.cursor>0 {files=try book(d).resources}
+        else{files=try ZIP.read(AutomationQueue.readBounded(source(d),limit:ZIP.totalLimit))}
+        return try Self.declaredCover(in:files)
+    }
+    static func declaredCover(in files:[String:Data])throws->Data? {
+        guard let container=files["META-INF/container.xml"],let opf=try XMLReader.parse(container).all("rootfile").first?.attrs["full-path"],ZIP.safe(opf),let raw=files[opf] else{return nil}
+        let package=try XMLReader.parse(raw,file:opf)
+        let items=package.children.first(where:{$0.name=="manifest"})?.children.filter{$0.name=="item"} ?? []
+        let types:Set<String>=["image/png","image/jpeg","image/gif","image/webp","image/bmp","image/tiff"]
+        func image(_ item:XMLNode)->Data? {
+            guard let media=item.attrs["media-type"],types.contains(media),let href=item.attrs["href"],let path=try? BookEngine.path(href,relativeTo:opf),let data=files[path],!data.isEmpty,data.count<=16*1024*1024 else{return nil}
+            return data
+        }
+        for item in items where (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image") {
+            if let data=image(item){return data}
+        }
+        for meta in package.children.first(where:{$0.name=="metadata"})?.all("meta") ?? [] where meta.attrs["name"]=="cover" {
+            if let id=meta.attrs["content"],let item=items.first(where:{$0.attrs["id"]==id}),let data=image(item){return data}
+        }
+        // Older books may point to a cover XHTML document in the OPF guide.
+        for reference in package.children.first(where:{$0.name=="guide"})?.children ?? [] where reference.attrs["type"]=="cover" {
+            guard let href=reference.attrs["href"],let base=href.components(separatedBy:"#").first,!base.isEmpty,let path=try? BookEngine.path(base,relativeTo:opf) else{continue}
+            func imageAt(_ target:String)->Data? {
+                for item in items {
+                    if let href=item.attrs["href"],(try? BookEngine.path(href,relativeTo:opf))==target,let data=image(item){return data}
+                };return nil
+            }
+            if let data=imageAt(path){return data}
+            guard let doc=files[path],doc.count<=2*1024*1024,let root=try? XMLReader.parse(doc,file:path) else{continue}
+            let images=root.all("img")+root.all("image")
+            if images.count==1,let node=images.first,let href=node.attrs["src"] ?? node.attrs["xlink:href"] ?? node.attrs["href"],let target=try? BookEngine.path(href,relativeTo:path),let data=imageAt(target){return data}
+        }
+        return nil
+    }
+}

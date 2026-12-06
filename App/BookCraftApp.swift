@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 import BookCore
 import UIKit
 import CoreText
+import ImageIO
 
 @main struct BookCraftApp: App {
     @State private var model = Workspace()
@@ -168,24 +169,137 @@ struct MenuRow: View {
 struct PrimaryMenuRow:View {
     let title:String,icon:String,subtitle:String
     var showsChevron=false
-    @ScaledMetric(relativeTo:.title3) private var iconSize:CGFloat=42
+    @ScaledMetric(relativeTo:.headline) private var iconSize:CGFloat=36
     init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false){
         self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron
     }
     var body:some View {
-        HStack(spacing:15) {
-            Image(systemName:icon).font(.title2.weight(.medium)).foregroundStyle(.tint)
+        HStack(spacing:12) {
+            Image(systemName:icon).font(.title3.weight(.medium)).foregroundStyle(.tint)
                 .frame(width:iconSize,height:iconSize)
-                .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:12))
+                .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:10))
                 .accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:5) {
-                Text(title).font(.title3.weight(.semibold)).foregroundStyle(.primary)
+            VStack(alignment:.leading,spacing:3) {
+                Text(title).font(.headline).foregroundStyle(.primary)
                 Text(subtitle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Spacer(minLength:4)
             if showsChevron {Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
-        }.frame(maxWidth:.infinity,minHeight:74,alignment:.leading).padding(.vertical,5).contentShape(Rectangle())
+        }.frame(maxWidth:.infinity,minHeight:58,alignment:.leading).padding(.vertical,3).contentShape(Rectangle())
         .accessibilityElement(children:.combine)
+    }
+}
+
+
+enum LibraryLayout:String,CaseIterable {case list="列表",grid="方格"}
+
+// Serial background actor, with bounded memory and disposable disk thumbnails.
+// A thumbnail miss may read one bounded archive; scrolling never decodes full covers on the main thread.
+actor LibraryCoverCache {
+    static let shared=LibraryCoverCache()
+    private let memory=NSCache<NSString,NSData>()
+    private let directory=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("BookCraftCoverCache-v1",isDirectory:true)
+    init(){memory.countLimit=120;memory.totalCostLimit=16*1024*1024}
+    nonisolated static func key(_ d:ProjectDraft)->String {
+        d.id.uuidString+"-"+String(d.modified.timeIntervalSinceReferenceDate.bitPattern,radix:16)
+    }
+    func thumbnail(_ d:ProjectDraft,store:ProjectStore)->Data? {
+        guard !Task.isCancelled else{return nil}
+        let key=Self.key(d),ns=key as NSString
+        if let cached=memory.object(forKey:ns){let bytes=cached as Data;return bytes.isEmpty ? nil:bytes}
+        let url=directory.appendingPathComponent(key+".png")
+        if let size=try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize,size<=512*1024,let bytes=try? Data(contentsOf:url) {
+            memory.setObject(bytes as NSData,forKey:ns,cost:bytes.count);return bytes.isEmpty ? nil:bytes
+        }
+        guard !Task.isCancelled else{return nil}
+        let original:Data?
+        do{original=try store.coverData(d)}catch{return nil}
+        let thumb=original.flatMap(Self.downsample) ?? Data()
+        guard !Task.isCancelled else{return nil}
+        memory.setObject(thumb as NSData,forKey:ns,cost:thumb.count)
+        let fm=FileManager.default
+        if (try? fm.createDirectory(at:directory,withIntermediateDirectories:true)) != nil {
+            try? thumb.write(to:url,options:.atomic)
+            if let entries=try? fm.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.contentModificationDateKey]) {
+                for old in entries where old != url && old.lastPathComponent.hasPrefix(d.id.uuidString+"-"){try? fm.removeItem(at:old)}
+                if entries.count>200 {
+                    let sorted=entries.sorted{a,b in ( (try? a.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast) > ((try? b.resourceValues(forKeys:[.contentModificationDateKey]).contentModificationDate) ?? .distantPast)}
+                    for old in sorted.dropFirst(200) where old != url{try? fm.removeItem(at:old)}
+                }
+            }
+        }
+        return thumb.isEmpty ? nil:thumb
+    }
+    private static func downsample(_ bytes:Data)->Data? {
+        guard !bytes.isEmpty,bytes.count<=16*1024*1024,let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
+              let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
+              let w=properties[kCGImagePropertyPixelWidth] as? NSNumber,let h=properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.doubleValue>0,h.doubleValue>0,w.doubleValue*h.doubleValue<=80_000_000 else{return nil}
+        let options:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:240,kCGImageSourceShouldCacheImmediately:true]
+        guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,options as CFDictionary) else{return nil}
+        let result=NSMutableData()
+        guard let destination=CGImageDestinationCreateWithData(result as CFMutableData,UTType.png.identifier as CFString,1,nil) else{return nil}
+        CGImageDestinationAddImage(destination,image,nil)
+        guard CGImageDestinationFinalize(destination),result.length<=512*1024 else{return nil}
+        return result as Data
+    }
+}
+struct LibraryCover:View {
+    let draft:ProjectDraft,store:ProjectStore
+    let width:CGFloat,height:CGFloat
+    @State private var image:UIImage?
+    var body:some View {
+        ZStack {
+            RoundedRectangle(cornerRadius:5).fill(Color.secondary.opacity(0.10))
+            if let image {Image(uiImage:image).resizable().scaledToFit()}
+            else {VStack(spacing:3){Image(systemName:"book.closed").font(.title3).foregroundStyle(.tint);Text(draft.format.uppercased()).font(.system(size:9,weight:.medium)).foregroundStyle(.secondary)}}
+        }.frame(width:width,height:height).clipShape(RoundedRectangle(cornerRadius:5))
+        .accessibilityHidden(true)
+        .task(id:LibraryCoverCache.key(draft)){
+            image=nil
+            let bytes=await LibraryCoverCache.shared.thumbnail(draft,store:store)
+            if !Task.isCancelled,let bytes{image=UIImage(data:bytes)}
+        }
+    }
+}
+struct LibraryBookRow:View {
+    let draft:ProjectDraft,store:ProjectStore
+    var compact=false
+    var body:some View {
+        HStack(spacing:compact ? 8:12){
+            LibraryCover(draft:draft,store:store,width:compact ? 43:52,height:compact ? 62:76)
+            VStack(alignment:.leading,spacing:4){
+                Text(draft.title).font(compact ? .subheadline.weight(.semibold):.body.weight(.medium)).foregroundStyle(.primary).lineLimit(compact ? 2:3)
+                if !draft.author.isEmpty{Text(draft.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                Text(draft.format.uppercased()+(draft.wordCount.map{compact ? "":" · \($0) 字"} ?? "")).font(.caption2).foregroundStyle(.secondary)
+            }
+            Spacer(minLength:0)
+        }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
+        .accessibilityElement(children:.combine)
+    }
+}
+struct FloatingBookTabs:View {
+    let selection:Int,choose:(Int)->Void
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let items=[("工作台","house"),("书库","books.vertical"),("模板","rectangle.on.rectangle"),("设置","gearshape")]
+    var body:some View {
+        HStack(spacing:2){
+            ForEach(items.indices,id:\.self){i in
+                Button{choose(i)}label:{
+                    VStack(spacing:3){
+                        Image(systemName:items[i].1).font(.title3.weight(selection==i ? .semibold:.regular))
+                        Text(items[i].0).font(.caption2.weight(selection==i ? .semibold:.regular)).lineLimit(1).minimumScaleFactor(0.8)
+                    }.foregroundStyle(selection==i ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
+                    .frame(maxWidth:.infinity,minHeight:48)
+                    .background{if selection==i{Capsule().fill(Color.secondary.opacity(0.13))}}
+                    .contentShape(Capsule())
+                }.buttonStyle(.plain).accessibilityLabel(items[i].0).accessibilityAddTraits(selection==i ? .isSelected:[])
+            }
+        }.padding(5)
+        .background(reduceTransparency ? AnyShapeStyle(Color(uiColor:.secondarySystemBackground)):AnyShapeStyle(Material.ultraThin),in:Capsule())
+        .overlay{Capsule().strokeBorder(Color.primary.opacity(0.09),lineWidth:0.5)}
+        .shadow(color:.black.opacity(0.09),radius:12,y:5)
+        .padding(.horizontal,22).padding(.bottom,4)
     }
 }
 
@@ -195,6 +309,8 @@ struct RootView:View {
     @State private var tab=0
     @State private var path:[UUID]=[]
     @State private var query=""
+    @AppStorage("BookCraft.libraryLayout") private var layout=LibraryLayout.list
+    @Environment(\.dynamicTypeSize) private var dynamicSize
     @AppStorage("BookCraft.librarySort") private var sort=LibrarySort.modified
     @AppStorage("BookCraft.libraryReverse") private var reverse=false
     @AppStorage("BookCraft.libraryFormatFilter") private var formatFilter="all"
@@ -222,6 +338,9 @@ struct RootView:View {
         }
     }
     func compare(_ a:Int,_ b:Int)->ComparisonResult{a==b ? .orderedSame:a<b ? .orderedAscending:.orderedDescending}
+    var floating:Bool {model.preferences.floatingNavigation==true}
+    var tabVisibility:Visibility {floating ? .hidden:.automatic}
+    func chooseTab(_ next:Int){if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}}
     func open(_ d:ProjectDraft){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{tab=1;path=[d.id]}}
     func selectFile(){
         model.log("导入入口点击")
@@ -237,7 +356,7 @@ struct RootView:View {
     }
     var body:some View {
         ZStack {
-        TabView(selection:Binding(get:{tab},set:{next in if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}})) {
+        TabView(selection:Binding(get:{tab},set:chooseTab)) {
             NavigationStack {
                 List {
                     Section {Button(action:selectFile){PrimaryMenuRow("导入电子书","plus.circle.fill","导入 TXT 或 EPUB，创建制作项目",showsChevron:true)}.accessibilityIdentifier("import-book").contextMenu{NavigationLink{LocalInboxView(model:model)}label:{Label("本机导入目录",systemImage:"folder")}}}
@@ -249,18 +368,21 @@ struct RootView:View {
                     }
                     Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.navigationTitle("最近项目")}label:{PrimaryMenuRow("最近项目","clock","继续编辑最近处理的书籍")}}
                 }.navigationTitle("工作台").navigationBarTitleDisplayMode(.inline)
-            }.tabItem{Label("工作台",systemImage:"house")}.tag(0)
+                    .toolbarBackground(model.preferences.blurWorkbenchHeader != false ? AnyShapeStyle(Material.ultraThin):AnyShapeStyle(Color(uiColor:.systemBackground)),for:.navigationBar)
+                    .toolbarBackground(.visible,for:.navigationBar)
+                    .toolbar(tabVisibility,for:.tabBar)
+            }.toolbar(tabVisibility,for:.tabBar).tabItem{Label("工作台",systemImage:"house")}.tag(0)
             NavigationStack(path:$path) {
-                List {if !model.unreadableProjects.isEmpty{Section{NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.navigationTitle("异常项目")}}}
-                    ForEach(filteredProjects) { d in NavigationLink(value:d.id){HStack(spacing:12){Image(systemName:"book.closed.fill").foregroundStyle(.tint).frame(width:28);VStack(alignment:.leading,spacing:4){Text(d.title).foregroundStyle(.primary);Text([d.author,d.format.uppercased(),d.wordCount.map{"\($0) 字"} ?? ""].filter{!$0.isEmpty}.joined(separator:" · ")).font(.caption).foregroundStyle(.secondary)};Spacer()}} }
-                }.overlay{if filteredProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
+                libraryContent
                 .navigationTitle("书库").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"书名、作者、标签、系列")
-                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
+                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Button{layout=layout == .list ? .grid:.list}label:{Image(systemName:layout == .list ? "square.grid.2x2":"list.bullet")}.accessibilityLabel(layout == .list ? "切换方格":"切换列表");Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
                 .navigationDestination(for:UUID.self){id in if let d=model.projects.first(where:{$0.id==id}){ProjectView(model:model,initial:d)}else{ContentUnavailableView("项目不存在",systemImage:"book")}}
-            }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
-            NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
-            NavigationStack{SettingsHome(model:model)}.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
-        }
+                .toolbar(tabVisibility,for:.tabBar)
+            }.toolbar(tabVisibility,for:.tabBar).tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
+            NavigationStack{TemplateHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
+            NavigationStack{SettingsHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+        }.toolbar(tabVisibility,for:.tabBar)
+        .safeAreaInset(edge:.bottom,spacing:0){if floating{FloatingBookTabs(selection:tab,choose:chooseTab)}}
         }.task {
             await model.refresh();await model.queue.initialize()
             if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {
@@ -274,6 +396,31 @@ struct RootView:View {
         .alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
         .overlay(alignment:.top){if model.busy{ProgressView().padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}}
     }
+    @ViewBuilder var libraryContent:some View {
+        let entries=filteredProjects
+        Group {
+            if layout == .list {
+                List {
+                    if !model.unreadableProjects.isEmpty{Section{unreadableLink}}
+                    ForEach(entries){d in NavigationLink(value:d.id){LibraryBookRow(draft:d,store:model.store)}}
+                }
+            }else{
+                ScrollView{
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:dynamicSize.isAccessibilitySize ? 260:154),spacing:10)],alignment:.leading,spacing:10){
+                        ForEach(entries){d in
+                            NavigationLink(value:d.id){LibraryBookRow(draft:d,store:model.store,compact:true).padding(10).frame(minHeight:84).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:12))}
+                            .buttonStyle(.plain)
+                        }
+                    }.padding(12)
+                    if !model.unreadableProjects.isEmpty{unreadableLink.padding()}
+                }.background(Color(uiColor:.systemGroupedBackground))
+            }
+        }.overlay{if entries.isEmpty && model.unreadableProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
+    }
+    var unreadableLink:some View {
+        NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.navigationTitle("异常项目")}
+    }
+
 }
 struct TaskHistoryView:View {
     let model:Workspace

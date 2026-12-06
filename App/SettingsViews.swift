@@ -6,6 +6,8 @@ import BookCore
 
 struct AppPreferences:Codable {
     var accent="#426E56",appearance="system",fontStyle="system",textSize="system"
+    var floatingNavigation:Bool? = nil
+    var blurWorkbenchHeader:Bool? = nil
     var fontAsset:UUID?
     var fontRights=false
     var script="none",collapseBlankLines=false,trimWhitespace=false,joinWrappedLines=false,hyphenation=false,wrapLongWords=false
@@ -39,13 +41,27 @@ struct SettingsHome:View {
 }
 struct AppearanceSettings:View {
     @Bindable var model:Workspace
-    let colors=[("墨绿","#426E56"),("淡蓝","#709DC9"),("淡青","#58A7AC"),("浅紫","#A08FC4"),("暖橙","#C58C64"),("玫瑰","#C18499"),("石墨","#686E78")]
     var body:some View{Form {
-        Section("主题"){Picker("明暗模式",selection:$model.preferences.appearance){Text("跟随系统").tag("system");Text("浅色").tag("light");Text("深色").tag("dark")}
-            ForEach(colors,id:\.1){item in Button{model.preferences.accent=item.1}label:{HStack{Circle().fill(color(item.1)).frame(width:24,height:24);Text(item.0).foregroundStyle(.primary);Spacer();if model.preferences.accent==item.1{Image(systemName:"checkmark")}}}}
-            ColorPicker("自定义颜色",selection:Binding(get:{model.preferences.color},set:{c in let ui=UIColor(c);var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0;if ui.getRed(&r,green:&g,blue:&b,alpha:&a){model.preferences.accent=String(format:"#%02X%02X%02X",Int(r*255),Int(g*255),Int(b*255))}}),supportsOpacity:false)}
-        Section{NavigationLink{AppFontSettings(model:model)}label:{MenuRow("字体与字号","textformat.size")}}
+        Section{
+            Picker("明暗模式",selection:$model.preferences.appearance){Text("跟随系统").tag("system");Text("浅色").tag("light");Text("深色").tag("dark")}
+            NavigationLink{ThemeColorsView(model:model)}label:{HStack{MenuRow("主题颜色","paintpalette");Spacer();Circle().fill(model.preferences.color).frame(width:20,height:20)}}
+            NavigationLink{AppFontSettings(model:model)}label:{MenuRow("字体与字号","textformat.size")}
+        }
+        Section("导航栏"){
+            Toggle("悬浮导航栏",isOn:Binding(get:{model.preferences.floatingNavigation==true},set:{model.preferences.floatingNavigation=$0}))
+            Toggle("工作台顶部模糊",isOn:Binding(get:{model.preferences.blurWorkbenchHeader != false},set:{model.preferences.blurWorkbenchHeader=$0}))
+        }
     }.navigationTitle("主题与外观")}
+}
+struct ThemeColorsView:View {
+    @Bindable var model:Workspace
+    let colors=[("墨绿","#426E56"),("淡蓝","#709DC9"),("淡青","#58A7AC"),("浅紫","#A08FC4"),("暖橙","#C58C64"),("玫瑰","#C18499"),("石墨","#686E78")]
+    var body:some View{Form{
+        Section("预设配色"){
+            ForEach(colors,id:\.1){item in Button{model.preferences.accent=item.1}label:{HStack{Circle().fill(color(item.1)).frame(width:24,height:24);Text(item.0).foregroundStyle(.primary);Spacer();if model.preferences.accent==item.1{Image(systemName:"checkmark")}}}}
+        }
+        Section{ColorPicker("自定义颜色",selection:Binding(get:{model.preferences.color},set:{c in let ui=UIColor(c);var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0;if ui.getRed(&r,green:&g,blue:&b,alpha:&a){model.preferences.accent=String(format:"#%02X%02X%02X",Int(r*255),Int(g*255),Int(b*255))}}),supportsOpacity:false)}
+    }.navigationTitle("主题颜色")}
     func color(_ hex:String)->Color{var p=AppPreferences();p.accent=hex;return p.color}
 }
 struct AppFontSettings:View {
@@ -132,7 +148,7 @@ struct CustomIconView:View {
     }
 }
 struct AboutSettings:View {
-    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.3");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "103");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
+    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.4");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "104");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.navigationTitle("关于书匠")}
 }
 struct AssetLibraryView:View {
     let model:Workspace

@@ -69,4 +69,33 @@ final class BookDesignTests:XCTestCase {
         design.frontPages?[0].componentSpacing=5;XCTAssertThrowsError(try DesignEngine.export(book,design:design))
     }
 
+    func testLibraryCoverEPUB3EPUB2AndGuide()throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"测试")
+        var design=BookDesign();design.coverImage=png
+        let bytes=try BookEngine.export(book,as:.epub,design:design),files=try ZIP.read(bytes)
+        XCTAssertEqual(try ProjectStore.declaredCover(in:files),png)
+        var legacy=files
+        let opf=String(decoding:try XCTUnwrap(files["EPUB/book.opf"]),as:UTF8.self)
+        let pkg=try XMLReader.parse(Data(opf.utf8))
+        let item=try XCTUnwrap(pkg.all("item").first{($0.attrs["properties"] ?? "").contains("cover-image")})
+        let id=try XCTUnwrap(item.attrs["id"]),href=try XCTUnwrap(item.attrs["href"])
+        let bare=opf.replacingOccurrences(of:" properties=\"cover-image\"",with:"")
+        legacy["EPUB/book.opf"]=Data(bare.replacingOccurrences(of:"</metadata>",with:"<meta name=\"cover\" content=\"\(id)\"/></metadata>").utf8)
+        XCTAssertEqual(try ProjectStore.declaredCover(in:legacy),png)
+        legacy["EPUB/book.opf"]=Data(bare.replacingOccurrences(of:"</package>",with:"<guide><reference type=\"cover\" href=\"\(href)\"/></guide></package>").utf8)
+        XCTAssertEqual(try ProjectStore.declaredCover(in:legacy),png)
+        legacy["EPUB/book.opf"]=Data(bare.utf8)
+        XCTAssertNil(try ProjectStore.declaredCover(in:legacy))
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("book.epub");try bytes.write(to:url)
+        let store=ProjectStore(root:root.appendingPathComponent("projects")),draft=try store.importFile(url)
+        XCTAssertEqual(try store.coverData(draft),png)
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+        let plain=root.appendingPathComponent("book.txt");try Data("正文".utf8).write(to:plain)
+        var txt=try store.importFile(plain);XCTAssertNil(try store.coverData(txt));txt.design=design
+        XCTAssertEqual(try store.coverData(txt),png)
+    }
+
 }
