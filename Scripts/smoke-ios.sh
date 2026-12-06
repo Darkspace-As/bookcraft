@@ -47,3 +47,7 @@ echo 'Release simulator installed and launched; not a functional UI or real-devi
 # Verify the release device compilation without creating a signed archive or IPA.
 xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$work/device" CODE_SIGNING_ALLOWED=NO build
 echo 'Unsigned device Release build succeeded; signing and installation remain separate.'
+
+if [[ -n "${BOOKCRAFT_PACKAGE_DIR:-}" ]]; then
+  bash Scripts/package-ios.sh "$work/device/Build/Products/Release-iphoneos/BookCraft.app" "$BOOKCRAFT_PACKAGE_DIR"
+fi

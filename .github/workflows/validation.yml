@@ -44,4 +44,32 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Release simulator startup and unsigned device build
+        env:
+          BOOKCRAFT_PACKAGE_DIR: ${{ runner.temp }}/bookcraft-dist
         run: bash Scripts/smoke-ios.sh
+      - name: Upload verified unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: BookCraft-1.0.0-unsigned
+          path: ${{ runner.temp }}/bookcraft-dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-candidate:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.0-rc.1')
+    needs: [apple-sdk, epub-conformance, release-smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: BookCraft-1.0.0-unsigned
+          path: dist
+      - name: Verify and publish candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum --check SHA256SUMS.txt)
+          gh release create v1.0.0-rc.1 dist/BookCraft-1.0.0-unsigned.ipa dist/SHA256SUMS.txt dist/BUILD-INFO.txt --target "$GITHUB_SHA" --prerelease --latest=false --title "书匠 BookCraft 1.0.0 RC1 (Unsigned IPA)" --notes-file docs/RELEASE_NOTES.md
