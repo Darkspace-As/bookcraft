@@ -1,0 +1,71 @@
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import BookCore
+
+struct PageDesignView:View {
+    @Binding var draft:ProjectDraft;@Binding var dirty:Bool
+    var design:Binding<BookDesign> { Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true}) }
+    var body:some View { List {
+        NavigationLink { FrontPagesView(design:design) } label:{ MenuRow("扉页设计","doc.richtext","\(draft.design?.frontPages?.count ?? 0) 张") }
+        NavigationLink { CoverView(design:design) } label:{ MenuRow("封面设计","photo",draft.design?.coverImage == nil ? "保留原封面" : "已选择图片") }
+        NavigationLink { InfoPageView(design:design) } label:{ MenuRow("书籍信息页","info.circle",draft.design?.infoPage == nil ? "关闭" : "启用") }
+        Section { Button("恢复原书设计",role:.destructive){draft.design=nil;dirty=true}; Text("恢复原书设计会清除本项目新增的扉页、封面、字体及排版配置，不会修改源文件。 ").font(.caption).foregroundStyle(.secondary) }
+    }.navigationTitle("页面设计") }
+}
+struct FrontPagesView:View {
+    @Binding var design:BookDesign
+    var pages:[FrontPage] { design.frontPages ?? [] }
+    var body:some View { List {
+        ForEach(Array(pages.enumerated()),id:\.offset) { index,page in NavigationLink { FrontPageForm(page:Binding(get:{(design.frontPages ?? [])[safe:index] ?? FrontPage()},set:{p in var a=pages;if a.indices.contains(index){a[index]=p;design.frontPages=a}})) } label:{ MenuRow("扉页 \(index+1)","doc.richtext",(page.theme ?? .classic).label) } }.onDelete{indices in var a=pages;a.remove(atOffsets:indices);design.frontPages=a}.onMove{from,to in var a=pages;a.move(fromOffsets:from,toOffset:to);design.frontPages=a}
+        Button("添加扉页",systemImage:"plus") { var a=pages;a.append(FrontPage());design.frontPages=a }.disabled(pages.count>=12)
+    }.navigationTitle("扉页设计").toolbar{EditButton()} }
+}
+private extension Array { subscript(safe index:Int)->Element? { indices.contains(index) ? self[index] : nil } }
+struct FrontPageForm:View {
+    @Binding var page:FrontPage
+    var body:some View { Form { Section("风格") { Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0})) };Section("文字") { TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0})) };NavigationLink("主题示意") { ThemePreview(theme:page.theme ?? .classic) } }.navigationTitle("扉页设置") }
+}
+struct CoverView:View {
+    @Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
+    var body:some View { Form { if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:260)};Button("选择 PNG / JPEG",systemImage:"photo"){importing=true};Button("移除新增封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil);Text("已有官方封面的 EPUB 暂不支持替换；导出时会明确提示。 ").foregroundStyle(.secondary) }.navigationTitle("封面设计").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do { design.coverImage=try AssetRead.read(result.get()) } catch {self.error=String(describing:error)} }.assetError($error) }
+}
+struct InfoPageView:View {
+    @Binding var design:BookDesign
+    var body:some View { Form { Toggle("生成信息页",isOn:Binding(get:{design.infoPage != nil},set:{design.infoPage=$0 ? InfoPage():nil})); if design.infoPage != nil { Section("信息") { TextField("版本",text:Binding(get:{design.infoPage?.edition ?? ""},set:{design.infoPage?.edition=$0}));TextField("简介",text:Binding(get:{design.infoPage?.synopsis ?? ""},set:{design.infoPage?.synopsis=$0}),axis:.vertical);Toggle("显示文档数",isOn:Binding(get:{design.infoPage?.showChapterCount ?? true},set:{design.infoPage?.showChapterCount=$0})) } } }.navigationTitle("书籍信息页") }
+}
+struct TypographyView:View {
+    @Binding var draft:ProjectDraft;@Binding var dirty:Bool
+    var style:Binding<Typography> { Binding(get:{draft.design?.typography ?? Typography()},set:{v in var d=draft.design ?? BookDesign();d.typography=v;draft.design=d;dirty=true}) }
+    var design:Binding<BookDesign>{Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true})}
+    var body:some View { List {
+        NavigationLink { FontView(style:style,design:design) } label:{MenuRow("正文字体","textformat.size","字体、字号、字重、字距")}
+        NavigationLink { ParagraphView(style:style) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
+        NavigationLink { HeadingView(style:style) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
+        NavigationLink { LayoutView(style:style) } label:{MenuRow("页面布局","rectangle.inset.filled","边距、颜色、脚注")}
+        Section { Text("已有 EPUB 的原内联样式可能覆盖新增 CSS。实际显示取决于阅读器。 ").font(.caption).foregroundStyle(.secondary) }
+    }.navigationTitle("排版设计") }
+}
+struct NumberSetting:View {
+    let title:String;@Binding var value:Double?;let fallback:Double;let range:ClosedRange<Double>;let step:Double
+    var body:some View { VStack(alignment:.leading) { LabeledContent(title,value:String(format:"%.2f",value ?? fallback));Slider(value:Binding(get:{value ?? fallback},set:{value=$0}),in:range,step:step).accessibilityLabel(title) } }
+}
+struct FontView:View {
+    @Binding var style:Typography;@Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
+    var body:some View { Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Toggle("我有权将此字体嵌入电子书",isOn:Binding(get:{design.fontEmbeddingAuthorized ?? false},set:{design.fontEmbeddingAuthorized=$0;if !$0 {design.fontData=nil;style.font = .serif}}));Button("导入 TTF / OTF / WOFF2"){importing=true}.disabled(design.fontEmbeddingAuthorized != true);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif}} } }.navigationTitle("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {design.fontData=try AssetRead.read(result.get());style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
+}
+struct ParagraphView:View {
+    @Binding var style:Typography
+    var body:some View { Form {NumberSetting(title:"首行缩进",value:$style.indent,fallback:2,range:0...8,step:0.25);NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1);NumberSetting(title:"段距",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1);AlignmentPicker(title:"正文对齐",value:$style.alignment,fallback:.justify)}.navigationTitle("段落样式") }
+}
+struct AlignmentPicker:View {
+    let title:String;@Binding var value:BookCore.TextAlignment?;let fallback:BookCore.TextAlignment
+    var body:some View {Picker(title,selection:Binding(get:{value ?? fallback},set:{value=$0})){Text("居左").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("居右").tag(BookCore.TextAlignment.right);Text("两端").tag(BookCore.TextAlignment.justify)}}
+}
+struct HeadingView:View { @Binding var style:Typography;var body:some View {Form{NumberSetting(title:"标题字号",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.1);AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center)}.navigationTitle("章节标题")} }
+struct LayoutView:View {
+    @Binding var style:Typography
+    var body:some View {Form{NumberSetting(title:"页边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25);Section("颜色（#RRGGBB，空白为默认）"){TextField("文字颜色",text:Binding(get:{style.foreground ?? ""},set:{style.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);TextField("背景颜色",text:Binding(get:{style.background ?? ""},set:{style.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never)};Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}}.navigationTitle("页面布局")}
+}
+private enum AssetRead { static func read(_ url:URL)throws->Data {let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=16*1024*1024 else {throw BookError.limit("asset size")};let data=try Data(contentsOf:url);guard data.count<=16*1024*1024 else {throw BookError.limit("asset size")};return data} }
+private extension View {func assetError(_ error:Binding<String?>)->some View{alert("无法读取资源",isPresented:Binding(get:{error.wrappedValue != nil},set:{if !$0{error.wrappedValue=nil}})){Button("好",role:.cancel){error.wrappedValue=nil}}message:{Text(error.wrappedValue ?? "")}}}

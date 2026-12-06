@@ -1,0 +1,86 @@
+import SwiftUI
+import Observation
+import UniformTypeIdentifiers
+import BookCore
+
+@main struct BookCraftApp: App {
+    @State private var model = Workspace()
+    var body: some Scene { WindowGroup { RootView(model:model).tint(DesignSystem.accent) } }
+}
+
+@MainActor @Observable final class Workspace {
+    let store: ProjectStore
+    var projects: [ProjectDraft] = []
+    var busy = false
+    var error: String?
+    var encoding: TextEncoding? = nil
+    init() {
+        let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
+        store=ProjectStore(root:base.appendingPathComponent("BookCraft",isDirectory:true))
+    }
+    func work<T: Sendable>(_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
+        guard !busy else { return nil }; busy=true; defer { busy=false }
+        let store=self.store
+        do { return try await Task.detached(priority:.userInitiated) { try operation(store) }.value }
+        catch { self.error=String(describing:error); return nil }
+    }
+    func refresh() async { if let result=await work({try $0.list()}) { projects=result } }
+    func upsert(_ d:ProjectDraft) { projects.removeAll{$0.id==d.id}; projects.insert(d,at:0) }
+    func importFile(_ url:URL) async -> ProjectDraft? {
+        let selected=encoding
+        let result=await work { store in
+            let access=url.startAccessingSecurityScopedResource(); defer { if access { url.stopAccessingSecurityScopedResource() } }
+            return try store.importFile(url,encoding:selected)
+        }
+        if let result { upsert(result) }; return result
+    }
+}
+
+enum DesignSystem {
+    static let accent=Color(red:0.26,green:0.43,blue:0.34)
+    static let corner:CGFloat=16
+}
+struct MenuRow: View {
+    let title:String, icon:String, detail:String
+    init(_ title:String,_ icon:String,_ detail:String="") { self.title=title;self.icon=icon;self.detail=detail }
+    var body:some View { Label { VStack(alignment:.leading,spacing:4) { Text(title); if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) } } } icon: { Image(systemName:icon).foregroundStyle(DesignSystem.accent).frame(width:26) } }
+}
+struct RootView:View {
+    @Bindable var model:Workspace
+    @State private var tab=0
+    @State private var path:[UUID]=[]
+    @State private var importing=false
+    var body:some View {
+        TabView(selection:$tab) {
+            NavigationStack {
+                List {
+                    Section { VStack(alignment:.leading,spacing:12) { Image(systemName:"books.vertical").font(.largeTitle).foregroundStyle(DesignSystem.accent); Text("制作你的下一本书").font(.title2.bold()); Text("导入 TXT 或 EPUB，整理内容、设计排版并导出。 ").foregroundStyle(.secondary); Button("导入文件",systemImage:"plus") { importing=true }.buttonStyle(.borderedProminent).disabled(model.busy) }.padding(.vertical,12) }
+                    Section("快捷入口") {
+                        Button { tab=1 } label:{ MenuRow("一键排版","wand.and.stars","选择书籍后进入排版与导出") }
+                        NavigationLink { FutureFeature(title:"批量转换",detail:"V0.6 将接入批量任务与恢复队列。") } label:{ MenuRow("批量转换","square.stack","待 V0.6 接入") }
+                    }
+                    Section("最近项目") { ForEach(model.projects.prefix(4)) { d in Button { tab=1;path=[d.id] } label:{ MenuRow(d.title,"book",d.format.uppercased()) } } }
+                }.navigationTitle("工作台")
+            }.tabItem{Label("工作台",systemImage:"house")}.tag(0)
+            NavigationStack(path:$path) {
+                List { if model.projects.isEmpty { ContentUnavailableView("还没有书籍",systemImage:"books.vertical",description:Text("从工作台或右上角导入文件。")) }
+                    ForEach(model.projects) { d in NavigationLink(value:d.id) { MenuRow(d.title,"book.closed",d.author.isEmpty ? d.format.uppercased() : d.author) } }
+                }.navigationTitle("书库").toolbar { Button("导入",systemImage:"plus") { importing=true }.disabled(model.busy) }
+                .navigationDestination(for:UUID.self) { id in if let d=model.projects.first(where:{$0.id==id}) { ProjectView(model:model,initial:d) } else { ContentUnavailableView("项目不存在",systemImage:"book") } }
+            }.tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
+            NavigationStack { List { Section("内置主题") { ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue) { theme in NavigationLink { ThemePreview(theme:theme) } label:{ MenuRow(theme.label,"doc.richtext") } } }; Section { NavigationLink { FutureFeature(title:"我的模板",detail:"V0.5 将实现创建、保存、组合与导入导出。") } label:{ MenuRow("我的模板","rectangle.stack","待 V0.5 接入") } } }.navigationTitle("模板") }.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
+            NavigationStack { List { Section("导入") { Picker("TXT 编码",selection:$model.encoding) { Text("自动识别").tag(nil as TextEncoding?); ForEach(TextEncoding.allCases,id:\.rawValue) { Text($0.rawValue).tag(Optional($0)) } } }; Section("关于") { LabeledContent("版本",value:"0.4.0 · 开发版"); Text("所有项目保存在本机，默认不修改源文件。") } }.navigationTitle("设置") }.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+        }.disabled(model.busy).task { await model.refresh() }
+        .fileImporter(isPresented:$importing,allowedContentTypes:[.plainText,UTType(filenameExtension:"epub") ?? .data],allowsMultipleSelection:false) { result in
+            switch result { case .success(let urls): if let url=urls.first { Task { if let d=await model.importFile(url) { tab=1;path=[d.id] } } }; case .failure(let e):model.error=e.localizedDescription }
+        }.alert("操作未完成",isPresented:Binding(get:{model.error != nil},set:{if !$0 {model.error=nil}})) { Button("好",role:.cancel){model.error=nil} } message:{ Text(model.error ?? "") }
+        .overlay(alignment:.top) { if model.busy { ProgressView("正在处理…").padding(12).background(.regularMaterial,in:Capsule()).allowsHitTesting(false) } }
+    }
+}
+extension PageTheme { var label:String { switch self { case .classic:"古典典藏";case .modern:"现代深色";case .paper:"清新纸质";case .minimal:"极简出版" } } }
+struct FutureFeature:View { let title:String,detail:String; var body:some View { ContentUnavailableView(title,systemImage:"hammer",description:Text(detail)).navigationTitle(title) } }
+struct ThemePreview:View {
+    let theme:PageTheme
+    var colors:(Color,Color) {switch theme {case .classic:(Color(red:0.96,green:0.94,blue:0.89),Color(red:0.36,green:0.28,blue:0.20));case .modern:(Color(red:0.15,green:0.20,blue:0.22),.white);case .paper:(Color(red:0.91,green:0.93,blue:0.90),Color(red:0.22,green:0.30,blue:0.24));case .minimal:(.white,.black)}}
+    var body:some View { VStack(spacing:22) { Text("私人典藏").font(.caption); Divider(); Text("山海之间").font(.largeTitle.bold()); Text("作者"); Spacer(minLength:20); Text("BOOKCRAFT").font(.caption) }.padding(36).frame(maxWidth:.infinity).foregroundStyle(colors.1).background(colors.0,in:RoundedRectangle(cornerRadius:DesignSystem.corner)).padding().navigationTitle(theme.label) }
+}
