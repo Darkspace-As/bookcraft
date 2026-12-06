@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+[[ "$(uname -s)" == Darwin ]] || { echo 'Apple simulator runtime required' >&2; exit 1; }
+work="$(mktemp -d)"
+created=""
+cleanup() {
+  if [[ -n "$created" ]]; then
+    xcrun simctl shutdown "$created" || true
+    xcrun simctl delete "$created" || true
+  fi
+  rm -rf "$work"
+}
+trap cleanup EXIT
+# Use an isolated simulator instead of erasing or modifying a user's existing device.
+xcrun simctl list runtimes -j > "$work/runtimes.json"
+xcrun simctl list devicetypes -j > "$work/types.json"
+runtime="$(python3 - "$work/runtimes.json" <<'PY'
+import json,sys
+runtimes=[r for r in json.load(open(sys.argv[1]))['runtimes'] if r.get('isAvailable') and r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-')]
+assert runtimes, 'No available iOS simulator runtime'
+print(max(runtimes,key=lambda r: tuple(map(int,r['version'].split('.'))))['identifier'])
+PY
+)"
+type="$(python3 - "$work/types.json" <<'PY'
+import json,sys
+for t in json.load(open(sys.argv[1]))['devicetypes']:
+    if t['name']=='iPhone 16':
+        print(t['identifier']); break
+else:
+    raise SystemExit('iPhone 16 simulator type unavailable')
+PY
+)"
+created="$(xcrun simctl create 'BookCraft CI smoke' "$type" "$runtime")"
+xcrun simctl boot "$created"
+xcrun simctl bootstatus "$created" -b
+xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination "id=$created" -derivedDataPath "$work/simulator" CODE_SIGNING_ALLOWED=NO build
+app="$work/simulator/Build/Products/Release-iphonesimulator/BookCraft.app"
+test -d "$app"
+xcrun simctl install "$created" "$app"
+xcrun simctl launch "$created" com.darkspace.bookcraft
+# Check that the application has not immediately exited or crashed.
+sleep 5
+xcrun simctl spawn "$created" launchctl list | grep -E '^[[:space:]]*[1-9][0-9]*[[:space:]].*UIKitApplication:com\.darkspace\.bookcraft' >/dev/null
+xcrun simctl io "$created" screenshot "$work/launch.png"
+echo 'Release simulator installed and launched; not a functional UI or real-device test.'
+# Verify the release device compilation without creating a signed archive or IPA.
+xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$work/device" CODE_SIGNING_ALLOWED=NO build
+echo 'Unsigned device Release build succeeded; signing and installation remain separate.'

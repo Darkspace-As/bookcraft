@@ -49,4 +49,16 @@ final class TemplateStoreTests: XCTestCase {
         var chosen=part;chosen.design?.typography?.font = .serif;let family=TemplateEngine.merge(base,chosen,kind:.typography);XCTAssertNil(family.design?.fontData);XCTAssertNil(family.design?.fontEmbeddingAuthorized)
     }
 
+    func testSealTemplateArchiveAndOnePassVariables()throws {
+        let dir=try sandbox();defer{try? FileManager.default.removeItem(at:dir)}
+        let templates=TemplateStore(root:dir.appendingPathComponent("templates")),projects=ProjectStore(root:dir.appendingPathComponent("projects")),url=dir.appendingPathComponent("original.txt")
+        try Data("正文".utf8).write(to:url);var draft=try projects.importFile(url);draft.title="山海 {{author}}";draft.author="作者"
+        var recipe=TemplateEngine.preset(.classic);recipe.design?.frontPages?[0].sealText="{{title}} & {{author}}";recipe.design?.frontPages?[0].background="#F6EFE1"
+        let t=try templates.save(name:"印章",kind:.frontPages,recipe:recipe),copy=try templates.importArchive(templates.export(t))
+        let applied=try TemplateEngine.prepare(copy,for:draft,store:projects)
+        XCTAssertEqual(applied.draft.design?.frontPages?.first?.sealText,"山海 {{author}} & 作者");XCTAssertEqual(applied.draft.design?.frontPages?.first?.background,"#F6EFE1")
+        let out=try BookEngine.parse(BookEngine.export(projects.book(applied.draft),as:.epub,design:applied.draft.design),format:.epub)
+        XCTAssertTrue(out.chapters.first?.text.contains("山海 {{author}} & 作者")==true)
+    }
+
 }

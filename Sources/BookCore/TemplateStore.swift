@@ -114,7 +114,7 @@ public enum TemplateEngine {
         let report=try r.plan.map { try store.previewPlan(base,plan:$0).report }
         let count = draft.editorHistory?.operations.isEmpty == false ? try store.book(d).chapters.reduce(0){$0+$1.text.count} : (report?.resultCharacters ?? book.chapters.reduce(0){$0+$1.text.count})
         let values=["title":d.title,"author":d.author,"wordCount":String(count),"edition":r.design?.infoPage?.edition ?? ""]
-        if template.kind == .complete || template.kind == .frontPages, var pages=r.design?.frontPages { for i in pages.indices { pages[i].subtitle=expand(pages[i].subtitle,values:values);pages[i].imprint=expand(pages[i].imprint,values:values) };r.design?.frontPages=pages }
+        if template.kind == .complete || template.kind == .frontPages, var pages=r.design?.frontPages { for i in pages.indices { pages[i].subtitle=expand(pages[i].subtitle,values:values);pages[i].imprint=expand(pages[i].imprint,values:values);pages[i].sealText=expand(pages[i].sealText,values:values) };r.design?.frontPages=pages }
         if template.kind == .complete || template.kind == .info, var info=r.design?.infoPage { info.synopsis=expand(info.synopsis,values:values);info.edition=expand(info.edition,values:values);r.design?.infoPage=info }
         d.design=r.design;d.plan=r.plan;d.preferredOutput=r.output;d.templateID=template.id;d.templateRevision=template.revision
         // Validate against actual source before offering confirmation, without writing a draft.

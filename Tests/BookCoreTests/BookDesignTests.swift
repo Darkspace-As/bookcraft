@@ -58,4 +58,15 @@ final class BookDesignTests:XCTestCase {
             XCTAssertThrowsError(try DesignEngine.export(BookEngine.parse(source,format:.epub),design:BookDesign()))
         }
     }
+    func testCustomFrontAppearanceAndSeal() throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"山海")
+        var page=FrontPage(),design=BookDesign();page.foreground="#223344";page.background="#F6EFE1";page.sealText="典藏 & <印>";page.sealColor="#A44236";page.componentSpacing=1.25;page.components=[.seal,.title,.imprint];design.frontPages=[page]
+        let output=try BookEngine.parse(BookEngine.export(book,as:.epub,design:design),format:.epub)
+        let html=String(decoding:try XCTUnwrap(output.resources.first{$0.key.hasSuffix("/front-1.xhtml")}?.value),as:UTF8.self)
+        XCTAssertTrue(html.contains("color:#223344;background-color:#F6EFE1"));XCTAssertTrue(html.contains("margin-bottom:1.25em"));XCTAssertTrue(html.contains("典藏 &amp; &lt;印&gt;"));XCTAssertLessThan(try XCTUnwrap(html.range(of:"典藏")?.lowerBound),try XCTUnwrap(html.range(of:"<h1")?.lowerBound))
+        let decoded=try JSONDecoder().decode(BookDesign.self,from:JSONEncoder().encode(design));XCTAssertEqual(decoded.frontPages?.first?.sealText,page.sealText)
+        for invalid in ["red;display:none","#123","#GGGGGG"] {var bad=design;bad.frontPages?[0].background=invalid;XCTAssertThrowsError(try DesignEngine.export(book,design:bad))}
+        design.frontPages?[0].componentSpacing=5;XCTAssertThrowsError(try DesignEngine.export(book,design:design))
+    }
+
 }

@@ -5,13 +5,14 @@ import BookCore
 
 struct PageDesignView:View {
     @Binding var draft:ProjectDraft;@Binding var dirty:Bool
+    @State private var resetDesign=false
     var design:Binding<BookDesign> { Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true}) }
     var body:some View { List {
         NavigationLink { FrontPagesView(design:design) } label:{ MenuRow("扉页设计","doc.richtext","\(draft.design?.frontPages?.count ?? 0) 张") }
         NavigationLink { CoverView(design:design) } label:{ MenuRow("封面设计","photo",draft.design?.coverImage == nil ? "保留原封面" : "已选择图片") }
         NavigationLink { InfoPageView(design:design) } label:{ MenuRow("书籍信息页","info.circle",draft.design?.infoPage == nil ? "关闭" : "启用") }
-        Section { Button("恢复原书设计",role:.destructive){draft.design=nil;dirty=true}; Text("恢复原书设计会清除本项目新增的扉页、封面、字体及排版配置，不会修改源文件。 ").font(.caption).foregroundStyle(.secondary) }
-    }.navigationTitle("页面设计") }
+        Section { Button("恢复原书设计",role:.destructive){resetDesign=true}; Text("恢复原书设计会清除本项目新增的扉页、封面、字体及排版配置，不会修改源文件。 ").font(.caption).foregroundStyle(.secondary) }
+    }.navigationTitle("页面设计").confirmationDialog("清除本项目新增设计？",isPresented:$resetDesign,titleVisibility:.visible){Button("确认清除",role:.destructive){draft.design=nil;dirty=true};Button("取消",role:.cancel){}} }
 }
 struct FrontPagesView:View {
     @Binding var design:BookDesign
@@ -24,7 +25,7 @@ struct FrontPagesView:View {
 private extension Array { subscript(safe index:Int)->Element? { indices.contains(index) ? self[index] : nil } }
 struct FrontPageForm:View {
     @Binding var page:FrontPage
-    var body:some View { Form { Section("风格") { Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0})) };Section("文字") { TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0})) };NavigationLink("组件布局") { FrontLayoutView(page:$page) };NavigationLink("主题示意") { ThemePreview(theme:page.theme ?? .classic) } }.navigationTitle("扉页设置") }
+    var body:some View { Form { Section("风格") { Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0})) };Section("文字") { TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0})) };NavigationLink("组件布局") { FrontLayoutView(page:$page) };NavigationLink("配色与印章") { FrontAppearanceView(page:$page) };NavigationLink("主题示意") { ThemePreview(theme:page.theme ?? .classic) } }.navigationTitle("扉页设置") }
 }
 struct CoverView:View {
     @Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
@@ -75,7 +76,23 @@ struct FrontLayoutView:View {
     var components:[FrontComponent] {page.components ?? FrontComponent.allCases}
     var body:some View {List {
         Section("组件顺序"){ForEach(components,id:\.self){component in Text(label(component))}.onMove{from,to in var order=components;order.move(fromOffsets:from,toOffset:to);page.components=order};Button("恢复默认顺序"){page.components=nil}}
-        Section("布局"){NumberSetting(title:"顶部及底部留白 (%)",value:$page.verticalPadding,fallback:12,range:0...40,step:1);NumberSetting(title:"书名字号 (em)",value:$page.titleSize,fallback:1.2,range:0.7...3,step:0.1);Picker("文字对齐",selection:Binding(get:{page.textAlignment ?? .center},set:{page.textAlignment=$0})){Text("左对齐").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("右对齐").tag(BookCore.TextAlignment.right)};Text("应用到实际导出扉页；主题示意不是自定义布局的完整预览。 ").font(.caption)}
+        Section("布局"){NumberSetting(title:"组件间距 (em)",value:$page.componentSpacing,fallback:0.6,range:0...4,step:0.1);NumberSetting(title:"顶部及底部留白 (%)",value:$page.verticalPadding,fallback:12,range:0...40,step:1);NumberSetting(title:"书名字号 (em)",value:$page.titleSize,fallback:1.2,range:0.7...3,step:0.1);Picker("文字对齐",selection:Binding(get:{page.textAlignment ?? .center},set:{page.textAlignment=$0})){Text("左对齐").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("右对齐").tag(BookCore.TextAlignment.right)};Text("应用到实际导出扉页；主题示意不是自定义布局的完整预览。 ").font(.caption)}
     }.navigationTitle("组件布局").toolbar{EditButton()}}
-    func label(_ item:FrontComponent)->String{switch item{case .title:"书名";case .divider:"分隔线";case .subtitle:"副标题";case .author:"作者";case .imprint:"收藏文字"}}
+    func label(_ item:FrontComponent)->String{switch item{case .title:"书名";case .divider:"分隔线";case .subtitle:"副标题";case .author:"作者";case .imprint:"收藏文字";case .seal:"印章"}}
+}
+
+struct FrontAppearanceView:View {
+    @Binding var page:FrontPage
+    var body:some View {Form {
+        Section("配色（#RRGGBB）") {
+            TextField("文字颜色（留空使用主题）",text:Binding(get:{page.foreground ?? ""},set:{page.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField("背景颜色（留空使用主题）",text:Binding(get:{page.background ?? ""},set:{page.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("恢复主题配色"){page.foreground=nil;page.background=nil}
+        }
+        Section("文字印章") {
+            TextField("印章文字（留空关闭）",text:Binding(get:{page.sealText ?? ""},set:{value in page.sealText=value.isEmpty ? nil:value;if !value.isEmpty,var order=page.components,!order.contains(.seal){order.append(.seal);page.components=order}}))
+            TextField("印章颜色",text:Binding(get:{page.sealColor ?? "#A44236"},set:{page.sealColor=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Text("印章随组件顺序排版，支持模板变量。颜色必须为六位十六进制色值；实际成品可在预览与导出检查。 ").font(.caption).foregroundStyle(.secondary)
+        }
+    }.navigationTitle("配色与印章")}
 }

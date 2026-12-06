@@ -50,10 +50,15 @@ public struct Typography: Codable, Sendable {
         return css
     }
 }
-public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint }
+public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint, seal }
 public struct FrontPage: Codable, Sendable {
     public var components: [FrontComponent]? = nil
     public var verticalPadding: Double? = nil
+    public var componentSpacing: Double? = nil
+    public var foreground: String? = nil
+    public var background: String? = nil
+    public var sealText: String? = nil
+    public var sealColor: String? = nil
     public var titleSize: Double? = nil
     public var textAlignment: TextAlignment? = nil
     public var theme: PageTheme? = nil
@@ -187,10 +192,21 @@ public enum DesignEngine {
             let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
             let order=p.components ?? FrontComponent.allCases, padding=p.verticalPadding ?? 12, size=p.titleSize ?? 1.2
             guard Set(order).count==order.count,order.contains(.title),padding.isFinite,(0...40).contains(padding),size.isFinite,(0.7...3).contains(size) else {throw BookError.invalid("front page layout")}
+            let seal=try BookEngine.escape(p.sealText ?? ""),sealColor=p.sealColor ?? "#A44236"
+            guard (p.sealText?.utf8.count ?? 0)<=256 else {throw BookError.limit("front page seal")}
+            for color in [p.foreground,p.background,Optional(sealColor)].compactMap({$0}) {
+                guard color.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else {throw BookError.invalid("front page color")}
+            }
+            if let spacing=p.componentSpacing {guard spacing.isFinite,(0...4).contains(spacing) else {throw BookError.invalid("front page spacing")}}
             let align=p.textAlignment?.rawValue ?? "center"
             let titleStyle=p.titleSize == nil && p.textAlignment == nil ? "" : " style=\"font-size:\(size)em;text-align:\(align)\""
             let textStyle=p.textAlignment == nil ? "" : " style=\"text-align:\(align)\""
-            let bodyStyle=p.verticalPadding == nil && p.textAlignment == nil ? "" : " style=\"padding:\(padding)% 5%;text-align:\(align)\""
+            var bodyRules=[String]()
+            if p.verticalPadding != nil || p.textAlignment != nil {bodyRules.append("padding:\(padding)% 5%;text-align:\(align)")}
+            if let color=p.foreground {bodyRules.append("color:\(color)")}
+            if let color=p.background {bodyRules.append("background-color:\(color)")}
+            let bodyStyle=bodyRules.isEmpty ? "" : " style=\"\(bodyRules.joined(separator:";"))\""
+            let spacingStyle=p.componentSpacing.map {" style=\"margin-bottom:\($0)em\""} ?? ""
             let elements=order.map { component -> String in
                 switch component {
                 case .title:return "<h1\(titleStyle)>\(title)</h1>"
@@ -198,8 +214,9 @@ public enum DesignEngine {
                 case .subtitle:return "<p\(textStyle)>\(subtitle)</p>"
                 case .author:return p.showAuthor==false || author.isEmpty ? "" : "<p\(textStyle)>\(author)</p>"
                 case .imprint:return "<p\(textStyle)>\(imprint)</p>"
+                case .seal:return seal.isEmpty ? "" : "<p\(textStyle)><span style=\"display:inline-block;border:2px solid \(sealColor);color:\(sealColor);padding:0.25em 0.45em;letter-spacing:0.1em\">\(seal)</span></p>"
                 }
-            }.joined()
+            }.filter{!$0.isEmpty}.map{spacingStyle.isEmpty ? $0 : "<div\(spacingStyle)>\($0)</div>"}.joined()
             try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"\(bodyStyle)>\(elements)</body>")
         }
         var replacedCover:String?=nil

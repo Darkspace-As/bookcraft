@@ -36,5 +36,12 @@ jobs:
           echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $RUNNER_TEMP/epubcheck.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP/epubcheck"
           echo "EPUBCHECK_JAR=$RUNNER_TEMP/epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
-      - name: Generate and validate four original EPUB samples
+      - name: Generate and validate six original EPUB samples
         run: bash Scripts/check-epub.sh
+  release-smoke:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release simulator startup and unsigned device build
+        run: bash Scripts/smoke-ios.sh
