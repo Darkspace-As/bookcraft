@@ -143,6 +143,7 @@ struct TypographyView:View {
     var style:Binding<Typography> { Binding(get:{draft.design?.typography ?? model.preferences.typography},set:{v in var d=draft.design ?? BookDesign();d.typography=v;draft.design=d;dirty=true}) }
     var design:Binding<BookDesign>{Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true})}
     var body:some View { List {
+        Section{NavigationLink{QuickTypographyStudio(draft:$draft,dirty:$dirty,initial:style.wrappedValue)}label:{PrimaryMenuRow("可视化排版","textformat.size","边看正文边调整字号、行距、段距和配色",expanded:true)}}
         NavigationLink { FontView(style:style,design:design) } label:{MenuRow("正文字体","textformat.size","字体、字号、字重、字距")}
         NavigationLink { ParagraphView(style:style) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
         NavigationLink { HeadingView(style:style) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
@@ -150,6 +151,95 @@ struct TypographyView:View {
         Section { Text("已有 EPUB 的原内联样式可能覆盖新增 CSS。实际显示取决于阅读器。 ").font(.caption).foregroundStyle(.secondary) }
     }.bookPage("排版设计") }
 }
+
+private struct QuickTypographyStudio:View {
+    @Environment(Workspace.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Binding var draft:ProjectDraft
+    @Binding var dirty:Bool
+    @State private var style:Typography
+    private let initial:Typography
+    @State private var title="排版示例"
+    @State private var excerpt="翻开一本书，文字在纸页间安静地展开。\n适当的行距和段落间隔，让阅读更加舒适。"
+    @State private var loaded=false
+    @State private var selected="正文"
+    @State private var applying=false
+    init(draft:Binding<ProjectDraft>,dirty:Binding<Bool>,initial:Typography){
+        _draft=draft;_dirty=dirty;_style=State(initialValue:initial);self.initial=initial
+    }
+    var changed:Bool{
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        return (try? encoder.encode(style)) != (try? encoder.encode(initial))
+    }
+    var sample: String?{
+        var design=draft.effectiveDesign ?? BookDesign();design.typography=style
+        return try? PreviewRenderer.typographySample(title:title,text:excerpt,design:design)
+    }
+    var body:some View{VStack(spacing:0){
+        if let html=sample{
+            SafePreview(html:html,navigate:{_ in}).id(html)
+                .frame(minHeight:170,maxHeight:240)
+                .accessibilityLabel("正文排版预览")
+        }else{ContentUnavailableView("暂时无法预览",systemImage:"book").frame(height:180)}
+        Text(loaded ? "正文文字样张 · 不包含原书图片及原样式":"示例文字 · 正在读取本书正文").font(.caption2).foregroundStyle(.secondary).padding(.vertical,6)
+        Picker("调整项目",selection:$selected){ForEach(["正文","段落","标题","配色"],id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented).padding(.horizontal)
+        Form{
+            switch selected{
+            case "正文":
+                Picker("字体",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){
+                    Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("系统").tag(BodyFont.system);Text("等宽").tag(BodyFont.monospace)
+                    if draft.design?.fontData != nil{Text("导入字体").tag(BodyFont.embedded)}
+                    Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy)
+                }
+                NumberSetting(title:"字号",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05)
+                NumberSetting(title:"字距",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01)
+                NumberSetting(title:"统一页边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25)
+                if [style.marginTop,style.marginBottom,style.marginLeft,style.marginRight].contains(where:{$0 != nil}){
+                    Button("统一四边边距"){style.marginTop=nil;style.marginBottom=nil;style.marginLeft=nil;style.marginRight=nil}
+                }
+            case "段落":
+                NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1)
+                NumberSetting(title:"段间距",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1)
+                NumberSetting(title:"首行缩进",value:$style.indent,fallback:2,range:0...8,step:0.25)
+                AlignmentPicker(title:"正文对齐",value:$style.alignment,fallback:.justify)
+            case "标题":
+                NumberSetting(title:"标题字号",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.05)
+                AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center)
+                NumberSetting(title:"标题下间距",value:$style.headingAfter,fallback:1,range:0...8,step:0.1)
+                FrontColorSetting(title:"标题颜色",value:$style.headingColor,fallback:"#222222")
+            default:
+                FrontColorSetting(title:"正文颜色",value:$style.foreground,fallback:"#222222")
+                FrontColorSetting(title:"背景颜色",value:$style.background,fallback:"#FFFFFF")
+                Button("纸白"){style.foreground="#222222";style.background="#FFFFFF"}
+                Button("暖纸"){style.foreground="#493829";style.background="#F5EAD6"}
+                Button("夜读"){style.foreground="#E5E5E5";style.background="#202124"}
+            }
+            Section{Button("撤回本次调整"){style=initial}.disabled(!changed)}
+        }
+    }.bookPage("可视化排版").guardUnapplied(changed && !applying)
+        .toolbar{Button("应用"){apply()}.disabled(!changed || applying || model.busy || sample==nil)}
+        .task{
+            let d=draft
+            if let result=await model.work({store -> (String,String) in
+                let chapter:Chapter
+                if let p=try store.indexedPublication(d),p.documentCount>0{chapter=try p.chapter(0)}
+                else{let b=try store.book(d);guard let first=b.chapters.first else{throw BookError.invalid("empty book")};chapter=first}
+                return (String(chapter.title.prefix(200)),String(chapter.text.prefix(3000)))
+            }),!result.1.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{title=result.0;excerpt=result.1;loaded=true}
+        }
+    }
+    private func apply(){
+        var next=draft,design=next.design ?? BookDesign();design.typography=style;next.design=design
+        let snapshot=next
+        applying=true
+        Task{
+            if await model.work({store in try store.checkpoint(snapshot);return true})==true{
+                draft=snapshot;dirty=true;dismiss()
+            }else{applying=false}
+        }
+    }
+}
+
 struct NumberSetting:View {
     let title:String;@Binding var value:Double?;let fallback:Double;let range:ClosedRange<Double>;let step:Double
     var body:some View {
@@ -183,7 +273,7 @@ struct HeadingView:View {
             Picker("标题字体",selection:$style.headingFont){Text("跟随正文").tag(nil as BodyFont?);Text("衬线").tag(Optional(BodyFont.serif));Text("无衬线").tag(Optional(BodyFont.sansSerif));Text("等宽").tag(Optional(BodyFont.monospace));Text("手写").tag(Optional(BodyFont.cursive));Text("装饰").tag(Optional(BodyFont.fantasy));Text("系统").tag(Optional(BodyFont.system));Text("使用已嵌入字体").tag(Optional(BodyFont.embedded))}
             NumberSetting(title:"标题字号 (em)",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.05)
             Picker("标题字重",selection:Binding(get:{style.headingWeight ?? 700},set:{style.headingWeight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text(String($0)).tag($0)}}
-            TextField("颜色 #RRGGBB",text:Binding(get:{style.headingColor ?? ""},set:{style.headingColor=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never)
+            FrontColorSetting(title:"标题颜色",value:$style.headingColor,fallback:"#222222")
             NumberSetting(title:"标题字距 (em)",value:$style.headingLetterSpacing,fallback:0,range:-0.1...0.5,step:0.01)
         }
         Section("布局"){AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center);NumberSetting(title:"标题行距",value:$style.headingLineHeight,fallback:1.2,range:1...3,step:0.1);NumberSetting(title:"标题上间距 (em)",value:$style.headingBefore,fallback:1,range:0...8,step:0.1);NumberSetting(title:"标题下间距 (em)",value:$style.headingAfter,fallback:1,range:0...8,step:0.1);Toggle("尽量与下一段同页",isOn:Binding(get:{style.headingKeepNext ?? false},set:{style.headingKeepNext=$0}))}
@@ -226,7 +316,7 @@ struct FurnitureEditor:View {
 }
 struct TypographyColors:View {
     @Binding var style:Typography
-    var body:some View{Form{TextField("正文颜色 #RRGGBB",text:Binding(get:{style.foreground ?? ""},set:{style.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);TextField("背景颜色 #RRGGBB",text:Binding(get:{style.background ?? ""},set:{style.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);Button("恢复默认颜色"){style.foreground=nil;style.background=nil}}.bookPage("颜色")}
+    var body:some View{Form{FrontColorSetting(title:"正文颜色",value:$style.foreground,fallback:"#222222");FrontColorSetting(title:"背景颜色",value:$style.background,fallback:"#FFFFFF");Button("恢复默认颜色"){style.foreground=nil;style.background=nil}}.bookPage("颜色")}
 }
 struct ReviewPageView:View {
     @Binding var design:BookDesign;let defaultText:String

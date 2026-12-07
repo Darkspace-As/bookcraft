@@ -8,6 +8,19 @@ public struct PreviewDestination:Sendable,Equatable {
 }
 public enum PreviewRenderer {
     typealias ResourceReader=(String,Int)throws->Data?
+    /// A bounded, local typesetting proof using the same typography renderer as book preview.
+    /// No original markup, links, images or scripts are carried into this quick sample.
+    public static func typographySample(title:String,text:String,design:BookDesign)throws->String{
+        let heading=String(title.prefix(200))
+        let excerpt=String(text.prefix(3000))
+        let chapter=Chapter(title:heading,text:heading+"\n"+excerpt)
+        let book=Book(title:heading,author:"",chapters:[chapter],format:.txt,source:Data(),resources:[:])
+        var sampleDesign=BookDesign()
+        sampleDesign.typography=design.typography
+        sampleDesign.fontData=design.fontData
+        sampleDesign.fontEmbeddingAuthorized=design.fontEmbeddingAuthorized
+        return try html(book:book,page:0,design:sampleDesign)
+    }
     public static func destination(_ url:URL,book:Book) -> PreviewDestination? {
         destination(url,book:book,read:{path,limit in guard let data=book.resources[path],data.count<=limit else{return nil};return data})
     }

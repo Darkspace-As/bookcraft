@@ -118,4 +118,19 @@ final class DiskOutputTests:XCTestCase {
         history.operations=[.epubSplit(chapter:0,block:1,title:"拆分")];history.cursor=1
         XCTAssertTrue(ProfessionalEditor.supportsDiskHistory(history))
     }
+
+    func testTypographySampleUsesSafeSharedRenderer()throws{
+        var design=BookDesign(),style=Typography()
+        style.sizeEm=1.4;style.lineHeight=2.1;style.indent=3;style.foreground="#493829";style.background="#F5EAD6";design.typography=style
+        let html=try PreviewRenderer.typographySample(title:"章 & 名",text:"<script>alert(1)</script>\n正文",design:design)
+        XCTAssertTrue(html.contains("font-size:1.4em"))
+        XCTAssertTrue(html.contains("line-height:2.1"))
+        XCTAssertTrue(html.contains("text-indent:3.0em"))
+        XCTAssertTrue(html.contains("background-color:#F5EAD6"))
+        XCTAssertTrue(html.contains("章 &amp; 名"))
+        XCTAssertTrue(html.contains("&lt;script&gt;"))
+        XCTAssertFalse(html.contains("<script>"))
+        let long=try PreviewRenderer.typographySample(title:"章",text:String(repeating:"甲",count:5000),design:design)
+        XCTAssertEqual(long.filter{$0=="甲"}.count,3000)
+    }
 }
