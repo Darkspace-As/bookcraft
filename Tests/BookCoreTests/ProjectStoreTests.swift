@@ -82,4 +82,24 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf:url),bytes)
     }
 
+    func testPublicationOutlineKeepsNestedTOC()throws{
+        let txt=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"甲")
+        var files=try ZIP.read(BookEngine.export(txt,as:.epub))
+        files["EPUB/nav.xhtml"]=Data("""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>目录</title></head><body><nav epub:type="toc"><ol><li><span>第一卷</span><ol><li><a href="c1.xhtml">第一章</a></li></ol></li></ol></nav><nav epub:type="landmarks"><ol><li><a href="c1.xhtml">正文</a></li></ol></nav></body></html>
+        """.utf8)
+        let book=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
+        let outline=try PublicationOutline.build(book)
+        XCTAssertEqual(outline.toc.first?.title,"第一卷");XCTAssertEqual(outline.toc.first?.children?.first?.target?.path,"EPUB/c1.xhtml")
+        XCTAssertEqual(outline.landmarks.first?.title,"正文");XCTAssertEqual(outline.documents.first?.path,"EPUB/c1.xhtml")
+        XCTAssertEqual(book.navigation.map(\.title),["第一章"])
+        XCTAssertEqual(try PublicationOutline.build(book).documents.first?.id,outline.documents.first?.id)
+    }
+    func testFrontPageIDsRoundTripAndLegacy()throws{
+        let p=FrontPage();XCTAssertNotNil(p.pageID)
+        let copy=try JSONDecoder().decode(FrontPage.self,from:JSONEncoder().encode(p))
+        XCTAssertEqual(p.pageID,copy.pageID)
+        XCTAssertNil(try JSONDecoder().decode(FrontPage.self,from:Data("{}".utf8)).pageID)
+    }
+
 }

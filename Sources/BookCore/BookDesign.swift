@@ -137,6 +137,7 @@ public struct Typography: Codable, Sendable {
 }
 public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint, seal }
 public struct FrontPage: Codable, Sendable {
+    public var pageID:UUID? = nil
     public var blocks:[FrontBlock]? = nil
     public var horizontalPadding:Double? = nil
     public var components: [FrontComponent]? = nil
@@ -153,7 +154,7 @@ public struct FrontPage: Codable, Sendable {
     public var imprint: String? = nil
     public var showAuthor: Bool? = nil
     public var divider: Bool? = nil
-    public init() {}
+    public init() {pageID=UUID()}
 }
 public struct InfoPage: Codable, Sendable {
     public var synopsis: String? = nil

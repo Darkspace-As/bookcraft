@@ -21,9 +21,18 @@ struct FrontPagesView:View {
     var draft:ProjectDraft?=nil
     var pages:[FrontPage]{design.frontPages ?? []}
     var body:some View{List{
-        Section("我的扉页"){ForEach(Array(pages.enumerated()),id:\.offset){i,p in NavigationLink{FrontPageForm(page:Binding(get:{pages[safe:i] ?? FrontPage()},set:{v in var a=pages;if a.indices.contains(i){a[i]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \(i+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "经典布局")}}.onDelete{var a=pages;a.remove(atOffsets:$0);design.frontPages=a}.onMove{var a=pages;a.move(fromOffsets:$0,toOffset:$1);design.frontPages=a}}
+        Section("我的扉页"){
+            if validIDs{
+                ForEach(pages,id:\.pageID){p in
+                    if let id=p.pageID{
+                        NavigationLink{FrontPageForm(page:Binding(get:{pages.first{$0.pageID==id} ?? p},set:{v in var a=pages;if let index=a.firstIndex(where:{$0.pageID==id}){a[index]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "经典布局")}
+                    }
+                }.onDelete{var a=pages;a.remove(atOffsets:$0);design.frontPages=a}.onMove{var a=pages;a.move(fromOffsets:$0,toOffset:$1);design.frontPages=a}
+            }else{ProgressView("迁移页面标识")}
+        }
         Section("添加"){Button("添加组件化扉页",systemImage:"plus"){var p=FrontPage();p.enableBlocks();design.frontPages=pages+[p]}.disabled(pages.count>=12);Button("添加图文信息扉页",systemImage:"photo.on.rectangle"){design.frontPages=pages+[.illustratedPreset()]}.disabled(pages.count>=12);Button("添加空白扉页",systemImage:"doc"){var p=FrontPage();p.blocks=[];design.frontPages=pages+[p]}.disabled(pages.count>=12)}
-    }.bookPage("扉页设计").toolbar{EditButton()}}
+    }.bookPage("扉页设计").toolbar{EditButton()}.task{if !validIDs{var seen=Set<UUID>(),a=pages;for i in a.indices{if let id=a[i].pageID,seen.insert(id).inserted{continue};let id=UUID();a[i].pageID=id;seen.insert(id)};design.frontPages=a}}}
+    var validIDs:Bool{let ids=pages.compactMap(\.pageID);return ids.count==pages.count && Set(ids).count==ids.count}
 }
 private extension Array{subscript(safe i:Int)->Element?{indices.contains(i) ? self[i]:nil}}
 struct FrontPageForm:View {

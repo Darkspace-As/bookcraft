@@ -107,10 +107,30 @@ struct ContentView:View {
 }
 
 struct ChapterList:View {
-    let model:Workspace; let draft:ProjectDraft
+    let model:Workspace;let draft:ProjectDraft
     @State private var book:Book?
-    var body:some View { List { if let book { ForEach(Array(book.chapters.enumerated()),id:\.offset) { _,c in NavigationLink { ScrollView { Text(c.text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled) }.bookPage(c.title) } label:{ MenuRow(c.title,"doc.text",c.volume ?? "") } } } }.bookPage("章节与目录").task { let d=draft;book=await model.work{try $0.book(d)} } }
+    @State private var outline:PublicationOutline?
+    var body:some View{List{
+        if let book{
+            if let outline{
+                if !outline.toc.isEmpty{Section("目录树"){OutlineGroup(outline.toc,children:\.children){node in row(node,book:book)}}}
+                if !outline.landmarks.isEmpty{Section("导航地标"){OutlineGroup(outline.landmarks,children:\.children){node in row(node,book:book)}}}
+                if !outline.pageList.isEmpty{Section("页码目录"){OutlineGroup(outline.pageList,children:\.children){node in row(node,book:book)}}}
+                Section("阅读顺序"){ForEach(outline.documents){doc in
+                    if book.chapters.indices.contains(doc.index){NavigationLink{chapter(book.chapters[doc.index])}label:{MenuRow(doc.title,"doc.text",doc.linear ? doc.path:"非线性 · "+doc.path)}}
+                }}
+                if !outline.limitations.isEmpty{Section("检查说明"){ForEach(outline.limitations,id:\.self){Text($0).font(.caption)}}}
+            }else{Section("阅读顺序"){ForEach(Array(book.chapters.enumerated()),id:\.offset){_,c in NavigationLink{chapter(c)}label:{MenuRow(c.title,"doc.text",c.volume ?? "")}}}}
+        }else if model.busy{ProgressView("读取目录")}else{Text("未取得目录").foregroundStyle(.secondary)}
+    }.bookPage("章节与目录").task{let d=draft;if let result=await model.work({store in let b=try store.book(d);return (b,try? PublicationOutline.build(b))}){book=result.0;outline=result.1}}}
+    @ViewBuilder func row(_ node:PublicationNode,book:Book)->some View{
+        if let target=node.target,let i=book.documentPaths.firstIndex(of:target.path),book.chapters.indices.contains(i){
+            NavigationLink{chapter(book.chapters[i])}label:{MenuRow(node.title,"doc.text",target.fragment.map{"锚点："+$0+"（文档预览）"} ?? "")}
+        }else{Text(node.title)}
+    }
+    func chapter(_ c:Chapter)->some View{ScrollView{Text(c.text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)}.bookPage(c.title)}
 }
+
 struct TextEditorPage:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var text:String?;@State private var edited="";@State private var resetPlan=false

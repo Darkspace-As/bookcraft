@@ -85,3 +85,21 @@ jobs:
         run: |
           (cd dist && sha256sum --check SHA256SUMS.txt)
           gh release create v1.0.7-rc.2 dist/BookCraft-1.0.7-unsigned.ipa dist/SHA256SUMS.txt dist/BUILD-INFO.txt --target "$GITHUB_SHA" --prerelease --latest=false --title "书匠 BookCraft 1.0.7 RC2 (Unsigned IPA)" --notes-file docs/RELEASE_NOTES.md
+
+  foundation-benchmark:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'refactor: V1.1')
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select native SDK
+        run: bash Scripts/select-native-sdk.sh
+      - name: Measure synthetic long novels
+        run: bash Scripts/benchmark-foundation.sh "$RUNNER_TEMP/bookcraft-benchmark"
+      - name: Upload performance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: BookCraft-foundation-benchmark
+          path: ${{ runner.temp }}/bookcraft-benchmark/
+          if-no-files-found: warn

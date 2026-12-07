@@ -80,4 +80,16 @@ import XCTest
         let failed=try await q.read(b.id);XCTAssertEqual(failed.jobs.map(\.status),[.failed,.failed]);XCTAssertFalse(failed.jobs[1].staged)
         options.allowLossy=true;let allowed=try await q.enqueue([.file(file,nil)],options:options);try await q.resume(allowed.id);_ = try await q.runNext(allowed.id);let end=try await q.read(allowed.id);XCTAssertEqual(end.jobs[0].status,.completedWithWarnings);XCTAssertEqual(try Data(contentsOf:file),raw)
     }
+    func testCancelledRunnerCannotPublish()async throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("input.txt");try Data("正文".utf8).write(to:source)
+        let queue=AutomationQueue(root:root.appendingPathComponent("queue"),projects:ProjectStore(root:root.appendingPathComponent("projects")))
+        let batch=try await queue.enqueue([.file(source,nil)]);try await queue.resume(batch.id)
+        let runner=Task{while !Task.isCancelled{await Task.yield()};return try await queue.runNext(batch.id)}
+        runner.cancel();_=try await runner.value
+        let final=try await queue.read(batch.id),outputs=try await queue.outputs(batch.id)
+        XCTAssertEqual(final.jobs.first?.status,.cancelled);XCTAssertTrue(final.paused);XCTAssertTrue(outputs.isEmpty)
+    }
+
 }
