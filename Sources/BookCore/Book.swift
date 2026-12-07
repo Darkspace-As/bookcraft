@@ -149,7 +149,7 @@ public enum BookEngine {
         return try scanEPUB(title:title,read:{files[$0]},exists:{files[$0] != nil},retainText:true,source:data,resources:files).book
     }
     /// The same OPF/spine/navigation checks serve materialized books and disk indexes.
-    static func scanEPUB(title:String,read:(String)throws->Data?,exists:(String)->Bool,retainText:Bool,source:Data=Data(),resources:[String:Data]=[:])throws->(book:Book,wordCount:Int){
+    static func scanEPUB(title:String,read:(String)throws->Data?,exists:(String)->Bool,retainText:Bool,source:Data=Data(),resources:[String:Data]=[:])throws->(book:Book,wordCount:Int,characterCount:Int){
         guard try read("mimetype")==mime, let container=try read("META-INF/container.xml") else {throw BookError.invalid("EPUB container")}
         guard !exists("META-INF/encryption.xml") else { throw BookError.unsupported("encrypted EPUB") }
         let root=try XMLReader.parse(container,file:"META-INF/container.xml")
@@ -162,7 +162,7 @@ public enum BookEngine {
             let resolved=try path(href,relativeTo:opf); guard exists(resolved) else { throw BookError.invalid("missing resource: \(resolved)") }; items[id]=(resolved,type)
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { navPath=resolved }
         }
-        var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0,words=0; let metadata=package.children.first(where:{$0.name=="metadata"})
+        var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0,words=0,characters=0; let metadata=package.children.first(where:{$0.name=="metadata"})
         let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
         for ref in spine.children where ref.name=="itemref" {
             try Task.checkCancellation()
@@ -172,7 +172,7 @@ public enum BookEngine {
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
             guard textBytes<=ZIP.totalLimit else { throw BookError.limit("spine text") }
-            words += text.reduce(0){$0+($1.isWhitespace ? 0:1)}
+            for character in text{characters+=1;if !character.isWhitespace{words+=1}}
             chapters.append(Chapter(title:name,text:retainText ? text:""));documentPaths.append(p)
         }
         guard !chapters.isEmpty else { throw BookError.invalid("empty spine") }
@@ -202,7 +202,7 @@ public enum BookEngine {
         details.publisher=metadata?.all("publisher").first?.text ?? ""
         details.published=metadata?.all("date").first?.text ?? ""
         details.language=metadata?.all("language").first?.text ?? ""
-        return (Book(title:bookTitle,author:author,chapters:chapters,format:.epub,source:source,resources:resources,navigation:navigation,documentPaths:documentPaths,details:details),words)
+        return (Book(title:bookTitle,author:author,chapters:chapters,format:.epub,source:source,resources:resources,navigation:navigation,documentPaths:documentPaths,details:details),words,characters)
     }
     static func escape(_ s: String) throws -> String {
         guard s.unicodeScalars.allSatisfy({ $0.value==9 || $0.value==10 || $0.value==13 || (0x20...0xd7ff).contains($0.value) || (0xe000...0xfffd).contains($0.value) || (0x10000...0x10ffff).contains($0.value) }) else { throw BookError.invalid("XML character") }
@@ -277,7 +277,8 @@ public enum BookEngine {
             try template.validate();guard design==nil else{throw BookError.unsupported("design requires EPUB output")}
             try writeTXT(book,to:destination,allowLossy:allowLossy);return
         }
-        if book.format == .txt,design==nil{
+        if let design{try DesignEngine.save(book,to:destination,protecting:source,design:design,template:template);return}
+        if book.format == .txt{
             let plan=try txtEPUBEntries(book,template:template)
             // Validate the staged archive before publishing it to the final path.
             let staging=destination.deletingLastPathComponent().appendingPathComponent(".verify-"+UUID().uuidString+".epub")

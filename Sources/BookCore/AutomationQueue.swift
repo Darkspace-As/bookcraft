@@ -1,5 +1,17 @@
 import Foundation
 
+public enum JobPhase:String,Codable,Sendable{
+    case reading,template,rendering,checking,committing
+    public var label:String{switch self{case .reading:"读取输入";case .template:"应用模板";case .rendering:"生成成品";case .checking:"质量检查";case .committing:"提交成品"}}
+}
+private final class JobProgress:@unchecked Sendable{
+    let job:UUID
+    private let lock=NSLock()
+    private var phase:JobPhase = .reading
+    init(job:UUID){self.job=job}
+    func set(_ value:JobPhase){lock.lock();phase=value;lock.unlock()}
+    func current()->JobPhase{lock.lock();defer{lock.unlock()};return phase}
+}
 public enum JobStatus: String, Codable, Sendable { case queued, running, needsConfirmation, failed, completed, completedWithWarnings, cancelled }
 public enum JobInput: Sendable { case file(URL, TextEncoding?), project(UUID) }
 public struct AutomationOptions: Codable, Sendable {
@@ -13,6 +25,7 @@ public struct AutomationJob: Codable, Sendable, Identifiable {
     public let id: UUID
     public let name: String
     public var status: JobStatus = .queued
+    public var phase:JobPhase? = nil
     public var attempts = 0
     public var staged = false
     public var projectID: UUID? = nil
@@ -43,6 +56,7 @@ public actor AutomationQueue {
     private let projects: ProjectStore
     private var active: UUID? = nil
     private var activeWorker:Task<AutomationJob,Never>?
+    private var progress:JobProgress?
     private let fm = FileManager.default
     private static let manifestLimit = 96*1024*1024
     public init(root:URL, projects:ProjectStore) { self.root=root; self.projects=projects }
@@ -55,8 +69,9 @@ public actor AutomationQueue {
     }
     public func read(_ id:UUID) throws -> AutomationBatch {
         let url=manifest(id); guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=Self.manifestLimit else { throw BookError.limit("batch manifest") }
-        let b=try JSONDecoder().decode(AutomationBatch.self,from:Data(contentsOf:url))
-        guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") };return b
+        var b=try JSONDecoder().decode(AutomationBatch.self,from:Data(contentsOf:url))
+        guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") }
+        if active==id,let progress,let i=b.jobs.firstIndex(where:{$0.id==progress.job && $0.status == .running}){b.jobs[i].phase=progress.current()};return b
     }
     public func list() throws -> [AutomationBatch] {
         try fm.createDirectory(at:root,withIntermediateDirectories:true)
@@ -69,7 +84,7 @@ public actor AutomationQueue {
         guard active==nil else { return }
         for var b in try list() {
             var changed=false
-            for i in b.jobs.indices where b.jobs[i].status == .running { b.jobs[i].status=b.cancelled ? .cancelled:.queued;b.jobs[i].error=nil;changed=true }
+            for i in b.jobs.indices where b.jobs[i].status == .running { b.jobs[i].status=b.cancelled ? .cancelled:.queued;b.jobs[i].error=nil;b.jobs[i].phase=nil;changed=true }
             if !b.paused && b.jobs.contains(where:{$0.status == .queued}) { b.paused=true;changed=true }
             if changed { try write(b) }
         }
@@ -125,14 +140,15 @@ public actor AutomationQueue {
     public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
         var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
         if b.jobs[i].status == .needsConfirmation && !confirmChanges {throw BookError.invalid("confirm changes before retry")}
-        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
+        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
     }
     public func runNext(_ id:UUID) async throws -> Bool {
         guard active==nil else {throw BookError.conflict}
         var b=try read(id);guard !b.paused,!b.cancelled,let i=b.jobs.firstIndex(where:{$0.status == .queued}) else {return false}
-        b.jobs[i].status = .running;b.jobs[i].attempts+=1;try write(b);active=id;defer{active=nil;activeWorker=nil}
+        b.jobs[i].status = .running;b.jobs[i].phase = .reading;b.jobs[i].attempts+=1;try write(b);active=id;defer{active=nil;activeWorker=nil;progress=nil}
         let job=b.jobs[i],dir=jobFolder(id,job.id),template=b.template,options=b.options
-        let worker=Task.detached(priority:.userInitiated){Self.process(job,dir:dir,template:template,options:options)};activeWorker=worker
+        let progress=JobProgress(job:job.id);self.progress=progress
+        let worker=Task.detached(priority:.userInitiated){Self.process(job,dir:dir,template:template,options:options,progress:progress)};activeWorker=worker
         var result=await withTaskCancellationHandler(operation:{await worker.value},onCancel:{worker.cancel()})
         // Read fresh state: pause or cancel may have arrived during the detached worker.
         var current=try read(id);guard let index=current.jobs.firstIndex(where:{$0.id==job.id}),current.jobs[index].status == .running else {throw BookError.conflict}
@@ -141,9 +157,9 @@ public actor AutomationQueue {
             if fm.fileExists(atPath:output.path){try fm.removeItem(at:output)}
             result.status = .cancelled;result.outputName=nil;result.error=nil;current.paused=true
         }
-        current.jobs[index]=result;try write(current);return true
+        result.phase=nil;current.jobs[index]=result;try write(current);return true
     }
-    private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions)->AutomationJob {
+    private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions,progress:JobProgress)->AutomationJob {
         var j=initial;let fm=FileManager.default, work=dir.appendingPathComponent("work",isDirectory:true),out=dir.appendingPathComponent("output",isDirectory:true)
         defer {try? fm.removeItem(at:work)}
         do {
@@ -154,7 +170,7 @@ public actor AutomationQueue {
             if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
             else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
             try Task.checkCancellation()
-            var d=draft
+            progress.set(.template);var d=draft
             if let template {let applied=try TemplateEngine.prepare(template,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
                 if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
@@ -162,12 +178,12 @@ public actor AutomationQueue {
             let format=options.output ?? d.preferredOutput ?? .epub
             if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
             if format == .txt && (d.design != nil || d.format == "epub") {j.warnings.append("TXT cannot retain EPUB styling, images or links.")}
-            let book=try store.book(d),name=Self.outputName(d.title,format:format)
+            progress.set(.rendering);let name=Self.outputName(d.title,format:format)
             try Task.checkCancellation()
             try fm.createDirectory(at:out,withIntermediateDirectories:true);let destination=out.appendingPathComponent(name)
             if format == .epub {
-                let data=try BookEngine.export(book,as:.epub,design:d.effectiveDesign)
-                let output=try BookEngine.parse(data,format:.epub)
+                try store.writeEPUB(d,to:destination)
+                progress.set(.checking);let output=try IndexedPublication.open(destination,verifyAll:true)
                 do {
                     let audit=try ResourceAudit.inspect(output)
                     if !audit.missing.isEmpty {j.warnings.append("Resource audit: \(audit.missing.count) missing references")}
@@ -175,10 +191,9 @@ public actor AutomationQueue {
                     if audit.coverageLimited {j.warnings.append("Resource audit coverage limited: \(audit.limitations.count) notices")}
                 } catch {j.warnings.append("Resource audit could not complete; review output manually")}
                 try Task.checkCancellation()
-                try AtomicOutput.write(to:destination){try $0.write(contentsOf:data)}
-            }else{try BookEngine.writeTXT(book,to:destination,allowLossy:options.allowLossy)}
+            }else{try BookEngine.writeTXT(store.book(d),to:destination,allowLossy:options.allowLossy)}
             try Task.checkCancellation()
-            j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
+            progress.set(.committing);j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
         } catch is CancellationError{try? fm.removeItem(at:out);j.status = .cancelled;j.error=nil;j.outputName=nil}
         catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
         return j

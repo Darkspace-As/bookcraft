@@ -29,5 +29,14 @@ for sample in 1m 10m; do
     /usr/bin/time -v "$cli" "$work/$sample.txt" "$work/$sample.epub" --plan="$work/plan.json" --confirm-changes > "$out/$sample.stdout.txt" 2> "$out/$sample.metrics.txt"
   fi
   wc -c "$work/$sample.txt" "$work/$sample.epub" | tee "$out/$sample.sizes.txt"
+  if [[ "$(uname -s)" == Darwin ]]; then
+    /usr/bin/time -l "$cli" --inspect-index "$work/$sample.epub" > "$out/$sample.index.txt" 2> "$out/$sample.index.metrics.txt"
+  else
+    /usr/bin/time -v "$cli" --inspect-index "$work/$sample.epub" > "$out/$sample.index.txt" 2> "$out/$sample.index.metrics.txt"
+  fi
+  cat "$out/$sample.metrics.txt" "$out/$sample.index.txt" "$out/$sample.index.metrics.txt"
+done
+for count in 100 1000; do
+  "$cli" --catalog-benchmark "$count" | tee "$out/catalog-$count.txt"
 done
 echo "Benchmark logs: $out"

@@ -30,12 +30,12 @@ public enum PreviewRenderer {
     static func html(book:Book,page:Int,design:BookDesign?,anchor:String?,chapter:Chapter,read:ResourceReader,validateLinkTargets:Bool)throws->String{
         var typography=design?.typography ?? Typography()
         var embedded:String?=nil
-        if typography.font == .embedded || (typography.font == nil && design?.fontData != nil) {
+        if typography.font == .embedded || typography.headingFont == .embedded || (typography.font == nil && design?.fontData != nil) {
             if design?.fontEmbeddingAuthorized==true,let data=design?.fontData,data.count<=4*1024*1024,data.count>=12 {
                 let media=data.starts(with:[0,1,0,0]) ? "font/ttf" : data.starts(with:Data("OTTO".utf8)) ? "font/otf" : data.starts(with:Data("wOF2".utf8)) ? "font/woff2" : nil
-                if let media {embedded="data:\(media);base64,\(data.base64EncodedString())";typography.font = .embedded}
+                if let media {embedded="data:\(media);base64,\(data.base64EncodedString())";if typography.font==nil{typography.font = .embedded}}
             }
-            if embedded==nil {typography.font = .serif}
+            if embedded==nil {if typography.font == .embedded{typography.font = .serif};if typography.headingFont == .embedded{typography.headingFont = .serif}}
         }
         var css=try typography.css(embedded:embedded)
         var content:String,cls="",notice="",bodyStyle=""

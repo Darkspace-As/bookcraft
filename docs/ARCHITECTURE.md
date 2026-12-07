@@ -59,3 +59,5 @@ V1.1 第四批：IndexedPublication 复用 BookEngine.scanEPUB 进行单文档�
 V1.1 第五批：ProjectBlobStore 按项目 SHA-256 资源寻址，草稿 schema 2 自定义 Data 编解码，旧 schema 1 自动读、显式保存迁移；模板/交换 JSON 不变。新 blob 先写后提交 manifest，失败只留可清理孤儿；显式清理须解码当前/恢复/版本全部引用。ProjectLocks 是同进程递归锁，不声称多进程事务或云同步。未变化的有效设计、正文和历史可复用已保存字数，避免阅读记录修改生成全书。
 
 V1.1 第六批：PublicationGraph 独立只读关系和诊断模型，可从 IndexedPublication 逐资源读取，限制锚点/关系/诊断数量；资源重复只报告。项目 revision 作为 Date 之外的乐观并发令牌，EditorHistory 新操作持久 ID，已有路径/OPF manifest ID 保持。版本比较不内嵌 Base64。
+
+V1.1 第七批：DesignOverlay 统一内存与磁盘设计输出计划；磁盘模式只保留资源索引和改动文件路径，原资源按需读取，逐章正文/目录/逐资源字节验收。ProjectStore.writeEPUB 和 TemplateEngine.prepare 共用验证路径，批处理使用磁盘输出与索引审计；JobProgress 线程安全阶段快照不声称后台持久运行。复杂结构编辑/脚注迁移仍需独立文件支撑编辑器。

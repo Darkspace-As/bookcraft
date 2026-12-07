@@ -205,12 +205,7 @@ public struct ProjectStore: Sendable {
             // No export-relevant changes (e.g. reading status, tags, preferred output).
             count=cached
         }else{
-            if draft.effectiveDesign==nil,let indexed=try indexedPublication(draft){count=indexed.wordCount}
-            else{
-                let candidate=try book(draft)
-                if let design=draft.effectiveDesign{_=try BookEngine.export(candidate,as:.epub,design:design)}
-                count=candidate.wordCount
-            }
+            count=try validateOutput(draft)
         }
         var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date();d.revision=UUID(); try write(d); try? discardRecovery(d.id); return d
     }
@@ -258,15 +253,7 @@ public struct ProjectStore: Sendable {
         try draft.details?.validate()
         let url=try outputURL(draft,format:.epub)
         do{
-            let count:Int
-            if draft.effectiveDesign==nil,let indexed=try indexedPublication(draft){
-                try indexed.archive.verifyAll()
-                try AtomicOutput.write(to:url){try $0.write(contentsOf:indexed.archive.data)}
-                count=indexed.wordCount
-            }else{
-                let candidate=try book(draft);count=candidate.wordCount
-                try BookEngine.save(candidate,to:url,protecting:source(draft),design:draft.effectiveDesign)
-            }
+            let count=try writeEPUB(draft,to:url)
             let publication=try IndexedPublication.open(url,verifyAll:true)
             let report=(try? ResourceAudit.inspect(publication)) ?? ResourceAuditReport(totalBytes:publication.resourcePaths.reduce(0){$0+(publication.resourceSize(at:$1) ?? 0)},references:0,missing:[],unlisted:[],candidates:[],limitations:["资源报告无法完整生成；请独立检查成品。"])
             return PreparedEPUB(snapshot:draft,publication:publication,url:url,report:report,digest:ContentDigest.sha256(publication.archive.data),sourceWordCount:count)
@@ -283,9 +270,31 @@ public struct ProjectStore: Sendable {
         let target=out.appendingPathComponent(name.isEmpty || name=="." || name==".." ? "BookCraft" : name).appendingPathExtension(format.rawValue)
         return target
     }
+    /// A validated staged output, without committing a draft. Used for preparation and batch workers.
+    @discardableResult func writeEPUB(_ d:ProjectDraft,to destination:URL)throws->Int{
+        try d.details?.validate()
+        guard destination.standardizedFileURL.resolvingSymlinksInPath() != (try source(d)).standardizedFileURL.resolvingSymlinksInPath(),!fm.fileExists(atPath:destination.path)else{throw BookError.conflict}
+        if let indexed=try indexedPublication(d){
+            if let design=d.effectiveDesign{try DesignEngine.save(indexed,to:destination,design:design)}
+            else{try indexed.archive.verifyAll();try AtomicOutput.write(to:destination){try $0.write(contentsOf:indexed.archive.data)}}
+            return indexed.wordCount
+        }
+        let candidate=try book(d)
+        try BookEngine.save(candidate,to:destination,protecting:source(d),design:d.effectiveDesign)
+        return candidate.wordCount
+    }
+    func validateOutput(_ draft:ProjectDraft)throws->Int{
+        if draft.effectiveDesign==nil{
+            if let indexed=try indexedPublication(draft){return indexed.wordCount}
+            return try book(draft).wordCount
+        }
+        let dir=fm.temporaryDirectory.appendingPathComponent("BookCraft-validate-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true);defer{try? fm.removeItem(at:dir)}
+        return try writeEPUB(draft,to:dir.appendingPathComponent("validation.epub"))
+    }
     public func export(_ d:ProjectDraft,format:BookFormat,allowLossy:Bool=false)throws->URL{
         let target=try outputURL(d,format:format),out=target.deletingLastPathComponent()
-        do { try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy,design:format == .epub ? d.effectiveDesign : nil); return target }
+        do {if format == .epub{try writeEPUB(d,to:target)}else{try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy)};return target}
         catch { try? fm.removeItem(at:out); throw error }
     }
     // Freeze a saved project into an independent job store; neither draft nor source is edited.
@@ -343,7 +352,7 @@ extension ProjectStore {
     static func declaredCover(in files:[String:Data])throws->Data?{
         try declaredCover{path,limit in guard let data=files[path],data.count<=limit else{return nil};return data}
     }
-    private static func declaredCover(read:(String,Int)throws->Data?)throws->Data?{
+    static func declaredCover(read:(String,Int)throws->Data?)throws->Data?{
         guard let container=try read("META-INF/container.xml",2*1024*1024),let opf=try XMLReader.parse(container).all("rootfile").first?.attrs["full-path"],ZIP.safe(opf),let raw=try read(opf,2*1024*1024)else{return nil}
         let package=try XMLReader.parse(raw,file:opf)
         let items=package.children.first(where:{$0.name=="manifest"})?.children.filter{$0.name=="item"} ?? []

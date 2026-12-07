@@ -5,7 +5,7 @@ import Foundation
 public struct IndexedPublication:Sendable{
     let archive:ZIP.ArchiveIndex
     let metadata:Book
-    public let wordCount:Int
+    public let wordCount:Int,characterCount:Int
     public var title:String{metadata.title}
     public var author:String{metadata.author}
     public var details:BookDetails?{metadata.details}
@@ -22,7 +22,7 @@ public struct IndexedPublication:Sendable{
     static func build(_ archive:ZIP.ArchiveIndex,title:String,verifyAll:Bool)throws->Self{
         if verifyAll{try archive.verifyAll()}
         let scanned=try BookEngine.scanEPUB(title:title,read:{try archive.resource($0)},exists:{archive.entries[$0]?.directory==false},retainText:false)
-        return Self(archive:archive,metadata:scanned.book,wordCount:scanned.wordCount)
+        return Self(archive:archive,metadata:scanned.book,wordCount:scanned.wordCount,characterCount:scanned.characterCount)
     }
     public func chapter(_ index:Int)throws->Chapter{
         guard documentPaths.indices.contains(index),let data=try archive.resource(documentPaths[index])else{throw BookError.invalid("document index")}

@@ -224,6 +224,48 @@ struct XMLPatch {
     }
 }
 
+/// Changed resources are staged separately; unchanged entries are read directly
+/// from the original ZIP index. The disk writer never retains all XHTML or images.
+private final class DesignOverlay{
+    let original:IndexedPublication
+    let directory:URL?
+    private var memory=[String:Data](),disk=[String:URL](),sizes=[String:Int]()
+    private let originalPaths:Set<String>
+    private var total:Int
+    init(_ original:IndexedPublication,directory:URL?){
+        self.original=original;self.directory=directory
+        let paths=Set(original.resourcePaths);originalPaths=paths
+        total=paths.reduce(0){$0+(original.resourceSize(at:$1) ?? 0)}
+    }
+    func contains(_ path:String)->Bool{sizes[path] != nil || originalPaths.contains(path)}
+    func read(_ path:String)throws->Data?{
+        if let value=memory[path]{return value}
+        if let file=disk[path]{return try AutomationQueue.readBounded(file,limit:ZIP.entryLimit)}
+        return try original.resourceData(at:path)
+    }
+    func put(_ data:Data,at path:String)throws{
+        try Task.checkCancellation()
+        let old=sizes[path] ?? original.resourceSize(at:path) ?? 0
+        let newTotal=total-old+data.count
+        guard ZIP.safe(path),data.count<=ZIP.entryLimit,newTotal<=ZIP.totalLimit else{throw BookError.limit("design overlay")}
+        if let directory{
+            let url=disk[path] ?? directory.appendingPathComponent(UUID().uuidString+".entry")
+            try data.write(to:url,options:.atomic);disk[path]=url
+        }else{memory[path]=data}
+        sizes[path]=data.count;total=newTotal
+    }
+    var paths:[String]{["mimetype"]+originalPaths.union(sizes.keys).filter{$0 != "mimetype"}.sorted()}
+    func entry(_ path:String)throws->(String,Data){
+        guard let data=try read(path)else{throw BookError.invalid("missing staged resource")}
+        return(path,data)
+    }
+}
+private struct DesignMetadata{
+    let title:String,author:String,wordCount:Int,documentCount:Int,details:BookDetails?
+    init(_ book:Book){title=book.title;author=book.author;wordCount=book.wordCount;documentCount=book.chapters.count;details=book.details}
+    init(_ publication:IndexedPublication){title=publication.title;author=publication.author;wordCount=publication.wordCount;documentCount=publication.documentCount;details=publication.details}
+}
+
 public enum DesignEngine {
     private static let opfNS="http://www.idpf.org/2007/opf", htmlNS="http://www.w3.org/1999/xhtml"
     private static func image(_ input:Data) throws -> (String,String) {
@@ -254,14 +296,63 @@ public enum DesignEngine {
         }
     }
     public static func export(_ book:Book, design:BookDesign, template:Template=Template()) throws -> Data {
-        // TXT is first converted using the shared writer. Existing EPUB bytes are never flattened.
         try template.validate()
-        let baseline=book.format == .txt ? try BookEngine.export(book,as:.epub,template:template) : book.source
-        let original=try BookEngine.parse(baseline,format:.epub)
-        var files=original.resources
-        guard files["META-INF/signatures.xml"]==nil else { throw BookError.unsupported("signed EPUB") }
-        let container=try XMLReader.parse(files["META-INF/container.xml"]!)
-        guard container.all("rootfile").count==1,let opf=container.all("rootfile").first?.attrs["full-path"],let opfData=files[opf] else { throw BookError.unsupported("multiple renditions") }
+        let baseline=book.format == .txt ? try BookEngine.export(book,as:.epub,template:template):book.source
+        let original=try IndexedPublication.build(ZIP.index(baseline),title:book.title,verifyAll:true)
+        let overlay=DesignOverlay(original,directory:nil)
+        let added=try render(overlay,meta:DesignMetadata(book),design:design)
+        let paths=overlay.paths,output=try ZIP.write(count:paths.count,entry:{try overlay.entry(paths[$0])})
+        let verified=try IndexedPublication.build(ZIP.index(output),title:book.title,verifyAll:true)
+        try verify(overlay,verified:verified,added:added)
+        return output
+    }
+    static func save(_ book:Book,to destination:URL,protecting source:URL,design:BookDesign,template:Template)throws{
+        try template.validate()
+        let fm=FileManager.default,scratch=destination.deletingLastPathComponent().appendingPathComponent(".design-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:scratch,withIntermediateDirectories:true);defer{try? fm.removeItem(at:scratch)}
+        let original:IndexedPublication
+        if book.format == .txt{
+            let baseline=scratch.appendingPathComponent("baseline.epub")
+            try BookEngine.save(book,to:baseline,protecting:source,template:template)
+            original=try IndexedPublication.open(baseline,verifyAll:true)
+        }else{original=try IndexedPublication.build(ZIP.index(book.source),title:book.title,verifyAll:true)}
+        try write(original,meta:DesignMetadata(book),to:destination,scratch:scratch,design:design)
+    }
+    static func save(_ original:IndexedPublication,to destination:URL,design:BookDesign)throws{
+        let fm=FileManager.default,scratch=destination.deletingLastPathComponent().appendingPathComponent(".design-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:scratch,withIntermediateDirectories:true);defer{try? fm.removeItem(at:scratch)}
+        try original.archive.verifyAll()
+        try write(original,meta:DesignMetadata(original),to:destination,scratch:scratch,design:design)
+    }
+    private static func write(_ original:IndexedPublication,meta:DesignMetadata,to destination:URL,scratch:URL,design:BookDesign)throws{
+        let fm=FileManager.default
+        guard !fm.fileExists(atPath:destination.path)else{throw BookError.conflict}
+        let overlay=DesignOverlay(original,directory:scratch)
+        let added=try render(overlay,meta:meta,design:design),paths=overlay.paths
+        let staging=scratch.appendingPathComponent("verified.epub")
+        try ZIP.writeFile(to:staging,count:paths.count,entry:{try overlay.entry(paths[$0])})
+        let verified=try IndexedPublication.open(staging,verifyAll:true)
+        try verify(overlay,verified:verified,added:added)
+        try Task.checkCancellation();try fm.moveItem(at:staging,to:destination)
+    }
+    private static func verify(_ overlay:DesignOverlay,verified:IndexedPublication,added:[String])throws{
+        let original=overlay.original
+        guard verified.documentPaths==added+original.documentPaths,verified.navigation==original.navigation,
+              Set(verified.resourcePaths)==Set(overlay.paths)else{throw BookError.invalid("design changed original order or resources")}
+        for i in original.documentPaths.indices{
+            try Task.checkCancellation()
+            guard try original.chapter(i)==verified.chapter(i+added.count)else{throw BookError.invalid("design changed original content")}
+        }
+        for path in overlay.paths{
+            try Task.checkCancellation()
+            guard try overlay.read(path)==verified.resourceData(at:path)else{throw BookError.invalid("resource changed")}
+        }
+    }
+    private static func render(_ files:DesignOverlay,meta:DesignMetadata,design:BookDesign)throws->[String]{
+        guard !files.contains("META-INF/signatures.xml") else { throw BookError.unsupported("signed EPUB") }
+        guard let containerBytes=try files.read("META-INF/container.xml")else{throw BookError.invalid("EPUB container")}
+        let container=try XMLReader.parse(containerBytes)
+        guard container.all("rootfile").count==1,let opf=container.all("rootfile").first?.attrs["full-path"],let opfData=try files.read(opf) else { throw BookError.unsupported("multiple renditions") }
         let package=try XMLReader.parse(opfData); try check(package)
         guard package.attrs["xmlns"]==opfNS,package.attrs["version"]?.hasPrefix("3.")==true,let metadata=package.children.first(where:{$0.name=="metadata"}),let manifest=package.children.first(where:{$0.name=="manifest"}),let spine=package.children.first(where:{$0.name=="spine"}) else { throw BookError.unsupported("design requires EPUB3 default OPF namespace") }
         guard !metadata.all("meta").contains(where:{$0.attrs["property"]=="rendition:layout" && $0.text.trimmingCharacters(in:.whitespacesAndNewlines)=="pre-paginated"}),!spine.all("itemref").contains(where:{($0.attrs["properties"] ?? "").contains("layout-pre-paginated")}) else { throw BookError.unsupported("fixed layout") }
@@ -272,7 +363,7 @@ public enum DesignEngine {
         try FrontPageRenderer.validatePages(pages)
         var addedManifest="", addedSpine="", newPages=[String]()
         func add(_ filename:String,_ data:Data,_ media:String,_ id:String,_ properties:String="") throws -> String {
-            let target=folder+"/"+filename; guard files[target]==nil else { throw BookError.conflict }; files[target]=data
+            let target=folder+"/"+filename; guard !files.contains(target) else { throw BookError.conflict };try files.put(data,at:target)
             addedManifest += "<item id=\"\(id)\" href=\"\(try BookEngine.escape(relative(target,from:opf)))\" media-type=\"\(media)\"\(properties.isEmpty ? "" : " properties=\"\(properties)\"")/>"
             return target
         }
@@ -294,16 +385,23 @@ public enum DesignEngine {
             let id=prefix+"-"+name, html="<html xmlns=\"\(htmlNS)\" xml:lang=\"zh-CN\"><head><title>\(try BookEngine.escape(label))</title>\(link)</head>\(body)</html>"
             newPages.append(try add(name+".xhtml",Data(html.utf8),"application/xhtml+xml",id)); addedSpine += "<itemref idref=\"\(id)\"/>"
         }
-        let title=try BookEngine.escape(book.title), author=try BookEngine.escape(book.author)
-        var frontImages=[Data:String](),frontBytes=0
-        let frontContext=pages.contains(where:{$0.blocks != nil}) ? try FrontPageContext.from(book,details:design.frontDetails,cover:design.coverImage):nil
+        let title=try BookEngine.escape(meta.title), author=try BookEngine.escape(meta.author)
+        var frontImages=[String:String](),frontBytes=0
+        var frontContext:FrontPageContext?
+        if pages.contains(where:{$0.blocks != nil}){
+            let cover=try design.coverImage ?? ProjectStore.declaredCover(read:{path,limit in
+                guard let size=files.original.resourceSize(at:path),size<=limit else{return nil}
+                return try files.original.resourceData(at:path,limit:limit)
+            })
+            frontContext=FrontPageContext(title:meta.title,author:meta.author,details:design.frontDetails ?? meta.details ?? BookDetails(),wordCount:meta.wordCount,cover:cover)
+        }
         for (i,p) in pages.enumerated() {
             if p.blocks != nil,let context=frontContext{
                 let body=try FrontPageRenderer.body(p,context:context){data,media in
-                    if let name=frontImages[data]{return name}
+                    let digest=ContentDigest.sha256(data);if let name=frontImages[digest]{return name}
                     frontBytes+=data.count;guard frontBytes<=12*1024*1024 else{throw BookError.limit("front output images")}
                     let n=frontImages.count+1,name="front-image-\(n)."+(media=="image/png" ? "png":"jpg")
-                    _=try add(name,data,media,prefix+"-front-image-\(n)");frontImages[data]=name;return name
+                    _=try add(name,data,media,prefix+"-front-image-\(n)");frontImages[digest]=name;return name
                 }
                 try page("front-\(i+1)","扉页",body);continue
             }
@@ -337,14 +435,13 @@ public enum DesignEngine {
             }.filter{!$0.isEmpty}.map{spacingStyle.isEmpty ? $0 : "<div\(spacingStyle)>\($0)</div>"}.joined()
             try page("front-\(i+1)","扉页","<body class=\"bc-page bc-\((p.theme ?? .classic).rawValue)\"\(bodyStyle)>\(elements)</body>")
         }
-        var replacedCover:String?=nil
         if let cover=design.coverImage {
             let (ext,media)=try image(cover)
             let official=manifest.children.filter{($0.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image")}
             let legacy=metadata.all("meta").filter{$0.attrs["name"]=="cover"}
             if !official.isEmpty || !legacy.isEmpty {
                 guard official.count==1,legacy.allSatisfy({$0.attrs["content"]==official[0].attrs["id"]}),official[0].attrs["media-type"]==media,let href=official[0].attrs["href"] else {throw BookError.unsupported("cover replacement requires a unique same-format cover")}
-                let target=try BookEngine.path(href,relativeTo:opf);guard files[target] != nil else {throw BookError.invalid("cover resource")};files[target]=cover;replacedCover=target
+                let target=try BookEngine.path(href,relativeTo:opf);guard files.contains(target) else {throw BookError.invalid("cover resource")};try files.put(cover,at:target)
             } else {
                 _=try add("cover."+ext,cover,media,prefix+"-cover-image","cover-image")
                 try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>")
@@ -354,9 +451,9 @@ public enum DesignEngine {
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
             try info.details?.validate()
             var extra=""
-            if info.showWordCount==true {extra += "<p>字数：\(book.wordCount)</p>"}
+            if info.showWordCount==true {extra += "<p>字数：\(meta.wordCount)</p>"}
             for (label,value) in info.details?.rows ?? [] {extra += "<p>\(try BookEngine.escape(label))：\(try BookEngine.escape(value))</p>"}
-            try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(book.chapters.count)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
+            try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(meta.documentCount)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
         }
         if let review=design.reviewPage {
             guard review.utf8.count<=500_000 else{throw BookError.limit("review page")}
@@ -370,17 +467,17 @@ public enum DesignEngine {
         }
         // Preserve old manifest/spine entries and all old XHTML body bytes, changing only head links.
         let items=Dictionary(uniqueKeysWithValues:manifest.children.filter{$0.name=="item"}.compactMap { item in item.attrs["id"].map{($0,item)} })
-        var changed=[String:Data]()
+        var changed=Set<String>()
         for ref in spine.children where ref.name=="itemref" && !bodyCSS.isEmpty {
             guard let id=ref.attrs["idref"],let item=items[id],let href=item.attrs["href"],item.attrs["media-type"]=="application/xhtml+xml" else { throw BookError.invalid("spine") }
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { continue }
-            let path=try BookEngine.path(href,relativeTo:opf); guard let data=files[path],changed[path]==nil else { throw BookError.unsupported("shared spine path") }
+            let path=try BookEngine.path(href,relativeTo:opf); guard let data=try files.read(path),changed.insert(path).inserted else { throw BookError.unsupported("shared spine path") }
             let root=try XMLReader.parse(data); try check(root)
             guard root.name=="html",root.attrs["xmlns"]==htmlNS,let head=root.children.first(where:{$0.name=="head"}),head.attrs["xmlns"]==nil || head.attrs["xmlns"]==htmlNS else { throw BookError.unsupported("XHTML head namespace") }
             let patch=try XMLPatch(data), end=try patch.unique("head",parent:["html"],closing:true)
             let link="<link rel=\"stylesheet\" type=\"text/css\" href=\"\(try BookEngine.escape(relative(cssPath,from:path)))\"/>"
             let updated=try patch.applying([(NSRange(location:end.range.location,length:0),link)])
-            changed[path]=data; files[path]=updated
+            try files.put(updated,at:path)
         }
         let patch=try XMLPatch(opfData), m=try patch.unique("manifest",parent:["package"],closing:true), s=try patch.unique("spine",parent:["package"],closing:false), md=try patch.unique("metadata",parent:["package"],closing:true)
         var edits=[(NSRange(location:m.range.location,length:0),addedManifest),(NSRange(location:NSMaxRange(s.range),length:0),addedSpine)]
@@ -400,11 +497,7 @@ public enum DesignEngine {
             guard let end=patch.tags.first(where:{$0.range.location>=start && $0.name=="meta" && $0.closing && $0.parents==["package","metadata"]}) else { throw BookError.invalid("modified meta end") }
             edits.append((NSRange(location:start,length:end.range.location-start),stamp))
         }
-        files[opf]=try patch.applying(edits)
-        let output=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
-        let verified=try BookEngine.parse(output,format:.epub)
-        guard verified.chapters.count==original.chapters.count+newPages.count,Array(verified.chapters.dropFirst(newPages.count))==original.chapters,verified.navigation==original.navigation else { throw BookError.invalid("design changed original content/order") }
-        for (path,data) in original.resources where path != opf && path != replacedCover && changed[path]==nil { guard verified.resources[path]==data else { throw BookError.invalid("resource changed") } }
-        return output
+        try files.put(patch.applying(edits),at:opf)
+        return newPages
     }
 }

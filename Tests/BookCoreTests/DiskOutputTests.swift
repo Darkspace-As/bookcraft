@@ -55,4 +55,38 @@ final class DiskOutputTests:XCTestCase {
         XCTAssertEqual(ContentDigest.portable(bytes),ContentDigest.sha256(bytes))
     }
 
+    func testDiskDesignPreservesResourcesAndText()throws{
+        let root=try sandbox();defer{try? FileManager.default.removeItem(at:root)}
+        let txt=try BookEngine.parse(Data("第一章\n原正文 & 内容".utf8),format:.txt,title:"测试")
+        let src=root.appendingPathComponent("source.epub"),dest=root.appendingPathComponent("designed.epub")
+        try BookEngine.export(txt,as:.epub).write(to:src)
+        let original=try IndexedPublication.open(src),before=try Data(contentsOf:src)
+        var design=BookDesign();design.frontPages=[.illustratedPreset()]
+        try DesignEngine.save(original,to:dest,design:design)
+        let result=try IndexedPublication.open(dest)
+        XCTAssertEqual(result.documentCount,original.documentCount+1)
+        XCTAssertEqual(result.navigation,original.navigation)
+        for path in original.resourcePaths where path != "EPUB/book.opf"{XCTAssertEqual(try result.resourceData(at:path),try original.resourceData(at:path))}
+        XCTAssertEqual(try result.chapter(1),try original.chapter(0))
+        XCTAssertEqual(try Data(contentsOf:src),before)
+        XCTAssertThrowsError(try DesignEngine.save(original,to:dest,design:design))
+        var typography=Typography();typography.indent=3;design.typography=typography
+        let styled=root.appendingPathComponent("styled.epub");try DesignEngine.save(original,to:styled,design:design)
+        let p=try IndexedPublication.open(styled)
+        XCTAssertEqual(try p.chapter(1),try original.chapter(0))
+        let css=try XCTUnwrap(p.resourcePaths.first{$0.contains("bcdesign-") && $0.hasSuffix("/style.css")})
+        XCTAssertEqual(try p.resourceData(at:css),Data("p{text-indent:3.0em;}".utf8))
+        XCTAssertEqual(try p.resourceData(at:"EPUB/style.css"),try original.resourceData(at:"EPUB/style.css"))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:root.path).allSatisfy{!$0.hasPrefix(".design-")})
+    }
+    func testDiskDesignFailureLeavesNoOutput()throws{
+        let root=try sandbox();defer{try? FileManager.default.removeItem(at:root)}
+        let src=root.appendingPathComponent("source.epub"),dest=root.appendingPathComponent("bad.epub")
+        let txt=try BookEngine.parse(Data("正文".utf8),format:.txt)
+        try BookEngine.export(txt,as:.epub).write(to:src)
+        var design=BookDesign(),style=Typography();style.foreground="red;invalid";design.typography=style
+        XCTAssertThrowsError(try DesignEngine.save(IndexedPublication.open(src),to:dest,design:design))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.path),["source.epub"])
+    }
+
 }
