@@ -116,6 +116,6 @@ final class DiskOutputTests:XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath:failure.path))
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:root.path).allSatisfy{!$0.hasPrefix(".editor-")})
         history.operations=[.epubSplit(chapter:0,block:1,title:"拆分")];history.cursor=1
-        XCTAssertFalse(ProfessionalEditor.supportsDiskHistory(history))
+        XCTAssertTrue(ProfessionalEditor.supportsDiskHistory(history))
     }
 }

@@ -195,11 +195,14 @@ public enum ProfessionalEditor {
     static func supportsDiskHistory(_ history:EditorHistory?)->Bool{
         guard let history,history.cursor>0,history.cursor<=history.operations.count else{return false}
         return history.operations.prefix(history.cursor).allSatisfy{op in
-            switch op{case .metadata,.paragraph,.replaceText,.stylesheet,.image:return true;default:return false}
+            switch op{case .metadata,.paragraph,.replaceText,.stylesheet,.image,.rename,.move,.epubSplit,.epubMerge:return true;default:return false}
         }
     }
-    /// Disk-backed edits that do not change the resource graph or reading order.
-    /// Writes a verified candidate, never modifies the original archive.
+    private static func structural(_ op:EditorOperation)->Bool{
+        switch op{case .rename,.move,.epubSplit,.epubMerge:return true;default:return false}
+    }
+    /// Replay local batches and structural operations into verified disk candidates.
+    /// The original remains immutable; only the final candidate is published.
     static func saveDisk(_ original:IndexedPublication,history:EditorHistory,to destination:URL)throws{
         guard supportsDiskHistory(history),history.operations.count<=32,try JSONEncoder().encode(history).count<=24*1024*1024 else{throw BookError.limit("disk edit history")}
         if let ids=history.operationIDs{guard ids.count==history.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}}
@@ -208,22 +211,53 @@ public enum ProfessionalEditor {
         let dir=destination.deletingLastPathComponent().appendingPathComponent(".editor-"+UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:dir,withIntermediateDirectories:true);defer{try? fm.removeItem(at:dir)}
         try original.archive.verifyAll()
-        let overlay=DesignOverlay(original,directory:dir),paths=Set(original.resourcePaths)
-        let old=try validate(original)
-        try mutate(Array(history.operations.prefix(history.cursor)),read:{try overlay.read($0)},exists:{paths.contains($0)},put:{data,path in try overlay.put(data,at:path)})
-        let entries=overlay.paths,candidate=dir.appendingPathComponent("candidate.epub")
-        try ZIP.writeFile(to:candidate,count:entries.count){try overlay.entry(entries[$0])}
-        let output=try IndexedPublication.build(ZIP.index(file:candidate),title:"Untitled",verifyAll:true)
-        guard output.documentPaths==original.documentPaths,output.navigation==original.navigation,Set(output.resourcePaths)==paths else{throw BookError.invalid("changed reading order or resources")}
-        let new=try validate(output)
-        guard Set(new.errors).isSubset(of:Set(old.errors))else{throw BookError.invalid("introduced broken links")}
-        for path in entries{
-            try Task.checkCancellation()
-            guard try output.resourceData(at:path)==overlay.read(path)else{throw BookError.invalid("edit output mismatch")}
+        var current=original,previous:URL?,pending=[EditorOperation]()
+        func stage(_ operations:[EditorOperation])throws{
+            let scratch=dir.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try fm.createDirectory(at:scratch,withIntermediateDirectories:true)
+            defer{try? fm.removeItem(at:scratch)}
+            let overlay=DesignOverlay(current,directory:scratch)
+            let old=try validate(current)
+            let structuralOp=operations.count==1 && structural(operations[0])
+            let expected:[String]
+            if structuralOp{expected=try EPUBStructure.stageDisk(current,operation:operations[0],overlay:overlay)}
+            else{
+                expected=current.documentPaths
+                try mutate(operations,read:{try overlay.read($0)},exists:{overlay.contains($0)},put:{try overlay.put($0,at:$1)})
+            }
+            let entries=overlay.paths,candidate=dir.appendingPathComponent(UUID().uuidString+".epub")
+            try ZIP.writeFile(to:candidate,count:entries.count){try overlay.entry(entries[$0])}
+            let output=try IndexedPublication.build(ZIP.index(file:candidate),title:"Untitled",verifyAll:true)
+            guard output.documentPaths==expected,Set(output.resourcePaths)==Set(entries)else{throw BookError.invalid("changed reading order or resources")}
+            let new=try validate(output)
+            if structuralOp{
+                guard new.errors.isEmpty else{throw BookError.invalid("chapter structure validation")}
+                if case let .rename(index,title)=operations[0]{
+                    guard output.chapterTitle(index)==title else{throw BookError.invalid("chapter rename validation")}
+                }
+            }else{
+                guard output.navigation==current.navigation,Set(new.errors).isSubset(of:Set(old.errors))else{throw BookError.invalid("introduced broken links or changed navigation")}
+            }
+            for path in entries{
+                try Task.checkCancellation()
+                guard try output.resourceData(at:path)==overlay.read(path)else{throw BookError.invalid("edit output mismatch")}
+            }
+            let obsolete=previous;current=output;previous=candidate
+            if let obsolete{try fm.removeItem(at:obsolete)}
         }
+        for op in history.operations.prefix(history.cursor){
+            try Task.checkCancellation()
+            if structural(op){
+                if !pending.isEmpty{try stage(pending);pending=[]}
+                try stage([op])
+            }else{pending.append(op)}
+        }
+        if !pending.isEmpty{try stage(pending)}
+        guard let previous else{throw BookError.invalid("empty edit transaction")}
         try Task.checkCancellation()
-        try fm.moveItem(at:candidate,to:destination)
+        try fm.moveItem(at:previous,to:destination)
     }
+
     public static func validate(_ book:Book) throws -> StructureReport {
         if book.format == .txt {return StructureReport(documents:book.chapters.count,resources:0,links:0,errors:[],warnings:[])}
         let paths=Set(book.resourcePaths)

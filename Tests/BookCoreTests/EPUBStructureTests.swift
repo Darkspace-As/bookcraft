@@ -86,4 +86,37 @@ extension EPUBStructureTests {
         XCTAssertTrue(try ProfessionalEditor.validate(input).errors.isEmpty)
     }
 
+
+    func testDiskStructureReplayAndIdentity()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let original=try fixture(),source=root.appendingPathComponent("source.epub")
+        try original.source.write(to:source)
+        let indexed=try IndexedPublication.open(source)
+        var history=EditorHistory()
+        history.operations=[.epubSplit(chapter:0,block:1,title:"新章"),.epubMerge(chapter:0),.metadata(title:"新书",author:"作者")]
+        for cursor in 1...history.operations.count{
+            history.cursor=cursor
+            let destination=root.appendingPathComponent("stage-\(cursor).epub")
+            try ProfessionalEditor.saveDisk(indexed,history:history,to:destination)
+            let disk=try IndexedPublication.open(destination),memory=try ProfessionalEditor.apply(original,history:history)
+            XCTAssertEqual(disk.documentPaths,memory.documentPaths);XCTAssertEqual(disk.navigation,memory.navigation)
+            XCTAssertEqual(disk.title,memory.title)
+            XCTAssertEqual(try ProfessionalEditor.validate(disk).errors,[])
+            for path in disk.resourcePaths where !path.hasSuffix(".opf"){XCTAssertEqual(try disk.resourceData(at:path),memory.resources[path])}
+            let originalID=try indexed.outline().documents[0].id
+            XCTAssertEqual(try disk.outline().documents[0].id,originalID)
+        }
+        history.operations=[.move(chapter:0,to:1)];history.cursor=1
+        let moved=root.appendingPathComponent("moved.epub")
+        try ProfessionalEditor.saveDisk(indexed,history:history,to:moved)
+        let reordered=try IndexedPublication.open(moved)
+        XCTAssertEqual(try reordered.outline().documents.map(\.id),Array(try indexed.outline().documents.map(\.id).reversed()))
+        history.operations=[.epubSplit(chapter:0,block:1,title:"新章"),.epubMerge(chapter:99)];history.cursor=2
+        let failed=root.appendingPathComponent("failed.epub")
+        XCTAssertThrowsError(try ProfessionalEditor.saveDisk(indexed,history:history,to:failed))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:failed.path))
+        XCTAssertEqual(try Data(contentsOf:source),original.source)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:root.path).allSatisfy{!$0.hasPrefix(".editor-")})
+    }
 }

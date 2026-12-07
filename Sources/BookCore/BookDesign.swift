@@ -231,30 +231,39 @@ final class DesignOverlay{
     let directory:URL?
     private var memory=[String:Data](),disk=[String:URL](),sizes=[String:Int]()
     private let originalPaths:Set<String>
+    private var removed=Set<String>()
     private var total:Int
     init(_ original:IndexedPublication,directory:URL?){
         self.original=original;self.directory=directory
         let paths=Set(original.resourcePaths);originalPaths=paths
         total=paths.reduce(0){$0+(original.resourceSize(at:$1) ?? 0)}
     }
-    func contains(_ path:String)->Bool{sizes[path] != nil || originalPaths.contains(path)}
+    func contains(_ path:String)->Bool{!removed.contains(path) && (sizes[path] != nil || originalPaths.contains(path))}
     func read(_ path:String)throws->Data?{
+        if removed.contains(path){return nil}
         if let value=memory[path]{return value}
         if let file=disk[path]{return try AutomationQueue.readBounded(file,limit:ZIP.entryLimit)}
         return try original.resourceData(at:path)
     }
     func put(_ data:Data,at path:String)throws{
         try Task.checkCancellation()
-        let old=sizes[path] ?? original.resourceSize(at:path) ?? 0
+        let old=contains(path) ? (sizes[path] ?? original.resourceSize(at:path) ?? 0):0
         let newTotal=total-old+data.count
         guard ZIP.safe(path),data.count<=ZIP.entryLimit,newTotal<=ZIP.totalLimit else{throw BookError.limit("design overlay")}
         if let directory{
             let url=disk[path] ?? directory.appendingPathComponent(UUID().uuidString+".entry")
             try data.write(to:url,options:.atomic);disk[path]=url
         }else{memory[path]=data}
-        sizes[path]=data.count;total=newTotal
+        removed.remove(path);sizes[path]=data.count;total=newTotal
     }
-    var paths:[String]{["mimetype"]+originalPaths.union(sizes.keys).filter{$0 != "mimetype"}.sorted()}
+    func remove(_ path:String)throws{
+        try Task.checkCancellation()
+        guard path != "mimetype",contains(path)else{throw BookError.invalid("edit removal")}
+        if let file=disk[path]{try FileManager.default.removeItem(at:file)}
+        total-=sizes[path] ?? original.resourceSize(at:path) ?? 0
+        disk[path]=nil;memory[path]=nil;sizes[path]=nil;removed.insert(path)
+    }
+    var paths:[String]{["mimetype"]+originalPaths.union(sizes.keys).subtracting(removed).filter{$0 != "mimetype"}.sorted()}
     func entry(_ path:String)throws->(String,Data){
         guard let data=try read(path)else{throw BookError.invalid("missing staged resource")}
         return(path,data)
