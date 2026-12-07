@@ -158,4 +158,38 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.savePrepared(prepared,for:d));XCTAssertEqual(try store.read(d.id).modified,d.modified)
     }
 
+    func testPublicationGraphDiagnosticsAndDuplicateAssets()throws{
+        let txt=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"甲")
+        var files=try ZIP.read(BookEngine.export(txt,as:.epub))
+        let html="""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>章节</title></head><body><p id="a"><a id="r" epub:type="noteref" href="#n">注</a><a href="#missing">坏链接</a><img src="a.png"/></p><p id="a">重复</p><aside epub:type="footnote" id="n">脚注</aside></body></html>
+        """
+        files["EPUB/c1.xhtml"]=Data(html.utf8)
+        let png=Data([1,2,3]);files["EPUB/a.png"]=png;files["EPUB/b.png"]=png
+        let opf=String(decoding:try XCTUnwrap(files["EPUB/book.opf"]),as:UTF8.self).replacingOccurrences(of:"</manifest>",with:"<item id=\"a\" href=\"a.png\" media-type=\"image/png\"/><item id=\"b\" href=\"b.png\" media-type=\"image/png\"/></manifest>")
+        files["EPUB/book.opf"]=Data(opf.utf8)
+        let book=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
+        let graph=try PublicationGraph.inspect(book),codes=Set(graph.diagnostics.map(\.code))
+        XCTAssertTrue(codes.contains(.missingAnchor));XCTAssertTrue(codes.contains(.duplicateAnchor))
+        XCTAssertTrue(codes.contains(.missingAlt));XCTAssertTrue(codes.contains(.noteWithoutBacklink));XCTAssertTrue(codes.contains(.duplicateAsset))
+        XCTAssertEqual(graph.duplicates.first?.repeatedBytes,3)
+        XCTAssertTrue(graph.edges.contains{$0.kind == .noteReference && $0.targetFragment=="n"})
+        XCTAssertEqual(try PublicationGraph.inspect(book).diagnostics.map(\.id),graph.diagnostics.map(\.id))
+    }
+    func testVersionDiffAndRevisionIdentity()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("book.txt");try Data("甲".utf8).write(to:url)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"));var d=try store.importFile(url)
+        XCTAssertNotNil(d.revision)
+        let v=try store.createVersion(d.id,name:"原始"),revision=d.revision
+        d.title="改名";d=try store.save(d);XCTAssertNotEqual(d.revision,revision)
+        XCTAssertEqual(try store.compareVersion(d.id,version:v.id).map(\.id),["书名"])
+        var stale=d;stale.revision=revision;XCTAssertThrowsError(try store.save(stale))
+        let first=try store.edit(d,operation:.appendChapter(title:"第二章",text:"乙"))
+        let operation=first.editorHistory?.operationIDs?.first;XCTAssertNotNil(operation)
+        let undone=try store.undoEdit(first),replacement=try store.edit(undone,operation:.appendChapter(title:"第三章",text:"丙"))
+        XCTAssertNotEqual(replacement.editorHistory?.operationIDs?.first,operation)
+    }
+
 }

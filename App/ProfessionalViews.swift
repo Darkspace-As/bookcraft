@@ -31,7 +31,8 @@ struct EditHistoryView:View {
 struct QualityCenter:View {
     let context:EditContext
     var body:some View{List{
-        NavigationLink{StructureCheckView(context:context)}label:{MenuRow("结构与链接检查","checkmark.shield","目录、锚点与正文结构")}
+        if context.draft.wrappedValue.format=="epub"{NavigationLink{GraphQualityView(context:context)}label:{PrimaryMenuRow("出版关系与质量报告","checkmark.shield","定位锚点、脚注、CSS、无障碍及重复资源",expanded:true)}}
+        NavigationLink{StructureCheckView(context:context)}label:{MenuRow("基础结构检查","checkmark.shield","目录、锚点与正文结构")}
         NavigationLink{ResourceAuditView(model:context.model,draft:context.draft.wrappedValue)}label:{MenuRow("成品资源报告","doc.text.magnifyingglass","图片、字体及 CSS 依赖")}
     }.bookPage("质量检查")}
 }
@@ -75,7 +76,7 @@ struct ChapterBlockEditor:View {
     let lines:[String]
     init(context:EditContext,chapter:Chapter,index:Int){self.context=context;self.chapter=chapter;self.index=index;self.lines=chapter.text.components(separatedBy:"\n")}
     var pages:Int {max(1,(lines.count+99)/100)}
-    var body:some View {VStack {HStack{Button("上一块"){page-=1;load()}.disabled(page==0 || text != initial);Spacer();Text("\(page+1) / \(pages)").font(.caption);Spacer();Button("下一块"){page+=1;load()}.disabled(page+1>=pages || text != initial)}.padding();if text != initial {Button("放弃本块未应用修改"){text=initial}};if text.utf8.count<=500_000 {TextEditor(text:$text).padding(8)}else{ContentUnavailableView("当前文本块过大",systemImage:"doc.text",description:Text("请先拆分原始长行或章节。"))}}.bookPage("分块正文").toolbar{Button("应用本块"){let start=page*100,count=min(100,lines.count-start),value=text;Task{if await context.apply(.replaceLines(chapter:index,start:start,count:count,text:value)){dismiss()}}}.disabled(!loaded || text.utf8.count>500_000)}.onAppear{if !loaded {load();loaded=true}} }
+    var body:some View {VStack {HStack{Button("上一块"){page-=1;load()}.disabled(page==0 || text != initial);Spacer();Text("\(page+1) / \(pages)").font(.caption);Spacer();Button("下一块"){page+=1;load()}.disabled(page+1>=pages || text != initial)}.padding();if text != initial {Button("放弃本块未应用修改"){text=initial}};if text.utf8.count<=500_000 {TextEditor(text:$text).padding(8)}else{ContentUnavailableView("当前文本块过大",systemImage:"doc.text",description:Text("请先拆分原始长行或章节。"))}}.bookPage("分块正文").guardUnapplied(loaded && text != initial).toolbar{Button("应用本块"){let start=page*100,count=min(100,lines.count-start),value=text;Task{if await context.apply(.replaceLines(chapter:index,start:start,count:count,text:value)){dismiss()}}}.disabled(!loaded || text.utf8.count>500_000)}.onAppear{if !loaded {load();loaded=true}} }
     func load(){text=lines.dropFirst(page*100).prefix(100).joined(separator:"\n");initial=text}
 }
 struct EPUBMetadataEditor:View {
@@ -94,11 +95,11 @@ struct ParagraphList:View {
 }
 struct ParagraphEditor:View {
     let context:EditContext;let path:String;let paragraph:EditableParagraph;@State private var text="";@Environment(\.dismiss) private var dismiss
-    var body:some View {TextEditor(text:$text).padding(8).bookPage("编辑段落").toolbar{Button("应用"){let v=text;Task{if await context.apply(.paragraph(path:path,index:paragraph.id,text:v)){dismiss()}}}.disabled(text.utf8.count>500_000)}.onAppear{text=paragraph.text} }
+    var body:some View {TextEditor(text:$text).padding(8).bookPage("编辑段落").guardUnapplied(text != paragraph.text).toolbar{Button("应用"){let v=text;Task{if await context.apply(.paragraph(path:path,index:paragraph.id,text:v)){dismiss()}}}.disabled(text.utf8.count>500_000)}.onAppear{text=paragraph.text} }
 }
 struct CSSResourceEditor:View {
-    let context:EditContext;let book:Book;let path:String;@State private var css="";@State private var loaded=false;@Environment(\.dismiss) private var dismiss
-    var body:some View {VStack(alignment:.leading){Text("只支持本地 CSS 安全子集。含 URL、@import、函数等的原样式不可直接应用；请保留原有资源依赖。").font(.caption).foregroundStyle(.secondary).padding();TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;loaded=true}} }
+    let context:EditContext;let book:Book;let path:String;@State private var css="";@State private var originalCSS="";@State private var loaded=false;@Environment(\.dismiss) private var dismiss
+    var body:some View {VStack(alignment:.leading){Text("只支持本地 CSS 安全子集。含 URL、@import、函数等的原样式不可直接应用；请保留原有资源依赖。").font(.caption).foregroundStyle(.secondary).padding();TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").guardUnapplied(loaded && css != originalCSS).toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;originalCSS=value;loaded=true}} }
 }
 struct ImageResourceEditor:View {
     let context:EditContext;let path:String;@State private var importing=false;@Environment(\.dismiss) private var dismiss
@@ -251,8 +252,8 @@ struct ProjectVersionsView:View{
             Button("清理未引用资源",systemImage:"externaldrive.badge.minus"){compacting=true}.disabled(context.dirty.wrappedValue || context.model.busy)
         }
         Section("已保存版本"){ForEach(versions){v in
-            Button{restoring=v}label:{MenuRow(v.name,"clock",v.created.formatted(date:.abbreviated,time:.shortened))}.disabled(context.dirty.wrappedValue || context.model.busy)
-                .swipeActions{Button("删除",role:.destructive){removing=v}}
+            NavigationLink{VersionComparisonView(context:context,version:v)}label:{MenuRow(v.name,"clock",v.created.formatted(date:.abbreviated,time:.shortened))}
+                .swipeActions{Button("删除",role:.destructive){removing=v};Button("恢复"){restoring=v}.tint(.blue).disabled(context.dirty.wrappedValue || context.model.busy)}
         }}
     }.bookPage("项目版本").task{await refresh()}
     .confirmationDialog("清理未引用的项目资源？",isPresented:$compacting,titleVisibility:.visible){Button("确认清理",role:.destructive){let id=context.draft.wrappedValue.id;Task{if let result=await context.model.work({try $0.projectStorage(id,compact:true)}){storage=result}}};Button("取消",role:.cancel){}}message:{Text("仅删除不被已保存项目、恢复草稿或命名版本引用的内部资源，不修改原书。")}
@@ -265,4 +266,72 @@ struct ProjectVersionsView:View{
         Button("取消",role:.cancel){removing=nil}
     }}
     func refresh()async{let id=context.draft.wrappedValue.id;if let result=await context.model.work({store in (try store.versions(id),try store.projectStorage(id))}){versions=result.0;storage=result.1}}
+}
+
+
+struct VersionComparisonView:View{
+    let context:EditContext,version:ProjectVersion
+    @State private var rows:[ProjectVersionDifference]?
+    var body:some View{List{
+        Section("比较已保存项目"){LabeledContent("历史版本",value:version.name);LabeledContent("创建时间",value:version.created.formatted(date:.abbreviated,time:.shortened))}
+        if let rows{
+            if rows.isEmpty{ContentUnavailableView("没有配置差异",systemImage:"checkmark.circle")}
+            else{Section("变更范围"){ForEach(rows){row in VStack(alignment:.leading,spacing:5){Text(row.id).font(.headline);LabeledContent("当前",value:row.current);LabeledContent("历史",value:row.saved)}.font(.subheadline)}}}
+        }else{ProgressView("比较版本")}
+    }.bookPage("版本对比").task{
+        let id=context.draft.wrappedValue.id,v=version.id
+        rows=await context.model.work{try $0.compareVersion(id,version:v)}
+    }}
+}
+struct GraphQualityView:View{
+    let context:EditContext
+    @State private var graph:PublicationGraph?
+    @State private var indexed:IndexedPublication?
+    @State private var book:Book?
+    @State private var failed=false
+    @State private var query=""
+    var body:some View{List{
+        Section{
+            Button("检查当前书籍",systemImage:"checkmark.shield"){Task{await inspect()}}.disabled(context.model.busy)
+            if failed{Text("未能完成关系检查，请查看日志或基础检查。").foregroundStyle(.secondary)}
+            if let graph{
+                LabeledContent("错误",value:String(graph.errorCount))
+                LabeledContent("警告",value:String(graph.warningCount))
+                LabeledContent("锚点 / 关系",value:"\(graph.anchorCount) / \(graph.edges.count)")
+                LabeledContent("重复资源组",value:String(graph.duplicates.count))
+                LabeledContent("检查覆盖",value:graph.coverageLimited ? "存在未分析规则":"已检查支持的规则")
+            }
+        }
+        if let graph{
+            ForEach(DiagnosticSeverity.allCases,id:\.self){severity in
+                let items=graph.diagnostics.filter{$0.severity==severity && (query.isEmpty || ($0.message+" "+$0.path+" "+$0.code.rawValue).localizedCaseInsensitiveContains(query))}
+                if !items.isEmpty{Section(severity == .error ? "错误":severity == .warning ? "警告":"优化建议"){
+                    ForEach(items){item in NavigationLink{detail(item)}label:{MenuRow(item.message,severity == .error ? "exclamationmark.triangle":"info.circle",item.code.rawValue+" · "+item.path)}}
+                }}
+            }
+            if !graph.duplicates.isEmpty{Section("字节完全相同的资源"){
+                ForEach(graph.duplicates){group in NavigationLink{List{
+                    LabeledContent("重复占用",value:ByteCountFormatter.string(fromByteCount:Int64(group.repeatedBytes),countStyle:.file))
+                    ForEach(group.paths,id:\.self){Text($0).textSelection(.enabled)}
+                    Text("仅报告候选，不自动修改引用或删除资源。").font(.caption)
+                }.bookPage("重复资源组")}label:{MenuRow("\(group.paths.count) 个相同资源","doc.on.doc",ByteCountFormatter.string(fromByteCount:Int64(group.repeatedBytes),countStyle:.file))}}
+            }}
+        }
+    }.bookPage("出版质量报告").searchable(text:$query,prompt:"编号、问题或文件路径")}
+    func inspect()async{
+        graph=nil;indexed=nil;book=nil;failed=false
+        let d=context.draft.wrappedValue
+        if let result=await context.model.work({store -> (PublicationGraph,IndexedPublication?,Book?) in
+            if let publication=try store.indexedPublication(d){return(try PublicationGraph.inspect(publication),publication,nil)}
+            let book=try store.book(d);return(try PublicationGraph.inspect(book),nil,book)
+        }){graph=result.0;indexed=result.1;book=result.2}else{failed=true}
+    }
+    func detail(_ item:PublicationDiagnostic)->some View{List{
+        Section("问题"){LabeledContent("编号",value:item.code.rawValue);Text(item.message);Text(item.suggestion).foregroundStyle(.secondary)}
+        Section("定位"){Text(item.path).textSelection(.enabled);if let anchor=item.anchor{LabeledContent("锚点",value:anchor)};if let target=item.targetPath{LabeledContent("目标文件",value:target)};if let fragment=item.targetFragment{LabeledContent("目标锚点",value:fragment)}
+            if let indexed,let index=indexed.documentPaths.firstIndex(of:item.path){NavigationLink("打开来源文档"){OutputPreview(publication:indexed,draft:context.draft.wrappedValue,initialPage:index,initialAnchor:item.anchor)}}
+            else if let book,book.resourceSize(at:item.path) != nil{NavigationLink("查看来源资源"){RawResourceView(book:book,path:item.path)}}
+        }
+        Section{Text("本报告为本地结构和资源分析，不替代 EPUBCheck。修复应在编辑器中执行并重新检查。").font(.caption).foregroundStyle(.secondary)}
+    }.bookPage("诊断详情")}
 }

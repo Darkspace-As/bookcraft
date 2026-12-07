@@ -87,13 +87,14 @@ struct MetadataView:View {
     @State private var localDetails=BookDetails()
     @State private var includeDetails=false
     var details:Binding<BookDetails>{$localDetails}
+    var unapplied:Bool{loaded && (title != draft.title || author != draft.author || localDetails != (draft.details ?? BookDetails()) || includeDetails != (draft.includeDetails==true))}
     var body:some View{Form {
         Section("基本信息"){TextField("书名",text:$title);TextField("作者",text:$author)
             LabeledContent("字数",value:wordCount.map(String.init) ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
         Section("书籍资料"){TextField("类型",text:Binding(get:{localDetails.category ?? ""},set:{localDetails.category=$0.isEmpty ? nil:$0}));TextField("上架日期",text:Binding(get:{localDetails.listedDate ?? ""},set:{localDetails.listedDate=$0.isEmpty ? nil:$0}));TextField("连载状态",text:Binding(get:{localDetails.serialStatus ?? ""},set:{localDetails.serialStatus=$0.isEmpty ? nil:$0}));TextField("来源",text:Binding(get:{localDetails.sourceName ?? ""},set:{localDetails.sourceName=$0.isEmpty ? nil:$0}));TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.bookPage("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.bookPage("书评")}label:{MenuRow("书评","text.bubble")}}
         Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
         Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:$includeDetails);Text("扩展资料保存在项目中；打开此选项后会写入新生成的信息页。").font(.caption).foregroundStyle(.secondary)}
-    }.bookPage("书籍资料").onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;loaded=true}}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
+    }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;loaded=true}}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
     func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.includeDetails=include;return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
 }
 struct ContentView:View {
@@ -149,7 +150,7 @@ struct TextEditorPage:View {
     @State private var text:String?;@State private var edited="";@State private var resetPlan=false
     var body:some View {
         Group {if let text {if text.utf8.count>500_000 {ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请在内容管理中使用章节分块编辑。"))}else{VStack(alignment:.leading){Text("编辑整理前的原始正文，保留章节标题。应用后需重新确认智能整理方案。").font(.caption).foregroundStyle(.secondary).padding(.horizontal);TextEditor(text:$edited).padding(8)}.toolbar{Button("应用"){if draft.plan != nil{resetPlan=true}else{apply()}}.disabled(edited==text || edited.utf8.count>500_000)}}}else{ContentUnavailableView("正文尚未载入",systemImage:"doc.text")}}
-        .bookPage("原始正文编辑").task{if text==nil {let d=draft;if let value=await model.work({try $0.editableText(d)}){text=value;edited=value}}}
+        .bookPage("原始正文编辑").guardUnapplied(text.map{$0 != edited} ?? false).task{if text==nil {let d=draft;if let value=await model.work({try $0.editableText(d)}){text=value;edited=value}}}
         .confirmationDialog("修改原始正文将清除已确认的整理方案，需重新生成变更预览。",isPresented:$resetPlan,titleVisibility:.visible){Button("应用并清除整理方案",role:.destructive){apply()};Button("取消",role:.cancel){}}
     }
     func apply(){draft.textOverride=edited;draft.plan=nil;dirty=true;text=edited}
@@ -164,4 +165,23 @@ struct TextPlanView:View {
         Button("生成变更预览") { let d=draft,p=plan;Task { if let r=await model.work({try $0.previewPlan(d,plan:p).report}) {report=r} } }.disabled(model.busy)
         if let report { Section("变更报告") { LabeledContent("字符数",value:"\(report.originalCharacters) → \(report.resultCharacters)"); LabeledContent("章节 / 卷",value:"\(report.chapterCount) / \(report.volumeCount)");ForEach(Array(report.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:"\(c.count)")};ForEach(Array(report.warnings.enumerated()),id:\.offset){_,w in Text(w).font(.caption)};Button("确认并保存整理方案") { let d=draft,p=plan;Task { if let saved=await model.work({try $0.confirmPlan(d,plan:p,confirm:true)}) {draft=saved;dirty=false;model.upsert(saved)} } }.disabled(model.busy) } }
     }.bookPage("智能整理").onAppear{if !ready {plan=draft.plan ?? model.preferences.plan;ready=true}}.onChange(of:planKey){report=nil} }
+}
+
+
+/// Local form fields are not part of the project checkpoint until Apply is pressed.
+private struct UnappliedEditorGuard:ViewModifier{
+    let changed:Bool
+    @State private var confirming=false
+    @Environment(\.dismiss) private var dismiss
+    func body(content:Content)->some View{
+        content.navigationBarBackButtonHidden(changed)
+            .toolbar{if changed{ToolbarItem(placement:.topBarLeading){Button("返回"){confirming=true}}}}
+            .confirmationDialog("放弃尚未应用的修改？",isPresented:$confirming,titleVisibility:.visible){
+                Button("放弃",role:.destructive){dismiss()}
+                Button("继续编辑",role:.cancel){}
+            }
+    }
+}
+extension View{
+    func guardUnapplied(_ changed:Bool)->some View{modifier(UnappliedEditorGuard(changed:changed))}
 }

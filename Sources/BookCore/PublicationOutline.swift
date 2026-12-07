@@ -5,7 +5,7 @@ public struct PublicationDocument:Sendable,Identifiable{
     public let index:Int,linear:Bool
 }
 public struct PublicationResource:Sendable,Identifiable{
-    public let id:String,mediaType:String
+    public let id:String,mediaType:String,manifestID:String
     public let bytes:Int
 }
 public struct PublicationNode:Sendable,Identifiable{
@@ -26,11 +26,11 @@ public struct PublicationOutline:Sendable{
         let pkg=try XMLReader.parse(raw,file:opf)
         let manifest=pkg.children.first{$0.name=="manifest"}?.children.filter{$0.name=="item"} ?? []
         let spine=pkg.children.first{$0.name=="spine"}
-        var resources=[PublicationResource](),byID=[String:String](),navPath:String?,seen=Set<String>(),limits=Set<String>()
+        var resources=[PublicationResource](),byID=[String:String](),pathIDs=[String:String](),navPath:String?,seen=Set<String>(),limits=Set<String>()
         for item in manifest{
             guard let id=item.attrs["id"],let href=item.attrs["href"],let media=item.attrs["media-type"],let path=try? BookEngine.path(href,relativeTo:opf),let bytes=size(path)else{continue}
             byID[id]=path
-            if seen.insert(path).inserted{resources.append(PublicationResource(id:path,mediaType:media,bytes:bytes))}
+            if seen.insert(path).inserted{pathIDs[path]=id;resources.append(PublicationResource(id:path,mediaType:media,manifestID:id,bytes:bytes))}
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav"){navPath=path}
         }
         let refs=spine?.children.filter{$0.name=="itemref"} ?? []
@@ -38,7 +38,7 @@ public struct PublicationOutline:Sendable{
         let documents=book.documentPaths.enumerated().map{i,path -> PublicationDocument in
             let count=documentIDs[path,default:0];documentIDs[path]=count+1
             let linear=refs.indices.contains(i) ? refs[i].attrs["linear"] != "no":true
-            return PublicationDocument(id:path+"\u{0}"+String(count),path:path,title:book.chapters.indices.contains(i) ? book.chapters[i].title:path,index:i,linear:linear)
+            return PublicationDocument(id:(pathIDs[path] ?? path)+"\u{0}"+String(count),path:path,title:book.chapters.indices.contains(i) ? book.chapters[i].title:path,index:i,linear:linear)
         }
         var identities=[String:Int]()
         func target(_ label:String,_ href:String,_ base:String)->NavigationEntry?{

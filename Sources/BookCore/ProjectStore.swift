@@ -25,6 +25,7 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
         var d=resolved ?? BookDesign(),info=d.infoPage ?? InfoPage()
         info.details=details;info.showWordCount=true;d.infoPage=info;return d
     }
+    public var revision:UUID? = nil
     public var modified: Date
 }
 
@@ -145,7 +146,7 @@ public struct ProjectStore: Sendable {
                 let b=try BookEngine.parse(data,format:.txt,title:fallback,encoding:encoding)
                 d.title=b.title;d.author=b.author;d.wordCount=b.wordCount;d.details=b.details
             }
-            d.imported=d.modified;try write(d);return d
+            d.imported=d.modified;d.revision=UUID();try write(d);return d
         }
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
     }
@@ -159,7 +160,7 @@ public struct ProjectStore: Sendable {
     public func checkpoint(_ draft:ProjectDraft)throws{try locked(draft.id){try checkpointUnlocked(draft)}}
     private func checkpointUnlocked(_ draft:ProjectDraft) throws {
         let current=try read(draft.id)
-        guard current.modified==draft.modified,current.filename==draft.filename,current.format==draft.format,current.encoding==draft.encoding else {throw BookError.conflict}
+        guard current.modified==draft.modified,current.revision==draft.revision,current.filename==draft.filename,current.format==draft.format,current.encoding==draft.encoding else {throw BookError.conflict}
         let data=try blobs(draft.id).encode(draft)
         try data.write(to:recoveryURL(draft.id),options:.atomic)
     }
@@ -169,7 +170,7 @@ public struct ProjectStore: Sendable {
         guard fm.fileExists(atPath:url.path) else {return nil}
         let d=try blobs(id).decode(AutomationQueue.readBounded(url,limit:96*1024*1024)).draft
         guard d.id==id,d.filename==current.filename,d.format==current.format,d.encoding==current.encoding else {throw BookError.invalid("recovery identity")}
-        guard d.modified==current.modified else {return nil}
+        guard d.modified==current.modified,d.revision==current.revision else {return nil}
         return d
     }
     public func discardRecovery(_ id:UUID)throws{try locked(id){try discardRecoveryUnlocked(id)}}
@@ -182,18 +183,18 @@ public struct ProjectStore: Sendable {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
         if !restoring,old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
-            let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
+            let encoder=ProjectBlobStore.comparisonEncoder();guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
         }
-        guard old.modified==draft.modified else {throw BookError.conflict}
+        guard old.modified==draft.modified,old.revision==draft.revision else {throw BookError.conflict}
         try draft.details?.validate()
-        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        let encoder=ProjectBlobStore.comparisonEncoder()
         if prepared==nil,try encoder.encode(old)==encoder.encode(draft){
             if try ProjectBlobStore.schema(AutomationQueue.readBounded(manifest(draft.id),limit:96*1024*1024))==1{try write(old)}
             try? discardRecovery(draft.id);return old
         }
         let count:Int
         if let prepared {
-            let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
+            let e=ProjectBlobStore.comparisonEncoder()
             guard try e.encode(prepared.snapshot)==e.encode(draft),
                   try ContentDigest.sha256(AutomationQueue.readBounded(prepared.url,limit:ZIP.totalLimit))==prepared.digest else{throw BookError.conflict}
             count=prepared.sourceWordCount
@@ -211,7 +212,7 @@ public struct ProjectStore: Sendable {
                 count=candidate.wordCount
             }
         }
-        var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
+        var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date();d.revision=UUID(); try write(d); try? discardRecovery(d.id); return d
     }
     /// Only unchanged EPUB content can use the original archive directly.
     public func indexedPublication(_ d:ProjectDraft)throws->IndexedPublication?{
@@ -290,7 +291,7 @@ public struct ProjectStore: Sendable {
     // Freeze a saved project into an independent job store; neither draft nor source is edited.
     func freeze(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int)throws->Int{try locked(draft.id){try freezeUnlocked(draft,into:destination,limit:limit)}}
     private func freezeUnlocked(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int) throws -> Int {
-        guard try read(draft.id).modified==draft.modified else{throw BookError.conflict}
+        let current=try read(draft.id);guard current.modified==draft.modified,current.revision==draft.revision else{throw BookError.conflict}
         let sourceURL=try source(draft),data=try AutomationQueue.readBounded(sourceURL,limit:min(ZIP.totalLimit,limit))
         let manifestData=try JSONEncoder().encode(draft)
         guard data.count+manifestData.count<=limit,manifestData.count<=96*1024*1024 else {throw BookError.limit("project snapshot")}
@@ -300,7 +301,12 @@ public struct ProjectStore: Sendable {
         catch {try? fm.removeItem(at:folder);throw error}
     }
     public func edit(_ draft:ProjectDraft,operation:EditorOperation) throws -> ProjectDraft {
-        var d=draft,h=d.editorHistory ?? EditorHistory();guard (0...h.operations.count).contains(h.cursor) else {throw BookError.invalid("history cursor")};h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(operation);h.cursor+=1;d.editorHistory=h
+        var d=draft,h=d.editorHistory ?? EditorHistory()
+        guard (0...h.operations.count).contains(h.cursor) else{throw BookError.invalid("history cursor")}
+        var ids=h.operationIDs ?? h.operations.map{_ in UUID()}
+        guard ids.count==h.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
+        ids=Array(ids.prefix(h.cursor));ids.append(UUID());h.operationIDs=ids
+        h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(operation);h.cursor+=1;d.editorHistory=h
         return try resolveEdit(d)
     }
     public func undoEdit(_ draft:ProjectDraft,redo:Bool=false) throws -> ProjectDraft {
@@ -414,7 +420,7 @@ extension ProjectStore {
         guard data.count==v.byteCount else{throw BookError.invalid("version size")}
         var draft=try blobs(id).decode(data).draft
         guard draft.id==id,draft.modified==v.modified else{throw BookError.invalid("version snapshot")}
-        draft.modified=current.modified
+        draft.modified=current.modified;draft.revision=current.revision
         return try commit(draft,prepared:nil,restoring:true)
     }
     public func deleteVersion(_ id:UUID,version:UUID)throws{try locked(id){try deleteVersionUnlocked(id,version:version)}}
@@ -451,6 +457,45 @@ extension ProjectStore{
                 }
             }
             return ProjectStorageReport(blobCount:files.count-count,storedBytes:files.reduce(0){$0+$1.size}-bytes,reclaimedCount:count,reclaimedBytes:bytes)
+        }
+    }
+}
+
+
+public struct ProjectVersionDifference:Sendable,Identifiable{
+    public let id:String,current:String,saved:String
+}
+extension ProjectStore{
+    public func compareVersion(_ id:UUID,version:UUID)throws->[ProjectVersionDifference]{
+        try locked(id){
+            let current=try read(id),v=try versionInfo(id,version)
+            let data=try AutomationQueue.readBounded(versionFolder(id,version).appendingPathComponent("draft.json"),limit:96*1024*1024)
+            let old=try blobs(id).decode(data).draft
+            guard data.count==v.byteCount,old.id==id,old.modified==v.modified else{throw BookError.invalid("version snapshot")}
+            let encoder=ProjectBlobStore.comparisonEncoder()
+            var rows=[ProjectVersionDifference]()
+            func compare<T:Encodable>(_ label:String,_ a:T,_ b:T,_ current:String="已变更",_ saved:String="历史配置")throws{
+                if try encoder.encode(a) != encoder.encode(b){rows.append(ProjectVersionDifference(id:label,current:current,saved:saved))}
+            }
+            try compare("书名",current.title,old.title,current.title,old.title)
+            try compare("作者",current.author,old.author,current.author,old.author)
+            try compare("书籍资料",current.details,old.details)
+            try compare("正文覆盖",current.textOverride,old.textOverride,current.textOverride.map{"\($0.count) 字符"} ?? "原始正文",old.textOverride.map{"\($0.count) 字符"} ?? "原始正文")
+            try compare("整理方案",current.plan,old.plan)
+            try compare("编辑历史",current.editorHistory,old.editorHistory,"\((current.editorHistory?.cursor ?? 0)) 项操作","\((old.editorHistory?.cursor ?? 0)) 项操作")
+            try compare("正文排版",current.design?.typography,old.design?.typography)
+            try compare("扉页",current.design?.frontPages,old.design?.frontPages,"\((current.design?.frontPages?.count ?? 0)) 页","\((old.design?.frontPages?.count ?? 0)) 页")
+            try compare("封面",current.design?.coverImage,old.design?.coverImage,current.design?.coverImage==nil ? "原封面":"自定义",old.design?.coverImage==nil ? "原封面":"自定义")
+            try compare("字体",current.design?.fontData,old.design?.fontData)
+            try compare("字体授权",current.design?.fontEmbeddingAuthorized,old.design?.fontEmbeddingAuthorized)
+            try compare("信息页",current.design?.infoPage,old.design?.infoPage)
+            try compare("书评页",current.design?.reviewPage,old.design?.reviewPage)
+            try compare("自定义页",current.design?.customPages,old.design?.customPages)
+            try compare("输出格式",current.preferredOutput,old.preferredOutput,current.preferredOutput?.rawValue ?? "默认",old.preferredOutput?.rawValue ?? "默认")
+            try compare("输出扩展资料",current.includeDetails,old.includeDetails)
+            try compare("模板来源",current.templateID,old.templateID)
+            try compare("模板修订",current.templateRevision,old.templateRevision)
+            return rows
         }
     }
 }

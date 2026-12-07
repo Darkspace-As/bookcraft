@@ -104,6 +104,13 @@ struct ProjectBlobStore:Sendable{
         guard result.count+budget.result().0<=Self.manifestLimit else{throw BookError.limit("project draft")}
         return result
     }
+    static func comparisonEncoder()->JSONEncoder{
+        let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
+        e.dataEncodingStrategy = .custom{data,encoder in
+            try ProjectBlobReference(bookcraftBlob:ContentDigest.sha256(data),size:data.count).encode(to:encoder)
+        }
+        return e
+    }
     static func schema(_ data:Data)throws->Int{try JSONDecoder().decode(DraftSchema.self,from:data).schemaVersion ?? 1}
     func decode(_ data:Data)throws->(draft:ProjectDraft,refs:Set<String>){
         let schema=try Self.schema(data)

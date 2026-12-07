@@ -22,6 +22,7 @@ public enum EditorOperation: Codable, Sendable {
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
+    public var operationIDs:[UUID]? = nil
     public var cursor=0
     public init() {}
 }
