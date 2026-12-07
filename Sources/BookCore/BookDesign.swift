@@ -116,6 +116,24 @@ public struct Typography: Codable, Sendable {
         css += "\n.bc-page{text-align:center;padding:12% 5%;}.bc-page p{text-indent:0;text-align:center;}.bc-rule{width:35%;margin:2em auto;border:0;border-top:1px solid currentColor;}.bc-classic{color:#5b4834;background:#f5efe3;}.bc-modern{color:#e7e9e8;background:#263237;}.bc-paper{color:#384c3e;background:#e8eee5;}.bc-minimal{color:#222222;background:#ffffff;}.bc-cover{margin:0;text-align:center;}.bc-cover img{max-width:100%;max-height:95vh;width:auto;height:auto;}"
         return css
     }
+    /// Overlay only explicitly selected values; never turn unspecified fields into defaults.
+    func overlayCSS(embedded:String?)throws->String {
+        _=try css(embedded:embedded)
+        var result=""
+        func family(_ f:BodyFont)->String{switch f{case .serif:"serif";case .sansSerif:"sans-serif";case .monospace:"monospace";case .cursive:"cursive";case .fantasy:"fantasy";case .system:"system-ui, sans-serif";case .embedded:"BookCraftEmbedded, serif"}}
+        func rule(_ selector:String,_ declarations:[String?]){
+            let values=declarations.compactMap{$0}
+            if !values.isEmpty{result += selector+"{"+values.joined(separator:";")+";}"}
+        }
+        func em(_ key:String,_ v:Double?)->String?{v.map{"\(key):\($0)em"}}
+        if let embedded{result += "@font-face{font-family:BookCraftEmbedded;src:url('\(embedded)');font-weight:normal;font-style:normal;}"}
+        rule("body",[font.map{"font-family:\(family($0))"},em("font-size",sizeEm),weight.map{"font-weight:\($0)"},lineHeight.map{"line-height:\($0)"},em("letter-spacing",letterSpacingEm),alignment.map{"text-align:\($0.rawValue)"},foreground.map{"color:\($0)"},background.map{"background-color:\($0)"},em("margin",marginEm),em("margin-top",marginTop),em("margin-right",marginRight),em("margin-bottom",marginBottom),em("margin-left",marginLeft),hyphenation.map{"hyphens:\($0 ? "auto":"manual")"}])
+        rule("p",[em("text-indent",indent),em("margin-top",paragraphBefore),em("margin-bottom",paragraphSpacing),em("margin-left",paragraphLeft),em("margin-right",paragraphRight),widows.map{"widows:\($0)"},orphans.map{"orphans:\($0)"},wrapLongWords.map{"overflow-wrap:\($0 ? "break-word":"normal")"}])
+        rule("h1,h2,h3",[em("font-size",headingSizeEm),headingAlignment.map{"text-align:\($0.rawValue)"},em("margin-top",headingBefore),em("margin-bottom",headingAfter),headingWeight.map{"font-weight:\($0)"},headingFont.map{"font-family:\(family($0))"},headingColor.map{"color:\($0)"},em("letter-spacing",headingLetterSpacing),headingLineHeight.map{"line-height:\($0)"},headingKeepNext.map{"break-after:\($0 ? "avoid":"auto")"}])
+        if notes == .subtle{result += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}"}
+        return result
+    }
+
 }
 public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint, seal }
 public struct FrontPage: Codable, Sendable {
@@ -263,9 +281,16 @@ public enum DesignEngine {
             let (ext,media)=try font(data), name="font."+ext; _=try add(name,data,media,prefix+"-font"); embedded=name
         }
         var typography=design.typography ?? Typography(); if design.fontData != nil && typography.font==nil { typography.font = .embedded }
-        _=try add("style.css",Data(try typography.css(embedded:embedded).utf8),"text/css",styleID)
+        let bodyCSS=try typography.overlayCSS(embedded:embedded)
+        if !bodyCSS.isEmpty{_=try add("style.css",Data(bodyCSS.utf8),"text/css",styleID)}
+        // Generated pages use their own defaults; component pages use inline layout only.
+        let frontCSS=try Typography().css(embedded:nil)
+        var frontStyleAdded=false
         func page(_ name:String,_ label:String,_ body:String) throws {
-            let id=prefix+"-"+name, html="<html xmlns=\"\(htmlNS)\" xml:lang=\"zh-CN\"><head><title>\(try BookEngine.escape(label))</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\(body)</html>"
+            let isComponent=body.hasPrefix("<body class=\"bc-component-page\"")
+            if !isComponent && !frontStyleAdded{_=try add("front.css",Data(frontCSS.utf8),"text/css",prefix+"-front-css");frontStyleAdded=true}
+            let link=isComponent ? "":"<link rel=\"stylesheet\" type=\"text/css\" href=\"front.css\"/>"
+            let id=prefix+"-"+name, html="<html xmlns=\"\(htmlNS)\" xml:lang=\"zh-CN\"><head><title>\(try BookEngine.escape(label))</title>\(link)</head>\(body)</html>"
             newPages.append(try add(name+".xhtml",Data(html.utf8),"application/xhtml+xml",id)); addedSpine += "<itemref idref=\"\(id)\"/>"
         }
         let title=try BookEngine.escape(book.title), author=try BookEngine.escape(book.author)
@@ -345,7 +370,7 @@ public enum DesignEngine {
         // Preserve old manifest/spine entries and all old XHTML body bytes, changing only head links.
         let items=Dictionary(uniqueKeysWithValues:manifest.children.filter{$0.name=="item"}.compactMap { item in item.attrs["id"].map{($0,item)} })
         var changed=[String:Data]()
-        for ref in spine.children where ref.name=="itemref" {
+        for ref in spine.children where ref.name=="itemref" && !bodyCSS.isEmpty {
             guard let id=ref.attrs["idref"],let item=items[id],let href=item.attrs["href"],item.attrs["media-type"]=="application/xhtml+xml" else { throw BookError.invalid("spine") }
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { continue }
             let path=try BookEngine.path(href,relativeTo:opf); guard let data=files[path],changed[path]==nil else { throw BookError.unsupported("shared spine path") }

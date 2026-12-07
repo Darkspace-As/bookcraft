@@ -135,7 +135,11 @@ final class BookDesignTests:XCTestCase {
         let path=try XCTUnwrap(out.documentPaths.first),html=String(decoding:try XCTUnwrap(out.resources[path]),as:UTF8.self)
         XCTAssertTrue(html.contains("甲 &amp; 书"));XCTAssertTrue(html.contains("奇幻"));XCTAssertTrue(html.contains("<table"));XCTAssertFalse(html.contains("隐藏内容"))
         XCTAssertEqual(out.resourcePaths.filter{$0.contains("/front-image-")}.count,1)
-        XCTAssertEqual(out.chapters.last,b.chapters.last)
+        // TXT serialization emits one block terminator per input line; compare with the baseline EPUB, not raw TXT.
+        let baseline=try BookEngine.parse(BookEngine.export(b,as:.epub),format:.epub)
+        XCTAssertEqual(baseline.chapters.last?.text,"正文 & 内容\n")
+        XCTAssertEqual(out.chapters.last,baseline.chapters.last)
+        for path in baseline.documentPaths{XCTAssertEqual(out.resources[path],baseline.resources[path])}
         let preview=try PreviewRenderer.html(book:out,page:0,design:round)
         XCTAssertTrue(preview.contains("data:image/png;base64,"));XCTAssertTrue(preview.contains("table-layout:fixed"))
         let second=try BookEngine.parse(Data("第二本正文".utf8),format:.txt,title:"乙书")
@@ -151,6 +155,34 @@ final class BookDesignTests:XCTestCase {
         let html=try FrontPageRenderer.preview(page,context:FrontPageContext(title:"测试",author:""))
         XCTAssertLessThan(try XCTUnwrap(html.range(of:"第二")?.lowerBound),try XCTUnwrap(html.range(of:"第一")?.lowerBound))
         page.blocks=[a,a];XCTAssertThrowsError(try FrontPageRenderer.preview(page,context:FrontPageContext(title:"测试",author:"")))
+    }
+
+    func testPageOnlyDesignPreservesOriginalStylesAndExplicitOverlay()throws{
+        let txt=try BookEngine.parse(Data("正文\n\n下一段\n".utf8),format:.txt,title:"书")
+        let original=try BookEngine.parse(BookEngine.export(txt,as:.epub),format:.epub)
+        var d=BookDesign();d.frontPages=[.illustratedPreset(),FrontPage()]
+        let result=try BookEngine.parse(BookEngine.export(original,as:.epub,design:d),format:.epub)
+        for path in original.resourcePaths where path != "EPUB/book.opf"{XCTAssertEqual(result.resources[path],original.resources[path],path)}
+        XCTAssertEqual(Array(result.chapters.dropFirst(2)),original.chapters)
+        XCTAssertEqual(result.navigation,original.navigation)
+        let component=String(decoding:try XCTUnwrap(result.resources[result.documentPaths[0]]),as:UTF8.self)
+        XCTAssertFalse(component.contains("rel=\"stylesheet\""))
+        var t=Typography();t.indent=3;d.typography=t
+        let changed=try BookEngine.parse(BookEngine.export(original,as:.epub,design:d),format:.epub)
+        let path=try XCTUnwrap(changed.resourcePaths.first{$0.contains("bcdesign-") && $0.hasSuffix("/style.css")})
+        XCTAssertEqual(String(decoding:try XCTUnwrap(changed.resources[path]),as:UTF8.self),"p{text-indent:3.0em;}")
+        XCTAssertEqual(changed.resources["EPUB/style.css"],original.resources["EPUB/style.css"])
+        XCTAssertEqual(Array(changed.chapters.dropFirst(2)),original.chapters)
+    }
+    func testTextConversionBlockTerminators()throws{
+        for input in ["甲","甲\n","甲\n\n乙","甲 & 乙\n\n"]{
+            let txt=try BookEngine.parse(Data(input.utf8),format:.txt,title:"测试")
+            let baseline=try BookEngine.parse(BookEngine.export(txt,as:.epub),format:.epub)
+            XCTAssertEqual(baseline.chapters[0].text,txt.chapters[0].text+"\n")
+            var d=BookDesign();d.frontPages=[.illustratedPreset()]
+            let final=try BookEngine.parse(BookEngine.export(baseline,as:.epub,design:d),format:.epub)
+            XCTAssertEqual(final.chapters.last,baseline.chapters.last)
+        }
     }
 
 }

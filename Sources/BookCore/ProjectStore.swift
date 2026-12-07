@@ -28,6 +28,10 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var modified: Date
 }
 
+public struct PreparedEPUB:Sendable {
+    public let snapshot:ProjectDraft,book:Book,url:URL,report:ResourceAuditReport
+    let sourceWordCount:Int
+}
 public struct ProjectInventory:Sendable {
     public let projects:[ProjectDraft], unreadable:[UUID]
 }
@@ -97,17 +101,27 @@ public struct ProjectStore: Sendable {
         _=try read(id);let url=recoveryURL(id)
         if fm.fileExists(atPath:url.path) {try fm.removeItem(at:url)}
     }
-    public func save(_ draft: ProjectDraft) throws -> ProjectDraft {
+    public func save(_ draft: ProjectDraft) throws -> ProjectDraft {try commit(draft,prepared:nil)}
+    private func commit(_ draft:ProjectDraft,prepared:PreparedEPUB?)throws->ProjectDraft {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
         if old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
             let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
         }
         guard old.modified==draft.modified else {throw BookError.conflict}
-        let candidate=try book(draft)
         try draft.details?.validate()
-        if let design=draft.effectiveDesign { _=try BookEngine.export(candidate,as:.epub,design:design) }
-        var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=candidate.wordCount;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
+        let count:Int
+        if let prepared {
+            let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
+            guard try e.encode(prepared.snapshot)==e.encode(draft),
+                  try AutomationQueue.readBounded(prepared.url,limit:ZIP.totalLimit)==prepared.book.source else{throw BookError.conflict}
+            count=prepared.sourceWordCount
+        }else{
+            let candidate=try book(draft)
+            if let design=draft.effectiveDesign{_=try BookEngine.export(candidate,as:.epub,design:design)}
+            count=candidate.wordCount
+        }
+        var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
     }
     public func book(_ d: ProjectDraft) throws -> Book {
         let url=try source(d)
@@ -141,12 +155,29 @@ public struct ProjectStore: Sendable {
         let p=try previewPlan(d,plan:plan); _=try p.accept(confirmChanges:confirm)
         var updated=d; updated.plan=plan; return try save(updated)
     }
-    public func export(_ d: ProjectDraft,format:BookFormat,allowLossy:Bool=false) throws -> URL {
+    /// One artifact for preview, resource inspection and sharing; immutable draft snapshot.
+    public func prepareEPUB(_ draft:ProjectDraft)throws->PreparedEPUB{
+        let candidate=try book(draft);try draft.details?.validate()
+        let bytes=try BookEngine.export(candidate,as:.epub,design:draft.effectiveDesign)
+        let verified=try BookEngine.parse(bytes,format:.epub),report=try ResourceAudit.inspect(verified)
+        let url=try outputURL(draft,format:.epub)
+        do{try AtomicOutput.write(to:url){try $0.write(contentsOf:bytes)}}
+        catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
+        return PreparedEPUB(snapshot:draft,book:verified,url:url,report:report,sourceWordCount:candidate.wordCount)
+    }
+    public func savePrepared(_ prepared:PreparedEPUB,for draft:ProjectDraft)throws->ProjectDraft{
+        try commit(draft,prepared:prepared)
+    }
+    private func outputURL(_ d:ProjectDraft,format:BookFormat)throws->URL{
         let out=root.appendingPathComponent("Exports",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:out,withIntermediateDirectories:true)
         let raw=d.title.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_" : String($0) }.joined()
         let name=String(raw.prefix(60)).trimmingCharacters(in:.whitespacesAndNewlines)
         let target=out.appendingPathComponent(name.isEmpty || name=="." || name==".." ? "BookCraft" : name).appendingPathExtension(format.rawValue)
+        return target
+    }
+    public func export(_ d:ProjectDraft,format:BookFormat,allowLossy:Bool=false)throws->URL{
+        let target=try outputURL(d,format:format),out=target.deletingLastPathComponent()
         do { try BookEngine.save(book(d),to:target,protecting:source(d),allowLossy:allowLossy,design:format == .epub ? d.effectiveDesign : nil); return target }
         catch { try? fm.removeItem(at:out); throw error }
     }

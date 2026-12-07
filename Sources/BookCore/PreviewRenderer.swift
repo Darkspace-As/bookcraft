@@ -30,7 +30,7 @@ public enum PreviewRenderer {
             }
             if embedded==nil {typography.font = .serif}
         }
-        let css=try typography.css(embedded:embedded),chapter=book.chapters[page]
+        var css=try typography.css(embedded:embedded);let chapter=book.chapters[page]
         var content:String,cls="",notice="",bodyStyle=""
         let pages=design?.frontPages ?? []
         if book.documentPaths.indices.contains(page),let data=book.resources[book.documentPaths[page]],data.count<=512*1024 {
@@ -39,7 +39,7 @@ public enum PreviewRenderer {
             let componentPage=body.attrs["class"]=="bc-component-page"
             var budget=(componentPage ? 12:4)*1024*1024
             content=try renderParts(body,book:book,path:path,budget:&budget,componentPage:componentPage)
-            if componentPage{bodyStyle=try componentStyle(body.attrs["style"])}
+            if componentPage{bodyStyle=try componentStyle(body.attrs["style"]);css=""}else if (body.attrs["class"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains(where:{$0=="bc-page" || $0=="bc-cover"}){css=try Typography().css(embedded:nil)}
             cls=className(body.attrs["class"])
             notice=componentPage ? "":"<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；跨文档链接可导航；原书 CSS 未完全还原。</p>"
         } else {
