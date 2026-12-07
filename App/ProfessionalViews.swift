@@ -8,12 +8,12 @@ import BookCore
     let model:Workspace;let draft:Binding<ProjectDraft>;let dirty:Binding<Bool>
     func apply(_ op:EditorOperation) async -> Bool {
         let d=draft.wrappedValue
-        guard let next=await model.work({try $0.edit(d,operation:op)}) else {return false}
+        guard let next=await model.work({store in let next=try store.edit(d,operation:op);try store.checkpoint(next);return next}) else {return false}
         draft.wrappedValue=next;dirty.wrappedValue=true;return true
     }
     func undo(_ redo:Bool) async {
         let d=draft.wrappedValue
-        if let next=await model.work({try $0.undoEdit(d,redo:redo)}) {draft.wrappedValue=next;dirty.wrappedValue=true}
+        if let next=await model.work({store in let next=try store.undoEdit(d,redo:redo);try store.checkpoint(next);return next}) {draft.wrappedValue=next;dirty.wrappedValue=true}
     }
 }
 struct EditHistoryView:View {
@@ -53,8 +53,13 @@ struct AddChapterView:View {
     }.bookPage("新增或导入章节").task(id:selected){chapters=[];index=0;if let id=selected,let d=context.model.projects.first(where:{$0.id==id}),let b=await context.model.work({store in try store.book(store.read(d.id))}){chapters=b.chapters}}}
 }
 struct ProfessionalChapters:View {
-    let context:EditContext;@State private var book:Book?
-    var body:some View {List {if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{ChapterOperations(context:context,chapter:book.chapters[i],index:i,canMerge:i+1<book.chapters.count && book.chapters[i].volume==book.chapters[i+1].volume,canMoveUp:i>0 && book.chapters[i].volume==book.chapters[i-1].volume)}label:{MenuRow(book.chapters[i].title,"doc.text",book.chapters[i].volume ?? "第 \(i+1) 个文档")}}}else{ProgressView()}}.bookPage("章节编辑").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
+    let context:EditContext;@State private var book:Book?;@State private var identities:[ChapterIdentity]=[]
+    var body:some View {List {if let book {ForEach(identities){row in
+        let i=row.index
+        if book.chapters.indices.contains(i){NavigationLink{ChapterOperations(context:context,chapter:book.chapters[i],index:i,canMerge:i+1<book.chapters.count && book.chapters[i].volume==book.chapters[i+1].volume,canMoveUp:i>0 && book.chapters[i].volume==book.chapters[i-1].volume)}label:{MenuRow(book.chapters[i].title,"doc.text",book.chapters[i].volume ?? "第 \(i+1) 个文档")}}
+    }}else{ProgressView()}}.bookPage("章节编辑").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue
+        if let result=await context.model.work({store in (try store.book(d),try store.chapterIdentities(d))}){book=result.0;identities=result.1}
+    }}
 }
 struct ChapterOperations:View {
     let context:EditContext;let chapter:Chapter;let index:Int;let canMerge:Bool;let canMoveUp:Bool

@@ -343,7 +343,7 @@ public struct ProjectStore: Sendable {
         var d=draft,h=d.editorHistory ?? EditorHistory()
         guard (0...h.operations.count).contains(h.cursor) else{throw BookError.invalid("history cursor")}
         guard !operations.isEmpty,operations.count<=32-h.cursor else{throw BookError.limit("edit transaction")}
-        var ids=h.operationIDs ?? h.operations.map{_ in UUID()}
+        var ids=try h.resolvedIDs(project:draft.id)
         guard ids.count==h.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
         ids=Array(ids.prefix(h.cursor));ids.append(contentsOf:operations.map{_ in UUID()});h.operationIDs=ids
         h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(contentsOf:operations);h.cursor=h.operations.count;d.editorHistory=h
@@ -360,6 +360,20 @@ public struct ProjectStore: Sendable {
             let staged=try edit(draft,operations:operations)
             return try commit(staged,prepared:nil)
         }
+    }
+    /// Logical chapter identities are scoped to this project and its unchanged base text/plan.
+    /// Merged IDs are lineage aliases, not exact paragraph/anchor destinations.
+    public func chapterIdentities(_ draft:ProjectDraft)throws->[ChapterIdentity]{
+        var base=draft;base.editorHistory=nil
+        let keys:[String]
+        if draft.format=="epub"{
+            let original=try IndexedPublication.build(ZIP.index(file:source(draft)),title:(draft.filename as NSString).deletingPathExtension,verifyAll:false)
+            keys=try original.outline().documents.map(\.id)
+        }else{
+            let original=try book(base)
+            keys=original.chapters.indices.map{String($0)}
+        }
+        return try (draft.editorHistory ?? EditorHistory()).chapterIdentities(project:draft.id,base:keys)
     }
     public func undoEdit(_ draft:ProjectDraft,redo:Bool=false) throws -> ProjectDraft {
         var d=draft;guard var h=d.editorHistory else {throw BookError.invalid("no history")};let next=h.cursor+(redo ? 1 : -1);guard (0...h.operations.count).contains(next) else {throw BookError.invalid("history boundary")};h.cursor=next;d.editorHistory=h;return try resolveEdit(d)

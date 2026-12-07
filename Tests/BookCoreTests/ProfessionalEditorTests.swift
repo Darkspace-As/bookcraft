@@ -74,4 +74,26 @@ final class ProfessionalEditorTests:XCTestCase {
         let id=UUID();corrupt.operationIDs=[id,id]
         XCTAssertThrowsError(try ProfessionalEditor.apply(BookEngine.parse(raw,format:.epub),history:corrupt))
     }
+
+    func testChapterIdentityLineageAndLegacyMigration()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("book.txt");try Data("甲\n乙\n丙".utf8).write(to:url)
+        let store=ProjectStore(root:root.appendingPathComponent("projects")),base=try store.importFile(url)
+        var legacy=base,h=EditorHistory()
+        h.operations=[.split(chapter:0,line:1,title:"二")];h.cursor=1;legacy.editorHistory=h
+        let split=try store.chapterIdentities(legacy)
+        let moved=try store.edit(legacy,operation:.move(chapter:1,to:0))
+        XCTAssertEqual(try store.chapterIdentities(moved).map(\.id),Array(split.map(\.id).reversed()))
+        let merged=try store.edit(moved,operation:.merge(chapter:0))
+        XCTAssertEqual(try store.chapterIdentities(merged).first?.mergedIDs,[split[0].id])
+        let undo=try store.undoEdit(merged)
+        XCTAssertEqual(try store.chapterIdentities(undo),try store.chapterIdentities(moved))
+        let branch=try store.edit(legacy,operation:.appendChapter(title:"新",text:"丁"))
+        XCTAssertEqual(try store.chapterIdentities(branch).prefix(2).map(\.id),split.map(\.id))
+        try store.checkpoint(branch)
+        let restored=try XCTUnwrap(store.recovery(base.id))
+        XCTAssertEqual(try store.chapterIdentities(restored),try store.chapterIdentities(branch))
+        XCTAssertEqual(try store.read(base.id).revision,base.revision)
+    }
 }

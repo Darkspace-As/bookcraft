@@ -119,4 +119,32 @@ extension EPUBStructureTests {
         XCTAssertEqual(try Data(contentsOf:source),original.source)
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:root.path).allSatisfy{!$0.hasPrefix(".editor-")})
     }
+
+    func testDiskAppendAndImageOperations()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let original=try fixture(),source=root.appendingPathComponent("source.epub")
+        try original.source.write(to:source);let indexed=try IndexedPublication.open(source),png=try XCTUnwrap(original.resources["EPUB/pic.png"])
+        var history=EditorHistory()
+        history.operations=[.appendChapter(title:"第三章",text:"新正文"),.addImage(chapter:2,name:"new.png",data:png,alt:"图"),.renameImage(path:"EPUB/new.png",name:"renamed.png")]
+        history.cursor=3
+        let output=root.appendingPathComponent("edited.epub")
+        try ProfessionalEditor.saveDisk(indexed,history:history,to:output)
+        let disk=try IndexedPublication.open(output),memory=try ProfessionalEditor.apply(original,history:history)
+        XCTAssertEqual(disk.documentPaths,memory.documentPaths);XCTAssertEqual(disk.navigation,memory.navigation)
+        for path in disk.resourcePaths where !path.hasSuffix(".opf"){XCTAssertEqual(try disk.resourceData(at:path),memory.resources[path])}
+        history.operations.append(.deleteImage(path:"EPUB/renamed.png"));history.cursor=4
+        let failure=root.appendingPathComponent("failure.epub")
+        XCTAssertThrowsError(try ProfessionalEditor.saveDisk(indexed,history:history,to:failure))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:failure.path))
+        var files=original.resources
+        files["EPUB/c1.xhtml"]=Data(String(decoding:files["EPUB/c1.xhtml"]!,as:UTF8.self).replacingOccurrences(of:"<img src=\"pic.png\" alt=\"图\"/>",with:"").utf8)
+        let unused=root.appendingPathComponent("unused.epub")
+        try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}).write(to:unused)
+        history.operations=[.deleteImage(path:"EPUB/pic.png")];history.cursor=1
+        let removed=root.appendingPathComponent("removed.epub")
+        try ProfessionalEditor.saveDisk(IndexedPublication.open(unused),history:history,to:removed)
+        XCTAssertNil(try IndexedPublication.open(removed).resourceData(at:"EPUB/pic.png"))
+        XCTAssertEqual(try Data(contentsOf:source),original.source)
+    }
 }

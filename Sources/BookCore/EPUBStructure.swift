@@ -190,14 +190,16 @@ public enum EPUBStructure {
     /// Run one structural operation against a disk overlay with the same rules as the memory editor.
     static func stageDisk(_ original:IndexedPublication,operation:EditorOperation,overlay:DesignOverlay)throws->[String]{
         let io=StructureIO(read:{try overlay.read($0)},exists:{overlay.contains($0)},put:{try overlay.put($0,at:$1)},remove:{try overlay.remove($0)})
+        if case let .appendChapter(title,text)=operation{return try appendResources(original.documentPaths,title:title,text:text,io:io)}
         let strict:Bool
-        switch operation{case .epubSplit,.epubMerge:strict=true;default:strict=false}
+        switch operation{case .epubSplit,.epubMerge,.addImage,.renameImage,.deleteImage:strict=true;default:strict=false}
         let layout=try Layout(read:io.read,exists:io.exists,requireRewriteSafety:strict,validate:{try ProfessionalEditor.validate(original)})
         switch operation{
         case let .rename(index,title):return try renameResources(layout,index:index,title:title,io:io)
         case let .move(index,other):return try swapResources(layout,index:index,other:other,io:io)
         case let .epubSplit(index,block,title):return try transformResources(layout,index:index,split:block,title:title,io:io)
         case let .epubMerge(index):return try transformResources(layout,index:index,split:nil,title:nil,io:io)
+        case .addImage,.renameImage,.deleteImage:return try imageResources(layout,operation:operation,paths:original.resourcePaths,io:io)
         default:throw BookError.unsupported("disk structure operation")
         }
     }
@@ -208,17 +210,21 @@ extension EPUBStructure {
     /// Manage images only in a verified simple package; reject unsupported reference mechanisms.
     static func editImage(_ book:Book,operation:EditorOperation)throws->Book {
         let layout=try Layout(book)
+        let result=try memoryEdit(book){try imageResources(layout,operation:operation,paths:book.resourcePaths,io:$0)}
+        guard result.navigation==book.navigation else{throw BookError.invalid("image edit navigation")}
+        return result
+    }
+    private static func imageResources(_ layout:Layout,operation:EditorOperation,paths:[String],io:StructureIO)throws->[String]{
         let known=Set(layout.items.map(\.path)+[layout.opf,"mimetype","META-INF/container.xml"])
-        guard Set(book.resources.keys).isSubset(of:known) else {throw BookError.unsupported("unlisted resources require manual review")}
-        var files=book.resources
-        let patch=try XMLPatch(files[layout.opf]!)
+        guard Set(paths).isSubset(of:known) else {throw BookError.unsupported("unlisted resources require manual review")}
+        let patch=try XMLPatch(io.require(layout.opf))
         var edits=[try timestamp(layout,patch:patch)]
         func safeName(_ name:String)throws {
             guard name.utf8.count<=128,name.range(of:#"^[A-Za-z0-9][A-Za-z0-9_.-]*\.(png|jpg|jpeg)$"#,options:.regularExpression) != nil else {throw BookError.invalid("use a simple PNG/JPEG filename")}
         }
         func media(_ name:String)->String {name.hasSuffix(".png") ? "image/png":"image/jpeg"}
         func path(_ name:String,near:String)->String {let dir=(near as NSString).deletingLastPathComponent;return dir.isEmpty ? name:dir+"/"+name}
-        func unique(_ path:String)throws {guard !files.keys.contains(where:{$0.lowercased()==path.lowercased()}) else {throw BookError.conflict}}
+        func unique(_ path:String)throws {guard !paths.contains(where:{$0.lowercased()==path.lowercased()}) else {throw BookError.conflict}}
         func item(_ path:String)throws->(Int,Item) {
             guard let i=layout.items.firstIndex(where:{$0.path==path}),["image/png","image/jpeg"].contains(layout.items[i].media) else {throw BookError.invalid("manifest image")};return(i,layout.items[i])
         }
@@ -231,39 +237,48 @@ extension EPUBStructure {
             var n=1;while layout.items.contains(where:{$0.id=="bc-image-\(n)"}){n+=1}
             let end=try patch.unique("manifest",parent:["package"],closing:true)
             edits.append((NSRange(location:end.range.location,length:0),"<item id=\"bc-image-\(n)\" href=\"\(try BookEngine.escape(uri(destination,nil,from:layout.opf)))\" media-type=\"\(kind)\"/>"))
-            let doc=try XMLPatch(files[chapterPath]!),body=try doc.unique("body",parent:["html"],closing:true)
-            files[chapterPath]=try doc.applying([(NSRange(location:body.range.location,length:0),"<p><img src=\"\(try BookEngine.escape(uri(destination,nil,from:chapterPath)))\" alt=\"\(try BookEngine.escape(alt))\"/></p>")]);files[destination]=data
+            let doc=try XMLPatch(io.require(chapterPath)),body=try doc.unique("body",parent:["html"],closing:true)
+            try io.put(doc.applying([(NSRange(location:body.range.location,length:0),"<p><img src=\"\(try BookEngine.escape(uri(destination,nil,from:chapterPath)))\" alt=\"\(try BookEngine.escape(alt))\"/></p>")]),chapterPath);try io.put(data,destination)
         case let .renameImage(old,name):
             try safeName(name);let (i,image)=try item(old);guard image.media==media(name),image.node.attrs.count==3 else {throw BookError.unsupported("image properties or type")}
             let destination=path(name,near:old);try unique(destination)
             let range=try element(patch,name:"item",parent:["package","manifest"],index:i)
             edits.append((range,"<item id=\"\(try BookEngine.escape(image.id))\" href=\"\(try BookEngine.escape(uri(destination,nil,from:layout.opf)))\" media-type=\"\(image.media)\"/>"))
-            for doc in layout.items where doc.media=="application/xhtml+xml" {files[doc.path]=try rewrite(files[doc.path]!,from:doc.path,to:doc.path){p,f in (p==old ? destination:p,f)}}
-            files[destination]=files.removeValue(forKey:old)
+            for doc in layout.items where doc.media=="application/xhtml+xml" {try Task.checkCancellation();try io.put(rewrite(io.require(doc.path),from:doc.path,to:doc.path){p,f in (p==old ? destination:p,f)},doc.path)}
+            let bytes=try io.require(old);try io.remove(old);try io.put(bytes,destination)
         case let .deleteImage(old):
             let (i,image)=try item(old);guard image.node.attrs.count==3 else {throw BookError.unsupported("protected image properties")}
             // Fail closed for any package metadata references, including EPUB2 cover IDs.
             var nodes=[layout.package];while let node=nodes.popLast(){if node !== image.node, node.attrs.values.contains(where:{$0==image.id || $0=="#"+image.id}) {throw BookError.invalid("image referenced by package")};nodes.append(contentsOf:node.children)}
             for doc in layout.items where doc.media=="application/xhtml+xml" {
-                var referenced=false;_ = try rewrite(files[doc.path]!,from:doc.path,to:doc.path){p,f in if p==old{referenced=true};return(p,f)}
+                var referenced=false;_ = try rewrite(io.require(doc.path),from:doc.path,to:doc.path){p,f in if p==old{referenced=true};return(p,f)}
                 guard !referenced else {throw BookError.invalid("image is referenced")}
             }
-            edits.append((try element(patch,name:"item",parent:["package","manifest"],index:i),""));files.removeValue(forKey:old)
+            edits.append((try element(patch,name:"item",parent:["package","manifest"],index:i),""));try io.remove(old)
         default:throw BookError.unsupported("image operation")
         }
-        files[layout.opf]=try patch.applying(edits)
-        let result=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
-        guard result.documentPaths==book.documentPaths,result.navigation==book.navigation,try ProfessionalEditor.validate(result).errors.isEmpty else {throw BookError.invalid("image edit validation")};return result
+        try io.put(patch.applying(edits),layout.opf)
+        return layout.spine.map(\.path)
     }
+
 }
 
 extension EPUBStructure {
     /// Append a plain-text chapter without moving or rewriting existing content or resource links.
     static func appendChapter(_ book:Book,title:String,text:String)throws->Book {
+        guard book.format == .epub else{throw BookError.unsupported("chapter append")}
+        var files=book.resources
+        let io=StructureIO(read:{files[$0]},exists:{files[$0] != nil},put:{data,path in files[path]=data},remove:{files[$0]=nil})
+        let paths=try appendResources(book.documentPaths,title:title,text:text,io:io)
+        let result=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
+        guard result.documentPaths==paths,Array(result.chapters.dropLast())==book.chapters,Array(result.navigation.dropLast())==book.navigation,result.navigation.last?.path==paths.last else{throw BookError.invalid("append validation")}
+        return result
+    }
+    private static func appendResources(_ documents:[String],title:String,text:String,io:StructureIO)throws->[String]{
         try ProfessionalEditor.validTitle(title)
-        guard text.utf8.count<=500_000,!text.contains("\0"),book.format == .epub,book.resources["META-INF/signatures.xml"]==nil,let container=book.resources["META-INF/container.xml"] else{throw BookError.unsupported("chapter append")}
+        guard text.utf8.count<=500_000,!text.contains("\0"),!io.exists("META-INF/signatures.xml"),let container=try io.read("META-INF/container.xml") else{throw BookError.unsupported("chapter append")}
         let roots=try XMLReader.parse(container).all("rootfile")
-        guard roots.count==1,let opf=roots.first?.attrs["full-path"],let raw=book.resources[opf] else{throw BookError.unsupported("rendition")}
+        guard roots.count==1,let opf=roots.first?.attrs["full-path"],let raw=try io.read(opf) else{throw BookError.unsupported("rendition")}
         let package=try XMLReader.parse(raw,file:opf)
         guard package.attrs["xmlns"]=="http://www.idpf.org/2007/opf",package.attrs["version"]?.hasPrefix("3.")==true,
               let manifest=package.children.first(where:{$0.name=="manifest"}),let spine=package.children.first(where:{$0.name=="spine"}),spine.attrs["toc"]==nil,
@@ -271,29 +286,27 @@ extension EPUBStructure {
         let items=manifest.children.filter{$0.name=="item"},navItems=items.filter{($0.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav")}
         guard navItems.count==1,let href=navItems.first?.attrs["href"] else{throw BookError.unsupported("unique navigation required")}
         let navPath=try BookEngine.path(href,relativeTo:opf)
-        guard let navData=book.resources[navPath] else{throw BookError.invalid("navigation")}
+        guard let navData=try io.read(navPath) else{throw BookError.invalid("navigation")}
         let root=try XMLReader.parse(navData,file:navPath),nav=try XMLPatch(navData)
         let toc=root.all("nav").filter{$0.attrs["epub:type"]=="toc"}
         guard toc.count==1,root.all("nav").count==1,toc[0].children.filter({$0.name=="ol"}).count==1 else{throw BookError.unsupported("single TOC required")}
         let end=try nav.unique("ol",parent:["html","body","nav"],closing:true)
-        var files=book.resources
         let dir=(opf as NSString).deletingLastPathComponent
         var n=1,id="bc-chapter-1",path=""
-        repeat{id="bc-chapter-\(n)";path=(dir.isEmpty ? "":dir+"/")+id+".xhtml";n+=1}while files[path] != nil || items.contains(where:{$0.attrs["id"]==id})
+        repeat{id="bc-chapter-\(n)";path=(dir.isEmpty ? "":dir+"/")+id+".xhtml";n+=1}while io.exists(path) || items.contains(where:{$0.attrs["id"]==id})
         let safe=try BookEngine.escape(title),body=try text.components(separatedBy:"\n").map{"<p>\(try BookEngine.escape($0))</p>"}.joined()
-        files[path]=Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>\(safe)</title></head><body><h1>\(safe)</h1>\(body)</body></html>".utf8)
-        files[navPath]=try nav.applying([(NSRange(location:end.range.location,length:0),"<li><a href=\"\(try BookEngine.escape(uri(path,nil,from:navPath)))\">\(safe)</a></li>")])
+        try io.put(Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>\(safe)</title></head><body><h1>\(safe)</h1>\(body)</body></html>".utf8),path)
+        try io.put(nav.applying([(NSRange(location:end.range.location,length:0),"<li><a href=\"\(try BookEngine.escape(uri(path,nil,from:navPath)))\">\(safe)</a></li>")]),navPath)
         let patch=try XMLPatch(raw),m=try patch.unique("manifest",parent:["package"],closing:true),s=try patch.unique("spine",parent:["package"],closing:true)
         var edits=[(NSRange(location:m.range.location,length:0),"<item id=\"\(id)\" href=\"\(try BookEngine.escape(uri(path,nil,from:opf)))\" media-type=\"application/xhtml+xml\"/>"),(NSRange(location:s.range.location,length:0),"<itemref idref=\"\(id)\"/>")]
         let meta=package.children.first(where:{$0.name=="metadata"})?.children.filter{$0.name=="meta"} ?? [],indices=meta.indices.filter{meta[$0].attrs["property"]=="dcterms:modified"}
         let stamp="<meta property=\"dcterms:modified\">\(ISO8601DateFormatter().string(from:Date()))</meta>"
         if indices.isEmpty{let end=try patch.unique("metadata",parent:["package"],closing:true);edits.append((NSRange(location:end.range.location,length:0),stamp))}
         else{guard indices.count==1,meta[indices[0]].attrs.count==1 else{throw BookError.unsupported("modified metadata")};edits.append((try element(patch,name:"meta",parent:["package","metadata"],index:indices[0]),stamp))}
-        files[opf]=try patch.applying(edits)
-        let result=try BookEngine.parse(ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)}),format:.epub)
-        guard result.documentPaths==book.documentPaths+[path],Array(result.chapters.dropLast())==book.chapters,Array(result.navigation.dropLast())==book.navigation,result.navigation.last?.path==path else{throw BookError.invalid("append validation")}
-        return result
+        try io.put(patch.applying(edits),opf)
+        return documents+[path]
     }
+
 }
 
 extension EPUBStructure {

@@ -26,6 +26,49 @@ public struct EditorHistory: Codable, Sendable {
     public var cursor=0
     public init() {}
 }
+public struct ChapterIdentity:Sendable,Identifiable,Equatable{
+    public let id:String
+    public var mergedIDs:[String]=[]
+    public var index:Int
+}
+extension EditorHistory{
+    func resolvedIDs(project:UUID)throws->[UUID]{
+        if let operationIDs{
+            guard operationIDs.count==operations.count,Set(operationIDs).count==operationIDs.count else{throw BookError.invalid("history operation identity")}
+            return operationIDs
+        }
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        return try operations.enumerated().map{index,operation in
+            let prefix=Data((project.uuidString+":"+String(index)+":").utf8)
+            let hex=ContentDigest.sha256(prefix+(try encoder.encode(operation)))
+            let value=String(hex.prefix(32)),chars=Array(value)
+            let uuid=[String(chars[0..<8]),String(chars[8..<12]),String(chars[12..<16]),String(chars[16..<20]),String(chars[20..<32])].joined(separator:"-")
+            guard let id=UUID(uuidString:uuid)else{throw BookError.invalid("legacy operation identity")};return id
+        }
+    }
+    func chapterIdentities(project:UUID,base:[String])throws->[ChapterIdentity]{
+        guard operations.count<=32,(0...operations.count).contains(cursor),Set(base).count==base.count else{throw BookError.invalid("chapter identity base")}
+        let ids=try resolvedIDs(project:project)
+        var rows=base.enumerated().map{ChapterIdentity(id:"base:"+$0.element,index:$0.offset)}
+        for i in 0..<cursor{
+            try Task.checkCancellation()
+            let next=ChapterIdentity(id:"edit:"+ids[i].uuidString,index:0)
+            switch operations[i]{
+            case .appendChapter:rows.append(next)
+            case let .split(chapter,_,_),let .epubSplit(chapter,_,_):
+                guard rows.indices.contains(chapter)else{throw BookError.invalid("split identity")};rows.insert(next,at:chapter+1)
+            case let .merge(chapter),let .epubMerge(chapter):
+                guard rows.indices.contains(chapter),chapter+1<rows.count else{throw BookError.invalid("merge identity")}
+                let removed=rows.remove(at:chapter+1);rows[chapter].mergedIDs += [removed.id]+removed.mergedIDs
+            case let .move(chapter,to):
+                guard rows.indices.contains(chapter),rows.indices.contains(to)else{throw BookError.invalid("move identity")};rows.swapAt(chapter,to)
+            default:break
+            }
+        }
+        for i in rows.indices{rows[i].index=i}
+        return rows
+    }
+}
 public struct EditorHit: Sendable, Identifiable {
     public let id:Int, chapter:Int, title:String, excerpt:String
 }
@@ -195,11 +238,11 @@ public enum ProfessionalEditor {
     static func supportsDiskHistory(_ history:EditorHistory?)->Bool{
         guard let history,history.cursor>0,history.cursor<=history.operations.count else{return false}
         return history.operations.prefix(history.cursor).allSatisfy{op in
-            switch op{case .metadata,.paragraph,.replaceText,.stylesheet,.image,.rename,.move,.epubSplit,.epubMerge:return true;default:return false}
+            switch op{case .metadata,.paragraph,.replaceText,.stylesheet,.image,.rename,.move,.epubSplit,.epubMerge,.appendChapter,.addImage,.renameImage,.deleteImage:return true;default:return false}
         }
     }
     private static func structural(_ op:EditorOperation)->Bool{
-        switch op{case .rename,.move,.epubSplit,.epubMerge:return true;default:return false}
+        switch op{case .rename,.move,.epubSplit,.epubMerge,.appendChapter,.addImage,.renameImage,.deleteImage:return true;default:return false}
     }
     /// Replay local batches and structural operations into verified disk candidates.
     /// The original remains immutable; only the final candidate is published.
@@ -231,7 +274,16 @@ public enum ProfessionalEditor {
             guard output.documentPaths==expected,Set(output.resourcePaths)==Set(entries)else{throw BookError.invalid("changed reading order or resources")}
             let new=try validate(output)
             if structuralOp{
-                guard new.errors.isEmpty else{throw BookError.invalid("chapter structure validation")}
+                switch operations[0]{
+                case .appendChapter:
+                    guard Set(new.errors).isSubset(of:Set(old.errors)),Array(output.navigation.dropLast())==current.navigation,output.navigation.last?.path==expected.last else{throw BookError.invalid("append validation")}
+                    for index in 0..<current.documentCount{
+                        guard try output.chapter(index)==current.chapter(index)else{throw BookError.invalid("append changed chapter")}
+                    }
+                case .addImage,.renameImage,.deleteImage:
+                    guard new.errors.isEmpty,output.navigation==current.navigation else{throw BookError.invalid("image edit validation")}
+                default:guard new.errors.isEmpty else{throw BookError.invalid("chapter structure validation")}
+                }
                 if case let .rename(index,title)=operations[0]{
                     guard output.chapterTitle(index)==title else{throw BookError.invalid("chapter rename validation")}
                 }
