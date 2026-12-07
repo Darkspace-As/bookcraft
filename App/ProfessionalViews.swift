@@ -237,6 +237,8 @@ struct ProjectVersionsView:View{
     @State private var name=""
     @State private var restoring:ProjectVersion?
     @State private var removing:ProjectVersion?
+    @State private var storage:ProjectStorageReport?
+    @State private var compacting=false
     var body:some View{List{
         Section("保存已提交版本"){
             TextField("版本名称",text:$name)
@@ -244,11 +246,16 @@ struct ProjectVersionsView:View{
                 .disabled(context.dirty.wrappedValue || context.model.busy || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             if context.dirty.wrappedValue{Text("先保存当前项目，再创建或恢复版本。").font(.caption).foregroundStyle(.secondary)}
         }
+        Section("资源存储"){
+            if let storage{LabeledContent("去重资源数",value:String(storage.blobCount));LabeledContent("资源占用",value:ByteCountFormatter.string(fromByteCount:Int64(storage.storedBytes),countStyle:.file))}
+            Button("清理未引用资源",systemImage:"externaldrive.badge.minus"){compacting=true}.disabled(context.dirty.wrappedValue || context.model.busy)
+        }
         Section("已保存版本"){ForEach(versions){v in
             Button{restoring=v}label:{MenuRow(v.name,"clock",v.created.formatted(date:.abbreviated,time:.shortened))}.disabled(context.dirty.wrappedValue || context.model.busy)
                 .swipeActions{Button("删除",role:.destructive){removing=v}}
         }}
     }.bookPage("项目版本").task{await refresh()}
+    .confirmationDialog("清理未引用的项目资源？",isPresented:$compacting,titleVisibility:.visible){Button("确认清理",role:.destructive){let id=context.draft.wrappedValue.id;Task{if let result=await context.model.work({try $0.projectStorage(id,compact:true)}){storage=result}}};Button("取消",role:.cancel){}}message:{Text("仅删除不被已保存项目、恢复草稿或命名版本引用的内部资源，不修改原书。")}
     .confirmationDialog("恢复此版本？",isPresented:Binding(get:{restoring != nil},set:{if !$0{restoring=nil}}),titleVisibility:.visible){
         Button("恢复",role:.destructive){if let v=restoring{let d=context.draft.wrappedValue;Task{if !context.dirty.wrappedValue,let restored=await context.model.work({try $0.restoreVersion(d.id,version:v.id,expectedModified:d.modified)}){context.draft.wrappedValue=restored;context.dirty.wrappedValue=false;context.model.upsert(restored);await refresh()}}};restoring=nil}
         Button("取消",role:.cancel){restoring=nil}
@@ -257,5 +264,5 @@ struct ProjectVersionsView:View{
         Button("删除",role:.destructive){if let v=removing{let id=context.draft.wrappedValue.id;Task{if await context.model.work({try $0.deleteVersion(id,version:v.id);return true})==true{await refresh()}}};removing=nil}
         Button("取消",role:.cancel){removing=nil}
     }}
-    func refresh()async{let id=context.draft.wrappedValue.id;if let result=await context.model.work({try $0.versions(id)}){versions=result}}
+    func refresh()async{let id=context.draft.wrappedValue.id;if let result=await context.model.work({store in (try store.versions(id),try store.projectStorage(id))}){versions=result.0;storage=result.1}}
 }

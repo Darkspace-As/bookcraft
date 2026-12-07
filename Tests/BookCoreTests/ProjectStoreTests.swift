@@ -102,4 +102,60 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertNil(try JSONDecoder().decode(FrontPage.self,from:Data("{}".utf8)).pageID)
     }
 
+    func testLegacyMigrationSharedBlobsAndSafeCompaction()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("book.txt");try Data("正文".utf8).write(to:source)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"));var d=try store.importFile(source)
+        let png=try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX2cAAAAASUVORK5CYII="))
+        var design=BookDesign(),p=FrontPage.illustratedPreset(),b=FrontBlock.make(.image)
+        b.image=png;p.blocks?.append(b);design.coverImage=png;design.frontPages=[p];d.design=design
+        let dir=store.root.appendingPathComponent(d.id.uuidString),manifest=dir.appendingPathComponent("draft.json")
+        // Simulate a previous version's portable Base64 draft.
+        try JSONEncoder().encode(d).write(to:manifest,options:.atomic)
+        XCTAssertEqual(try store.read(d.id).design?.coverImage,png)
+        d=try store.save(d)
+        XCTAssertEqual(try ProjectBlobStore.schema(Data(contentsOf:manifest)),2)
+        let storage=try store.projectStorage(d.id);XCTAssertEqual(storage.blobCount,1);XCTAssertEqual(storage.storedBytes,png.count)
+        let v=try store.createVersion(d.id,name:"含图片")
+        d.design=nil;d=try store.save(d)
+        XCTAssertEqual(try store.projectStorage(d.id,compact:true).reclaimedCount,0)
+        var recovery=d;recovery.design=design;try store.checkpoint(recovery)
+        try store.deleteVersion(d.id,version:v.id)
+        XCTAssertEqual(try store.projectStorage(d.id,compact:true).reclaimedCount,0)
+        let recoveryURL=dir.appendingPathComponent("recovery.json"),good=try Data(contentsOf:recoveryURL)
+        try Data("invalid".utf8).write(to:recoveryURL)
+        XCTAssertThrowsError(try store.projectStorage(d.id,compact:true))
+        try good.write(to:recoveryURL)
+        XCTAssertEqual(try store.recovery(d.id)?.design?.coverImage,png)
+        try store.discardRecovery(d.id)
+        XCTAssertEqual(try store.projectStorage(d.id,compact:true).reclaimedBytes,png.count)
+        XCTAssertEqual(try store.read(d.id).title,d.title)
+    }
+    func testBlobTamperAndAtomicManifestFailure()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("book.txt");try Data("甲".utf8).write(to:url)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"));var d=try store.importFile(url)
+        let original=d,dir=store.root.appendingPathComponent(d.id.uuidString),manifest=dir.appendingPathComponent("draft.json"),before=try Data(contentsOf:manifest)
+        let png=try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jX2cAAAAASUVORK5CYII="))
+        var design=BookDesign();design.coverImage=png;d.design=design
+        let assetDir=dir.appendingPathComponent("Assets-v1");try Data("not directory".utf8).write(to:assetDir)
+        XCTAssertThrowsError(try store.save(d));XCTAssertEqual(try Data(contentsOf:manifest),before)
+        XCTAssertEqual(try store.read(d.id).modified,original.modified)
+        try FileManager.default.removeItem(at:assetDir);d=try store.save(d)
+        let blob=try XCTUnwrap(FileManager.default.contentsOfDirectory(at:assetDir,includingPropertiesForKeys:nil).first)
+        var corrupt=png;corrupt[0] ^= 1;try corrupt.write(to:blob)
+        XCTAssertThrowsError(try store.read(d.id));XCTAssertThrowsError(try store.projectStorage(d.id,compact:true))
+        try png.write(to:blob);XCTAssertEqual(try store.read(d.id).design?.coverImage,png)
+    }
+    func testPreparedArtifactRejectsTampering()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("book.txt");try Data("正文".utf8).write(to:source)
+        let store=ProjectStore(root:root.appendingPathComponent("projects")),d=try store.importFile(source),prepared=try store.prepareEPUB(d)
+        var bytes=try Data(contentsOf:prepared.url);bytes[0] ^= 1;try bytes.write(to:prepared.url,options:.atomic)
+        XCTAssertThrowsError(try store.savePrepared(prepared,for:d));XCTAssertEqual(try store.read(d.id).modified,d.modified)
+    }
+
 }

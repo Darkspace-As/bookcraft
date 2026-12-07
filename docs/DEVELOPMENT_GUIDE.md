@@ -58,3 +58,8 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 - 已实现共享 EPUB 解析器，原始导入逐资源 CRC 验证且不保留全量解压资源；未编辑 EPUB 目录、正文预览、项目统计按需读取，成品报告和预览使用磁盘索引。TXT 无设计导出逐章写 ZIP，验证临时成品后再发布；复杂 EPUB 编辑/设计仍使用原有全量模型。
 - 成品 SHA-256 绑定，防止预览后被替换；按文档解析在后台执行。
 - 上轮 `7790519` 四个 CI job 均通过（76 tests, 7 EPUBCheck, simulator/device package, synthetic CLI benchmark）；RC2 release publish HTTP 403，已有校验通过的未签名 IPA artifact。链接：https://github.com/Darkspace-As/bookcraft/actions/runs/47798388759 及 https://github.com/Darkspace-As/bookcraft/actions/runs/47795946178 。
+
+### 第五批：资源存储与项目事务（源码待 CI）
+- 每项目 SHA-256 内容寻址资源库；草稿、恢复及命名版本共享图片/字体/二进制编辑资产，schema 1 Base64 可读、显式保存迁移 schema 2。模板交换仍为可移植 JSON。新版内部草稿不支持降级到旧 app；备份旧版项目后再升级。
+- 原子 manifest 为提交点、资产不可变；展开预算、摘要校验及明确的资源清理功能。清理前验证全部当前/恢复/命名版本清单，失败拒绝删除。单项目资产上限 256MiB；版本数仍 20，版本配置清单上限 128MiB（共享二进制单独计费）。
+- 同进程多 ProjectStore 实例共享每项目递归事务锁；保存、恢复、版本、清理和冻结互斥；不同项目锁独立，UI 全局任务入口仍串行。仅阅读状态等不影响成品的变更走增量提交；复杂样式与历史仍全书验证。

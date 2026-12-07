@@ -55,3 +55,5 @@ V1.1 第二批：命名版本仅复制已保存配置、共享不可变源；显
 V1.1 第三批：PublicationOutline 只读目录树与资源/文档索引，旧平面 navigation 保持；扉页编辑器迁移缺失页面 ID。基准脚本为合成文本 CLI 耗时/RSS 记录，不代表真机性能。
 
 V1.1 第四批：IndexedPublication 复用 BookEngine.scanEPUB 进行单文档解析与索引；不把空正文的元数据 Book 暴露给结构编辑器。只读目录/预览/资源检查走资源 provider；复杂编辑通过显式 materialize 或原 Book 模型处理。TXT 无设计输出使用 lazy entry writer 与临时归档校验；PreparedEPUB 仅持有磁盘索引、报告与 SHA-256。
+
+V1.1 第五批：ProjectBlobStore 按项目 SHA-256 资源寻址，草稿 schema 2 自定义 Data 编解码，旧 schema 1 自动读、显式保存迁移；模板/交换 JSON 不变。新 blob 先写后提交 manifest，失败只留可清理孤儿；显式清理须解码当前/恢复/版本全部引用。ProjectLocks 是同进程递归锁，不声称多进程事务或云同步。未变化的有效设计、正文和历史可复用已保存字数，避免阅读记录修改生成全书。

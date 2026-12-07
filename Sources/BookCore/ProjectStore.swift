@@ -65,6 +65,8 @@ public struct ProjectStore: Sendable {
     public let root: URL
     public init(root: URL) { self.root=root }
     private var fm: FileManager { .default }
+    private func locked<T>(_ id:UUID,_ operation:()throws->T)rethrows->T{try ProjectLocks.shared.run(root:root,id:id,operation)}
+    private func blobs(_ id:UUID)->ProjectBlobStore{ProjectBlobStore(root:folder(id).appendingPathComponent("Assets-v1",isDirectory:true))}
     private func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString,isDirectory:true) }
     private func manifest(_ id: UUID) -> URL { folder(id).appendingPathComponent("draft.json") }
     private func source(_ d: ProjectDraft) throws -> URL {
@@ -102,7 +104,8 @@ public struct ProjectStore: Sendable {
         guard data.count<=1024*1024 else{throw BookError.limit("project summary")}
         try data.write(to:summaryURL(d.id),options:.atomic)
     }
-    public func summary(_ id:UUID)throws->ProjectSummary{
+    public func summary(_ id:UUID)throws->ProjectSummary{try locked(id){try summaryUnlocked(id)}}
+    private func summaryUnlocked(_ id:UUID)throws->ProjectSummary{
         let (size,modified)=try stamp(id)
         if let bytes=try? AutomationQueue.readBounded(summaryURL(id),limit:1024*1024),
            let cached=try? JSONDecoder().decode(SummaryCache.self,from:bytes),
@@ -121,9 +124,10 @@ public struct ProjectStore: Sendable {
         }
         return SummaryInventory(projects:valid.sorted{$0.modified>$1.modified},unreadable:invalid.sorted{$0.uuidString<$1.uuidString})
     }
-    public func read(_ id: UUID) throws -> ProjectDraft {
+    public func read(_ id:UUID)throws->ProjectDraft{try locked(id){try readUnlocked(id)}}
+    private func readUnlocked(_ id: UUID) throws -> ProjectDraft {
         let bytes=try AutomationQueue.readBounded(manifest(id),limit:96*1024*1024)
-        let d=try JSONDecoder().decode(ProjectDraft.self,from:bytes)
+        let d=try blobs(id).decode(bytes).draft
         guard d.id==id, fm.fileExists(atPath:try source(d).path) else { throw BookError.invalid("project snapshot") }
         return d
     }
@@ -146,33 +150,34 @@ public struct ProjectStore: Sendable {
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
     }
     private func write(_ d:ProjectDraft) throws {
-        let data=try JSONEncoder().encode(d)
-        guard data.count<=96*1024*1024 else { throw BookError.limit("project draft") }
+        let data=try blobs(d.id).encode(d)
         try data.write(to:manifest(d.id),options:.atomic)
         try? cacheSummary(d)
     }
     private func recoveryURL(_ id:UUID) -> URL { folder(id).appendingPathComponent("recovery.json") }
     /// A checkpoint is not a committed project; it may contain temporarily invalid form values.
-    public func checkpoint(_ draft:ProjectDraft) throws {
+    public func checkpoint(_ draft:ProjectDraft)throws{try locked(draft.id){try checkpointUnlocked(draft)}}
+    private func checkpointUnlocked(_ draft:ProjectDraft) throws {
         let current=try read(draft.id)
         guard current.modified==draft.modified,current.filename==draft.filename,current.format==draft.format,current.encoding==draft.encoding else {throw BookError.conflict}
-        let data=try JSONEncoder().encode(draft)
-        guard data.count<=96*1024*1024 else {throw BookError.limit("recovery draft")}
+        let data=try blobs(draft.id).encode(draft)
         try data.write(to:recoveryURL(draft.id),options:.atomic)
     }
-    public func recovery(_ id:UUID) throws -> ProjectDraft? {
+    public func recovery(_ id:UUID)throws->ProjectDraft?{try locked(id){try recoveryUnlocked(id)}}
+    private func recoveryUnlocked(_ id:UUID) throws -> ProjectDraft? {
         let current=try read(id),url=recoveryURL(id)
         guard fm.fileExists(atPath:url.path) else {return nil}
-        let d=try JSONDecoder().decode(ProjectDraft.self,from:AutomationQueue.readBounded(url,limit:96*1024*1024))
+        let d=try blobs(id).decode(AutomationQueue.readBounded(url,limit:96*1024*1024)).draft
         guard d.id==id,d.filename==current.filename,d.format==current.format,d.encoding==current.encoding else {throw BookError.invalid("recovery identity")}
         guard d.modified==current.modified else {return nil}
         return d
     }
-    public func discardRecovery(_ id:UUID) throws {
+    public func discardRecovery(_ id:UUID)throws{try locked(id){try discardRecoveryUnlocked(id)}}
+    private func discardRecoveryUnlocked(_ id:UUID) throws {
         _=try read(id);let url=recoveryURL(id)
         if fm.fileExists(atPath:url.path) {try fm.removeItem(at:url)}
     }
-    public func save(_ draft: ProjectDraft) throws -> ProjectDraft {try commit(draft,prepared:nil)}
+    public func save(_ draft: ProjectDraft) throws -> ProjectDraft {try locked(draft.id){try commit(draft,prepared:nil)}}
     private func commit(_ draft:ProjectDraft,prepared:PreparedEPUB?,restoring:Bool=false)throws->ProjectDraft {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
@@ -182,17 +187,29 @@ public struct ProjectStore: Sendable {
         guard old.modified==draft.modified else {throw BookError.conflict}
         try draft.details?.validate()
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
-        if prepared==nil,try encoder.encode(old)==encoder.encode(draft){try? discardRecovery(draft.id);return old}
+        if prepared==nil,try encoder.encode(old)==encoder.encode(draft){
+            if try ProjectBlobStore.schema(AutomationQueue.readBounded(manifest(draft.id),limit:96*1024*1024))==1{try write(old)}
+            try? discardRecovery(draft.id);return old
+        }
         let count:Int
         if let prepared {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
             guard try e.encode(prepared.snapshot)==e.encode(draft),
                   try ContentDigest.sha256(AutomationQueue.readBounded(prepared.url,limit:ZIP.totalLimit))==prepared.digest else{throw BookError.conflict}
             count=prepared.sourceWordCount
+        }else if let cached=old.wordCount,old.title==draft.title,old.author==draft.author,old.textOverride==draft.textOverride,
+                 try encoder.encode(old.plan)==encoder.encode(draft.plan),
+                 try encoder.encode(old.editorHistory)==encoder.encode(draft.editorHistory),
+                 try encoder.encode(old.effectiveDesign)==encoder.encode(draft.effectiveDesign){
+            // No export-relevant changes (e.g. reading status, tags, preferred output).
+            count=cached
         }else{
-            let candidate=try book(draft)
-            if let design=draft.effectiveDesign{_=try BookEngine.export(candidate,as:.epub,design:design)}
-            count=candidate.wordCount
+            if draft.effectiveDesign==nil,let indexed=try indexedPublication(draft){count=indexed.wordCount}
+            else{
+                let candidate=try book(draft)
+                if let design=draft.effectiveDesign{_=try BookEngine.export(candidate,as:.epub,design:design)}
+                count=candidate.wordCount
+            }
         }
         var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
     }
@@ -255,7 +272,7 @@ public struct ProjectStore: Sendable {
         }catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
     }
     public func savePrepared(_ prepared:PreparedEPUB,for draft:ProjectDraft)throws->ProjectDraft{
-        try commit(draft,prepared:prepared)
+        try locked(draft.id){try commit(draft,prepared:prepared)}
     }
     private func outputURL(_ d:ProjectDraft,format:BookFormat)throws->URL{
         let out=root.appendingPathComponent("Exports",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
@@ -271,7 +288,9 @@ public struct ProjectStore: Sendable {
         catch { try? fm.removeItem(at:out); throw error }
     }
     // Freeze a saved project into an independent job store; neither draft nor source is edited.
-    func freeze(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int) throws -> Int {
+    func freeze(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int)throws->Int{try locked(draft.id){try freezeUnlocked(draft,into:destination,limit:limit)}}
+    private func freezeUnlocked(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int) throws -> Int {
+        guard try read(draft.id).modified==draft.modified else{throw BookError.conflict}
         let sourceURL=try source(draft),data=try AutomationQueue.readBounded(sourceURL,limit:min(ZIP.totalLimit,limit))
         let manifestData=try JSONEncoder().encode(draft)
         guard data.count+manifestData.count<=limit,manifestData.count<=96*1024*1024 else {throw BookError.limit("project snapshot")}
@@ -292,7 +311,7 @@ public struct ProjectStore: Sendable {
         if d.format=="epub" {guard d.textOverride==nil,d.plan==nil else {throw BookError.unsupported("EPUB draft text plan")};let original=try BookEngine.load(source(d));let edited=try ProfessionalEditor.apply(original,history:d.editorHistory ?? EditorHistory());d.title=edited.title;d.author=edited.author;return d}
         _=try book(d);return d
     }
-    public func delete(_ id: UUID) throws { _=try read(id); try fm.removeItem(at:folder(id)) }
+    public func delete(_ id: UUID) throws {try locked(id){_=try read(id);try fm.removeItem(at:folder(id))}}
 }
 
 extension ProjectStore {
@@ -363,7 +382,8 @@ extension ProjectStore {
         guard v.id==version,v.projectID==id,(0...96*1024*1024).contains(v.byteCount)else{throw BookError.invalid("version identity")}
         return v
     }
-    public func versions(_ id:UUID)throws->[ProjectVersion]{
+    public func versions(_ id:UUID)throws->[ProjectVersion]{try locked(id){try versionsUnlocked(id)}}
+    private func versionsUnlocked(_ id:UUID)throws->[ProjectVersion]{
         _=try read(id);let root=versionsFolder(id)
         guard fm.fileExists(atPath:root.path)else{return []}
         return try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).compactMap{url in
@@ -372,10 +392,11 @@ extension ProjectStore {
         }.sorted{$0.created>$1.created}
     }
     /// Explicit named snapshots of saved configuration, sharing the immutable source.
-    public func createVersion(_ id:UUID,name:String)throws->ProjectVersion{
+    public func createVersion(_ id:UUID,name:String)throws->ProjectVersion{try locked(id){try createVersionUnlocked(id,name:name)}}
+    private func createVersionUnlocked(_ id:UUID,name:String)throws->ProjectVersion{
         let name=name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty,name.utf8.count<=256 else{throw BookError.invalid("version name")}
-        let d=try read(id),existing=try versions(id),data=try JSONEncoder().encode(d)
+        let d=try read(id),existing=try versions(id),data=try blobs(id).encode(d)
         guard existing.count<20,data.count<=96*1024*1024,existing.reduce(0,{$0+$1.byteCount})+data.count<=128*1024*1024 else{throw BookError.limit("project versions")}
         let v=ProjectVersion(id:UUID(),projectID:id,name:name,created:Date(),modified:d.modified,byteCount:data.count)
         let temp=versionsFolder(id).appendingPathComponent(v.id.uuidString+".tmp",isDirectory:true)
@@ -386,17 +407,50 @@ extension ProjectStore {
             try fm.moveItem(at:temp,to:versionFolder(id,v.id));return v
         }catch{try? fm.removeItem(at:temp);throw error}
     }
-    public func restoreVersion(_ id:UUID,version:UUID,expectedModified:Date)throws->ProjectDraft{
+    public func restoreVersion(_ id:UUID,version:UUID,expectedModified:Date)throws->ProjectDraft{try locked(id){try restoreVersionUnlocked(id,version:version,expectedModified:expectedModified)}}
+    private func restoreVersionUnlocked(_ id:UUID,version:UUID,expectedModified:Date)throws->ProjectDraft{
         let current=try read(id);guard current.modified==expectedModified else{throw BookError.conflict}
         let v=try versionInfo(id,version),data=try AutomationQueue.readBounded(versionFolder(id,version).appendingPathComponent("draft.json"),limit:96*1024*1024)
         guard data.count==v.byteCount else{throw BookError.invalid("version size")}
-        var draft=try JSONDecoder().decode(ProjectDraft.self,from:data)
+        var draft=try blobs(id).decode(data).draft
         guard draft.id==id,draft.modified==v.modified else{throw BookError.invalid("version snapshot")}
         draft.modified=current.modified
         return try commit(draft,prepared:nil,restoring:true)
     }
-    public func deleteVersion(_ id:UUID,version:UUID)throws{
+    public func deleteVersion(_ id:UUID,version:UUID)throws{try locked(id){try deleteVersionUnlocked(id,version:version)}}
+    private func deleteVersionUnlocked(_ id:UUID,version:UUID)throws{
         _=try read(id);_=try versionInfo(id,version)
         try fm.removeItem(at:versionFolder(id,version))
+    }
+}
+
+
+extension ProjectStore{
+    /// Compaction is deliberately explicit and fail-closed: every authoritative
+    /// current, recovery and named-version manifest must decode and verify first.
+    public func projectStorage(_ id:UUID,compact:Bool=false)throws->ProjectStorageReport{
+        try locked(id){
+            let current=try read(id),store=blobs(id),files=try store.files()
+            var used=Set<String>()
+            func include(_ url:URL,expected:ProjectVersion?=nil)throws{
+                let bytes=try AutomationQueue.readBounded(url,limit:ProjectBlobStore.manifestLimit)
+                let decoded=try store.decode(bytes)
+                guard decoded.draft.id==id,decoded.draft.format==current.format,decoded.draft.filename==current.filename,decoded.draft.encoding==current.encoding else{throw BookError.invalid("asset manifest identity")}
+                if let expected{guard bytes.count==expected.byteCount,decoded.draft.modified==expected.modified else{throw BookError.invalid("asset version identity")}}
+                used.formUnion(decoded.refs)
+            }
+            if compact{
+                try include(manifest(id))
+                if fm.fileExists(atPath:recoveryURL(id).path){try include(recoveryURL(id))}
+                for version in try versions(id){try include(versionFolder(id,version.id).appendingPathComponent("draft.json"),expected:version)}
+            }
+            var count=0,bytes=0
+            if compact{
+                for file in files where !used.contains(file.digest){
+                    try fm.removeItem(at:file.url);count+=1;bytes+=file.size
+                }
+            }
+            return ProjectStorageReport(blobCount:files.count-count,storedBytes:files.reduce(0){$0+$1.size}-bytes,reclaimedCount:count,reclaimedBytes:bytes)
+        }
     }
 }
