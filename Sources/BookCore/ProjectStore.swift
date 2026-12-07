@@ -279,13 +279,37 @@ public struct ProjectStore: Sendable {
             else{try indexed.archive.verifyAll();try AtomicOutput.write(to:destination){try $0.write(contentsOf:indexed.archive.data)}}
             return indexed.wordCount
         }
+        if ProfessionalEditor.supportsDiskHistory(d.editorHistory),d.format=="epub"{
+            return try withDiskEditedEPUB(d){publication in
+                guard publication.title==d.title,publication.author==d.author else{throw BookError.unsupported("use professional metadata editor")}
+                if let design=d.effectiveDesign{try DesignEngine.save(publication,to:destination,design:design)}
+                else{try AtomicOutput.write(to:destination){try $0.write(contentsOf:publication.archive.data)}}
+                return publication.wordCount
+            }
+        }
         let candidate=try book(d)
         try BookEngine.save(candidate,to:destination,protecting:source(d),design:d.effectiveDesign)
         return candidate.wordCount
     }
+    private func withDiskEditedEPUB<T>(_ d:ProjectDraft,_ action:(IndexedPublication)throws->T)throws->T{
+        guard d.format=="epub",d.textOverride==nil,d.plan==nil,let history=d.editorHistory else{throw BookError.unsupported("EPUB draft text plan")}
+        let original=try IndexedPublication.build(ZIP.index(file:source(d)),title:(d.filename as NSString).deletingPathExtension,verifyAll:false)
+        let scratch=fm.temporaryDirectory.appendingPathComponent("BookCraft-edit-"+UUID().uuidString,isDirectory:true)
+        try fm.createDirectory(at:scratch,withIntermediateDirectories:true);defer{try? fm.removeItem(at:scratch)}
+        let candidate=scratch.appendingPathComponent("edited.epub")
+        try ProfessionalEditor.saveDisk(original,history:history,to:candidate)
+        let publication=try IndexedPublication.build(ZIP.index(file:candidate),title:"Untitled",verifyAll:false)
+        return try action(publication)
+    }
     func validateOutput(_ draft:ProjectDraft)throws->Int{
         if draft.effectiveDesign==nil{
             if let indexed=try indexedPublication(draft){return indexed.wordCount}
+            if draft.format=="epub",ProfessionalEditor.supportsDiskHistory(draft.editorHistory){
+                return try withDiskEditedEPUB(draft){publication in
+                    guard publication.title==draft.title,publication.author==draft.author else{throw BookError.unsupported("use professional metadata editor")}
+                    return publication.wordCount
+                }
+            }
             return try book(draft).wordCount
         }
         let dir=fm.temporaryDirectory.appendingPathComponent("BookCraft-validate-"+UUID().uuidString,isDirectory:true)
@@ -342,6 +366,10 @@ public struct ProjectStore: Sendable {
     }
     private func resolveEdit(_ draft:ProjectDraft) throws -> ProjectDraft {
         var d=draft
+        if d.format=="epub",ProfessionalEditor.supportsDiskHistory(d.editorHistory){
+            let metadata=try withDiskEditedEPUB(d){($0.title,$0.author)}
+            d.title=metadata.0;d.author=metadata.1;return d
+        }
         if d.format=="epub" {guard d.textOverride==nil,d.plan==nil else {throw BookError.unsupported("EPUB draft text plan")};let original=try BookEngine.load(source(d));let edited=try ProfessionalEditor.apply(original,history:d.editorHistory ?? EditorHistory());d.title=edited.title;d.author=edited.author;return d}
         _=try book(d);return d
     }

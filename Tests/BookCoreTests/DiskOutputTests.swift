@@ -89,4 +89,33 @@ final class DiskOutputTests:XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath:root.path),["source.epub"])
     }
 
+
+    func testDiskProfessionalEditorParityAndRollback()throws{
+        let root=try sandbox();defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("source.epub"),target=root.appendingPathComponent("edited.epub")
+        let book=try BookEngine.parse(Data("原正文 & 内容".utf8),format:.txt,title:"测试")
+        let raw=try BookEngine.export(book,as:.epub);try raw.write(to:source)
+        let original=try IndexedPublication.open(source),path=try XCTUnwrap(original.documentPaths.first)
+        let memory=try original.materialize()
+        let paragraphs=try ProfessionalEditor.paragraphs(memory,path:path)
+        let index=try XCTUnwrap(paragraphs.firstIndex(where:{$0.text.contains("原正文")}))
+        var history=EditorHistory();history.operations=[.metadata(title:"新书",author:"作者"),.paragraph(path:path,index:index,text:"新正文 & 内容"),.stylesheet(path:"EPUB/style.css",css:"p { color: #123456; }")]
+        history.cursor=history.operations.count
+        try ProfessionalEditor.saveDisk(original,history:history,to:target)
+        let disk=try IndexedPublication.open(target),expected=try ProfessionalEditor.apply(memory,history:history)
+        XCTAssertEqual(disk.title,expected.title);XCTAssertEqual(disk.author,expected.author)
+        XCTAssertEqual(disk.documentPaths,expected.documentPaths);XCTAssertEqual(disk.navigation,expected.navigation)
+        XCTAssertEqual(try disk.chapter(0),expected.chapters[0])
+        for resource in disk.resourcePaths where !resource.hasSuffix(".opf"){
+            XCTAssertEqual(try disk.resourceData(at:resource),expected.resourceData(at:resource))
+        }
+        XCTAssertEqual(try Data(contentsOf:source),raw)
+        let failure=root.appendingPathComponent("invalid.epub")
+        history.operations.append(.paragraph(path:path,index:9999,text:"失败"));history.cursor+=1
+        XCTAssertThrowsError(try ProfessionalEditor.saveDisk(original,history:history,to:failure))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:failure.path))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath:root.path).allSatisfy{!$0.hasPrefix(".editor-")})
+        history.operations=[.epubSplit(chapter:0,block:1,title:"拆分")];history.cursor=1
+        XCTAssertFalse(ProfessionalEditor.supportsDiskHistory(history))
+    }
 }

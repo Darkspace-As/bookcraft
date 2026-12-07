@@ -226,7 +226,7 @@ struct XMLPatch {
 
 /// Changed resources are staged separately; unchanged entries are read directly
 /// from the original ZIP index. The disk writer never retains all XHTML or images.
-private final class DesignOverlay{
+final class DesignOverlay{
     let original:IndexedPublication
     let directory:URL?
     private var memory=[String:Data](),disk=[String:URL](),sizes=[String:Int]()
