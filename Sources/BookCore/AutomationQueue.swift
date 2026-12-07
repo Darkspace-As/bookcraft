@@ -31,6 +31,8 @@ public struct AutomationJob: Codable, Sendable, Identifiable {
     public var projectID: UUID? = nil
     public var encoding: TextEncoding? = nil
     public var outputName: String? = nil
+    // Optional for manifests written before output integrity tracking.
+    public var outputDigest: String? = nil
     public var report: TextReport? = nil
     public var warnings: [String] = []
     public var error: String? = nil
@@ -68,8 +70,8 @@ public actor AutomationQueue {
         try bytes.write(to:manifest(batch.id),options:.atomic)
     }
     public func read(_ id:UUID) throws -> AutomationBatch {
-        let url=manifest(id); guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=Self.manifestLimit else { throw BookError.limit("batch manifest") }
-        var b=try JSONDecoder().decode(AutomationBatch.self,from:Data(contentsOf:url))
+        let url=manifest(id)
+        var b=try JSONDecoder().decode(AutomationBatch.self,from:Self.readBounded(url,limit:Self.manifestLimit))
         guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") }
         if active==id,let progress,let i=b.jobs.firstIndex(where:{$0.id==progress.job && $0.status == .running}){b.jobs[i].phase=progress.current()};return b
     }
@@ -84,7 +86,20 @@ public actor AutomationQueue {
         guard active==nil else { return }
         for var b in try list() {
             var changed=false
-            for i in b.jobs.indices where b.jobs[i].status == .running { b.jobs[i].status=b.cancelled ? .cancelled:.queued;b.jobs[i].error=nil;b.jobs[i].phase=nil;changed=true }
+            for i in b.jobs.indices {
+                let status=b.jobs[i].status
+                // A completed manifest is the commit point. Never remove committed output.
+                guard status != .completed && status != .completedWithWarnings else {continue}
+                let dir=jobFolder(b.id,b.jobs[i].id)
+                try Self.removeTransientFiles(dir)
+                if status == .running || (b.cancelled && status == .queued) {
+                    b.jobs[i].status=b.cancelled ? .cancelled:.queued
+                    b.jobs[i].error=nil;b.jobs[i].phase=nil;changed=true
+                }
+                if b.jobs[i].outputName != nil || b.jobs[i].outputDigest != nil {
+                    b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;changed=true
+                }
+            }
             if !b.paused && b.jobs.contains(where:{$0.status == .queued}) { b.paused=true;changed=true }
             if changed { try write(b) }
         }
@@ -122,6 +137,26 @@ public actor AutomationQueue {
             try write(b);return b
         } catch {try? fm.removeItem(at:base);throw error}
     }
+    // Work and output are private to this job. Input and frozen project snapshots are never removed here.
+    private static func removeTransientFiles(_ dir:URL)throws{
+        let fm=FileManager.default
+        for name in ["work","output"]{
+            let url=dir.appendingPathComponent(name,isDirectory:true)
+            if fm.fileExists(atPath:url.path){try fm.removeItem(at:url)}
+        }
+    }
+    private static func digestOutput(_ url:URL)throws->String{
+        let info=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey,.fileSizeKey])
+        guard info.isRegularFile==true,info.isSymbolicLink != true,let size=info.fileSize,size>=0,size<=ZIP.totalLimit else{
+            throw BookError.invalid("output file")
+        }
+        try Task.checkCancellation()
+        let bytes=try Data(contentsOf:url,options:.mappedIfSafe)
+        guard bytes.count==size,bytes.count<=ZIP.totalLimit else{throw BookError.invalid("output size changed")}
+        let digest=ContentDigest.sha256(bytes)
+        try Task.checkCancellation()
+        return digest
+    }
     static func safeName(_ s:String)->Bool { !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\\") && !s.contains("\0") && s.utf8.count<=255 }
     static func readBounded(_ url:URL,limit:Int) throws -> Data {
         let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile != false,(info.fileSize ?? 0)<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
@@ -140,7 +175,7 @@ public actor AutomationQueue {
     public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
         var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
         if b.jobs[i].status == .needsConfirmation && !confirmChanges {throw BookError.invalid("confirm changes before retry")}
-        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
+        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
     }
     public func runNext(_ id:UUID) async throws -> Bool {
         guard active==nil else {throw BookError.conflict}
@@ -153,19 +188,23 @@ public actor AutomationQueue {
         // Read fresh state: pause or cancel may have arrived during the detached worker.
         var current=try read(id);guard let index=current.jobs.firstIndex(where:{$0.id==job.id}),current.jobs[index].status == .running else {throw BookError.conflict}
         if current.cancelled || result.status == .cancelled || Task.isCancelled{
-            let output=dir.appendingPathComponent("output",isDirectory:true)
-            if fm.fileExists(atPath:output.path){try fm.removeItem(at:output)}
-            result.status = .cancelled;result.outputName=nil;result.error=nil;current.paused=true
+            try Self.removeTransientFiles(dir)
+            result.status = .cancelled;result.outputName=nil;result.outputDigest=nil;result.error=nil;current.paused=true
         }
-        result.phase=nil;current.jobs[index]=result;try write(current);return true
+        result.phase=nil;current.jobs[index]=result
+        do {try write(current)} catch {
+            // Without a committed manifest the generated output is not a published result.
+            try? Self.removeTransientFiles(dir)
+            throw error
+        }
+        return true
     }
     private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions,progress:JobProgress)->AutomationJob {
         var j=initial;let fm=FileManager.default, work=dir.appendingPathComponent("work",isDirectory:true),out=dir.appendingPathComponent("output",isDirectory:true)
         defer {try? fm.removeItem(at:work)}
         do {
             try Task.checkCancellation()
-            if fm.fileExists(atPath:work.path){try fm.removeItem(at:work)}
-            if fm.fileExists(atPath:out.path){try fm.removeItem(at:out)}
+            try Self.removeTransientFiles(dir)
             let store:ProjectStore,draft:ProjectDraft
             if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
             else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
@@ -193,9 +232,11 @@ public actor AutomationQueue {
                 try Task.checkCancellation()
             }else{try BookEngine.writeTXT(store.book(d),to:destination,allowLossy:options.allowLossy)}
             try Task.checkCancellation()
-            progress.set(.committing);j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
-        } catch is CancellationError{try? fm.removeItem(at:out);j.status = .cancelled;j.error=nil;j.outputName=nil}
-        catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
+            progress.set(.committing)
+            j.outputDigest=try digestOutput(destination)
+            j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
+        } catch is CancellationError{try? fm.removeItem(at:out);j.status = .cancelled;j.error=nil;j.outputName=nil;j.outputDigest=nil}
+        catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil;j.outputDigest=nil}
         return j
     }
     static func outputName(_ title:String,format:BookFormat)->String {
@@ -204,8 +245,13 @@ public actor AutomationQueue {
     }
     public func outputs(_ id:UUID) throws -> [URL] {
         let b=try read(id);return try b.jobs.compactMap { j in
-            guard [.completed,.completedWithWarnings].contains(j.status),let n=j.outputName,safeOutput(n) else {return nil}
-            let url=jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n);guard fm.fileExists(atPath:url.path) else {throw BookError.invalid("missing output")};return url
+            guard [.completed,.completedWithWarnings].contains(j.status) else {return nil}
+            guard let n=j.outputName,safeOutput(n) else {throw BookError.invalid("output filename")}
+            let url=jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n)
+            let digest=try Self.digestOutput(url)
+            if let expected=j.outputDigest,expected != digest{throw BookError.invalid("output integrity mismatch")}
+            // Older manifests have no trusted digest; do not silently invent one.
+            return url
         }
     }
     public func archiveOutputs(_ id:UUID) throws -> URL {

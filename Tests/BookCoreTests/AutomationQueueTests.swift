@@ -92,4 +92,67 @@ import XCTest
         XCTAssertEqual(final.jobs.first?.status,.cancelled);XCTAssertTrue(final.paused);XCTAssertTrue(outputs.isEmpty)
     }
 
+
+    func testInterruptedOutputCleanupPreservesCommittedJobsAndInputs() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let fm=FileManager.default,source=root.appendingPathComponent("source.txt")
+        try Data("正文".utf8).write(to:source)
+        let batch=try await q.enqueue([.file(source,nil),.file(source,nil),.file(source,nil)])
+        try await q.resume(batch.id);_ = try await q.runNext(batch.id)
+        let completed=try await q.outputs(batch.id)
+        XCTAssertEqual(completed.count,1)
+        let original=try Data(contentsOf:completed[0])
+        let dir=root.appendingPathComponent("queue").appendingPathComponent(batch.id.uuidString)
+        var interrupted=try await q.read(batch.id)
+        interrupted.jobs[1].status = .running;interrupted.jobs[1].phase = .committing
+        interrupted.jobs[1].outputName="orphan.epub";interrupted.jobs[1].outputDigest="uncommitted"
+        for job in interrupted.jobs.dropFirst(){
+            let folder=dir.appendingPathComponent(job.id.uuidString)
+            for name in ["work","output"]{
+                let transient=folder.appendingPathComponent(name)
+                try fm.createDirectory(at:transient,withIntermediateDirectories:true)
+                try Data([1,2,3]).write(to:transient.appendingPathComponent("orphan"))
+            }
+        }
+        try JSONEncoder().encode(interrupted).write(to:dir.appendingPathComponent("batch.json"),options:.atomic)
+        let restored=AutomationQueue(root:root.appendingPathComponent("queue"),projects:store)
+        try await restored.recover();try await restored.recover()
+        let recovered=try await restored.read(batch.id)
+        XCTAssertTrue(recovered.paused)
+        XCTAssertEqual(recovered.jobs.map(\.status),[.completed,.queued,.queued])
+        XCTAssertNil(recovered.jobs[1].phase);XCTAssertNil(recovered.jobs[1].outputName);XCTAssertNil(recovered.jobs[1].outputDigest)
+        for job in recovered.jobs.dropFirst(){
+            let folder=dir.appendingPathComponent(job.id.uuidString)
+            XCTAssertFalse(fm.fileExists(atPath:folder.appendingPathComponent("work").path))
+            XCTAssertFalse(fm.fileExists(atPath:folder.appendingPathComponent("output").path))
+            XCTAssertTrue(fm.fileExists(atPath:folder.appendingPathComponent("input").appendingPathComponent("source.txt").path))
+        }
+        XCTAssertEqual(try Data(contentsOf:completed[0]),original)
+        try await restored.resume(batch.id);while try await restored.runNext(batch.id){}
+        let outputs=try await restored.outputs(batch.id)
+        XCTAssertEqual(outputs.count,3)
+    }
+    func testOutputIntegrityRejectsTamperingAndReadsLegacyManifest() async throws {
+        let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("source.txt")
+        try Data("正文".utf8).write(to:source)
+        let batch=try await q.enqueue([.file(source,nil)])
+        try await q.resume(batch.id);_ = try await q.runNext(batch.id)
+        let outputs=try await q.outputs(batch.id),url=try XCTUnwrap(outputs.first)
+        let original=try Data(contentsOf:url)
+        var manifest=try await q.read(batch.id)
+        XCTAssertEqual(manifest.jobs[0].outputDigest,ContentDigest.sha256(original))
+        var tampered=original;tampered[0] ^= 1;try tampered.write(to:url)
+        do{_ = try await q.outputs(batch.id);XCTFail("tampered output accepted")}catch{}
+        do{_ = try await q.archiveOutputs(batch.id);XCTFail("tampered archive accepted")}catch{}
+        try original.write(to:url)
+        manifest.jobs[0].outputDigest=nil
+        let file=root.appendingPathComponent("queue").appendingPathComponent(batch.id.uuidString).appendingPathComponent("batch.json")
+        try JSONEncoder().encode(manifest).write(to:file,options:.atomic)
+        let restored=AutomationQueue(root:root.appendingPathComponent("queue"),projects:store)
+        let legacy=try await restored.outputs(batch.id)
+        XCTAssertEqual(legacy,[url])
+        let read=try await restored.read(batch.id)
+        XCTAssertNil(read.jobs[0].outputDigest)
+    }
 }
