@@ -98,6 +98,25 @@ public enum EPUBStructure {
         let opens=patch.tags.filter{$0.name==name && $0.parents==parent && !$0.closing};guard opens.indices.contains(index) else {throw BookError.invalid("XML element index")};let a=opens[index]
         if a.empty {return a.range};guard let b=patch.tags.first(where:{$0.closing && $0.name==name && $0.parents==parent && $0.range.location>=NSMaxRange(a.range)}) else {throw BookError.invalid("XML closing element")};return NSRange(location:a.range.location,length:NSMaxRange(b.range)-a.range.location)
     }
+    public struct SplitChoice:Sendable,Identifiable{
+        public let id:Int
+        public let before:String
+        public let after:String
+    }
+    public static func splitChoices(_ book:Book,chapter:Int)throws->[SplitChoice]{
+        let layout=try Layout(book)
+        guard layout.spine.indices.contains(chapter),let data=book.resources[layout.spine[chapter].path]else{throw BookError.invalid("chapter index")}
+        let doc=try Document(data),root=try XMLReader.parse(data)
+        guard let body=root.children.first(where:{$0.name=="body"}),body.children.count==doc.blocks.count else{throw BookError.invalid("body blocks")}
+        let blocks=body.children
+        guard blocks.count>1 else{return []}
+        func excerpt(_ node:XMLNode)->String{
+            let value=node.plain.trimmingCharacters(in:.whitespacesAndNewlines)
+            if value.isEmpty{return node.name=="img" || !node.all("img").isEmpty ? "图片":"非文字内容"}
+            return String(value.prefix(100))
+        }
+        return (1..<blocks.count).map{SplitChoice(id:$0,before:excerpt(blocks[$0-1]),after:excerpt(blocks[$0]))}
+    }
     public static func blockCount(_ book:Book,chapter:Int)throws->Int {let l=try Layout(book);guard l.spine.indices.contains(chapter) else {throw BookError.invalid("chapter index")};return try Document(book.resources[l.spine[chapter].path]!).blocks.count}
     static func timestamp(_ l:Layout,patch:XMLPatch)throws->(NSRange,String) {
         let modified=l.package.children.first(where:{$0.name=="metadata"})?.children.filter{$0.name=="meta"} ?? []

@@ -54,18 +54,7 @@ import ImageIO
         catch is CancellationError{return nil}
         catch {
             let raw=(error as? BookError).map{String(describing:$0)} ?? "\((error as NSError).domain) / \((error as NSError).code)";log("技术详情："+raw)
-            if let e=error as? BookError {
-                switch e {
-                case .unsupported(let reason) where reason.contains("XML"):
-                    self.error="电子书的 XML 声明或实体暂不支持。\n\(reason)\n原文件没有修改，详细原因可在设置 → 日志查看。"
-                case .invalid(let reason) where reason.contains("XML") || reason.contains("XHTML"):
-                    self.error="电子书内部文档格式有误。\n\(reason)\n原文件没有修改。"
-                case .limit:self.error="文件或操作超过安全处理限额。原文件未修改；详细信息请查看日志。"
-                case .conflict:self.error="项目版本已经变化，请重新打开项目或重新生成预览。"
-                case .lossyConversion:self.error="该转换会丢失排版或资源，请先确认。"
-                default:self.error="当前文件或编辑操作暂不支持。原文件未修改；详细信息请查看日志。"
-                }
-            }else{self.error="文件操作未完成（\((error as NSError).code)）。请检查存储空间或文件访问权限，并查看日志。"}
+            self.error=UserFacingError.message(error)
             return nil
         }
     }
@@ -77,7 +66,7 @@ import ImageIO
         // Do not silently discard file selection if the startup refresh is still running.
         let result=await work(queueIfBusy:true) { store in try store.importFile(url,encoding:selected) }
         if let result { upsert(result);log("导入成功，\(result.format)，\(result.wordCount ?? 0) 字符") }
-        else {log("导入未完成");if error==nil{error="导入未完成，请在设置－日志查看原因。"}}
+        else {log("导入未完成");if error==nil{error="未能导入书籍，请重新选择文件。"}}
         return result
     }
     var inboxURL:URL{FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("Import",isDirectory:true)}
@@ -451,7 +440,10 @@ struct RootView:View {
         }.overlay{if entries.isEmpty && model.unreadableProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
     }
     var unreadableLink:some View {
-        NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.bookPage("异常项目")}
+        NavigationLink("有 \(model.unreadableProjects.count) 个项目暂时无法打开"){List{
+            Text("原有文件不会自动删除。请尝试重新打开应用或重新导入原书。")
+            DisclosureGroup("技术详情"){ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption).textSelection(.enabled)}}
+        }.bookPage("无法打开的项目")}
     }
 
 }
@@ -474,5 +466,25 @@ struct ProjectLoader:View{
     var body:some View{
         Group{if let draft{ProjectView(model:model,initial:draft)}else if failed{ContentUnavailableView("项目无法打开",systemImage:"exclamationmark.triangle")}else{ProgressView("读取项目")}}
             .task(id:id){draft=nil;failed=false;if let loaded=await model.work(queueIfBusy:true,{try $0.read(id)}){if !Task.isCancelled{draft=loaded}}else if !Task.isCancelled{failed=true}}
+    }
+}
+
+/// Normal interface uses actionable messages; raw diagnostics stay in the journal.
+enum UserFacingError {
+    static func message(_ error:Error)->String {
+        if let e=error as? BookError {
+            switch e {
+            case .conflict:return "当前内容已变化，或文件已存在。请重新打开当前项目后重试。"
+            case .lossyConversion:return "此转换会丢失图片或排版，请确认后再继续。"
+            case .limit:return "文件或编辑内容过大，请减少本次处理的内容。"
+            case .invalid(let reason):
+                if reason.contains("referenced"){return "这张图片仍被书籍使用，不能删除。请先移除对应引用。"}
+                if reason.contains("broken links") || reason.contains("anchor"){return "书中链接或脚注存在问题，暂不能安全完成此操作。"}
+                return "文件内容或编辑位置有误，请检查后重试。"
+            case .unsupported:return "这本书的部分内容不支持当前操作。为保留原书内容，已停止修改。"
+            }
+        }
+        if error is CancellationError{return "操作已取消。"}
+        return "未能完成文件操作，请检查文件访问权限及可用存储空间后重试。"
     }
 }

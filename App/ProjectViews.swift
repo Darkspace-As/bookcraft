@@ -23,7 +23,11 @@ struct ProjectView:View {
     var body:some View {
         List {
             Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(documentCount ?? 0) 个文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
-            Section("模板"){NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}}
+            Section("快速制作"){
+                NavigationLink{PreviewExportView(model:model,draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("预览与导出","eye","查看实际排版、保存或分享成品")}
+                NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}
+                NavigationLink{ProfessionalSearch(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{MenuRow("查找与替换","magnifyingglass","搜索文字并确认修改")}
+            }
             Section("详细编辑"){
                 NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,wordCount:currentWordCount)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
                 NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
@@ -33,14 +37,13 @@ struct ProjectView:View {
                 NavigationLink{QualityCenter(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{PrimaryMenuRow("质量检查","checkmark.shield","结构、链接与资源依赖",expanded:true)}
                 NavigationLink{CaptureTemplateView(model:model,draft:draft)}label:{MenuRow("提取与保存模板","square.and.arrow.down")}
             }
-            Section("成品") { NavigationLink { PreviewExportView(model:model,draft:trackedDraft,dirty:$dirty) } label:{ MenuRow("预览与导出","square.and.arrow.up","检查并生成 TXT / EPUB") } }
             Section { Button("删除本地项目",role:.destructive){deleting=true}.disabled(model.busy) }
         }.bookPage("电子书编辑").toolbar(.hidden,for:.tabBar)
         .navigationBarBackButtonHidden(dirty)
         .toolbar { if dirty { ToolbarItem(placement:.topBarLeading){Button("返回"){discarding=true}} };ToolbarItemGroup(placement:.topBarTrailing){NavigationLink{EditHistoryView(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{Image(systemName:"clock.arrow.circlepath")}.accessibilityLabel("编辑历史");Button("保存") { Task { await save() } }.disabled(!dirty || model.busy)} }
         .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){Task{await discard()}};Button("取消",role:.cancel){}}
-        .task { if !recoveryChecked {let id=draft.id;do{recovery=try await model.projectIO.run{try $0.recovery(id)};recovering=recovery != nil}catch{model.error="恢复草稿读取失败：\(error)"};recoveryChecked=true};await reload() }
-        .confirmationDialog("发现未提交的恢复草稿",isPresented:$recovering,titleVisibility:.visible){Button("恢复编辑"){if let recovery{draft=recovery;changeToken &+= 1;dirty=true;checkpointStatus="已恢复草稿";Task{await reload()}}};Button("丢弃恢复稿",role:.destructive){let id=draft.id;Task{do{try await model.projectIO.run{try $0.discardRecovery(id)};recovery=nil}catch{model.error="恢复草稿清理失败，请查看日志。"}}}}
+        .task { if !recoveryChecked {let id=draft.id;do{recovery=try await model.projectIO.run{try $0.recovery(id)};recovering=recovery != nil}catch{model.log("恢复草稿读取失败："+String(describing:error));model.error="暂时无法读取上次草稿，已保留原有项目。"};recoveryChecked=true};await reload() }
+        .confirmationDialog("发现未提交的恢复草稿",isPresented:$recovering,titleVisibility:.visible){Button("恢复编辑"){if let recovery{draft=recovery;changeToken &+= 1;dirty=true;checkpointStatus="已恢复草稿";Task{await reload()}}};Button("丢弃恢复稿",role:.destructive){let id=draft.id;Task{do{try await model.projectIO.run{try $0.discardRecovery(id)};recovery=nil}catch{model.error="无法清除恢复草稿，请重试。"}}}}
         .onChange(of:changeToken){scheduleCheckpoint()}
         .onChange(of:scenePhase){if scenePhase != .active{scheduleCheckpoint(immediate:true)}}
         .onChange(of:dirty){model.unsavedProject=dirty ? draft.id:nil;if dirty{scheduleCheckpoint()}else{checkpointTask?.cancel()}}
@@ -122,7 +125,7 @@ struct ChapterList:View {
             if !outline.landmarks.isEmpty{Section("导航地标"){OutlineGroup(outline.landmarks,children:\.children){node in row(node)}}}
             if !outline.pageList.isEmpty{Section("页码目录"){OutlineGroup(outline.pageList,children:\.children){node in row(node)}}}
             Section("阅读顺序"){ForEach(outline.documents){doc in
-                NavigationLink{chapter(doc.index,anchor:nil)}label:{MenuRow(doc.title,"doc.text",doc.linear ? doc.path:"非线性 · "+doc.path)}
+                NavigationLink{chapter(doc.index,anchor:nil)}label:{MenuRow(doc.title,"doc.text",doc.linear ? "第 \(doc.index+1) 章":"附加内容")}
             }}
             if !outline.limitations.isEmpty{Section("检查说明"){ForEach(outline.limitations,id:\.self){Text($0).font(.caption)}}}
         }else if let book{Section("阅读顺序"){ForEach(Array(book.chapters.enumerated()),id:\.offset){i,c in NavigationLink{chapter(i,anchor:nil)}label:{MenuRow(c.title,"doc.text",c.volume ?? "")}}}}
@@ -136,7 +139,7 @@ struct ChapterList:View {
     }}
     @ViewBuilder func row(_ node:PublicationNode)->some View{
         if let target=node.target,let i=(indexed?.documentPaths ?? book?.documentPaths ?? []).firstIndex(of:target.path){
-            NavigationLink{chapter(i,anchor:target.fragment)}label:{MenuRow(node.title,"doc.text",target.fragment.map{"锚点："+$0} ?? "")}
+            NavigationLink{chapter(i,anchor:target.fragment)}label:{MenuRow(node.title,"doc.text",target.fragment == nil ? "":"章节内位置")}
         }else{Text(node.title)}
     }
     @ViewBuilder func chapter(_ i:Int,anchor:String?)->some View{

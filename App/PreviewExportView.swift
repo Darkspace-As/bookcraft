@@ -5,15 +5,16 @@ import BookCore
 struct PreviewExportView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var prepared:PreparedEPUB?
+    @State private var showingPreview=false
     @State private var result:URL?;@State private var lossy=false
     @State private var format:BookFormat = .epub
     var body:some View { List {
-        Section("预览") { Button("生成成品预览",systemImage:"eye"){let d=draft;Task{prepared=nil;result=nil;if let artifact=await model.work({try $0.prepareEPUB(d)}){prepared=artifact}}}.disabled(model.busy)
-            if let prepared,prepared.publication.documentCount>0 { NavigationLink { OutputPreview(publication:prepared.publication,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.publication.documentCount) 个文档")};Text("安全预览使用实际成品结构、生成样式、限额内 PNG / JPEG 和脚注和跨文档导航；授权且限额内的新增字体可预览。原 CSS 及阅读器显示仍需验收。 ").font(.caption).foregroundStyle(.secondary) }
+        Section("预览") { Button("查看排版效果",systemImage:"eye"){let d=draft;Task{prepared=nil;result=nil;if let artifact=await model.work({try $0.prepareEPUB(d)}){prepared=artifact;showingPreview=true}}}.disabled(model.busy)
+            if let prepared,prepared.publication.documentCount>0 { NavigationLink { OutputPreview(publication:prepared.publication,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.publication.documentCount) 个文档")};Text("可检查排版、图片和章节跳转。不同阅读器的显示可能有所不同。").font(.caption).foregroundStyle(.secondary) }
         }
         Section("质量检查") {NavigationLink{ResourceAuditView(model:model,draft:prepared?.snapshot ?? draft,initialReport:prepared?.report)}label:{MenuRow("EPUB 成品资源报告","checkmark.shield",prepared == nil ? "生成文件的依赖检查":"本次预览成品的报告")}}
         Section("输出") { Picker("文件格式",selection:$format){Text("EPUB").tag(BookFormat.epub);Text("TXT").tag(BookFormat.txt)};if format == .txt {Text("TXT 不包含封面、图片、排版或字体。 ").font(.caption).foregroundStyle(.secondary)};Button("保存草稿并生成新文件",systemImage:"square.and.arrow.up"){if format == .txt && draft.format=="epub"{lossy=true}else{run(false)}}.disabled(model.busy);if let result {ShareLink(item:result){MenuRow("分享或存储成品","square.and.arrow.up",result.lastPathComponent)}} }
-    }.bookPage("预览与导出").confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
+    }.bookPage("预览与导出").navigationDestination(isPresented:$showingPreview){if let prepared{OutputPreview(publication:prepared.publication,draft:prepared.snapshot)}}.confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
     func run(_ allow:Bool) {
         let d=draft,f=format,artifact=prepared;result=nil
         Task{
@@ -98,7 +99,7 @@ struct ResourceAuditView:View {
     @State private var report:ResourceAuditReport?
     var initialReport:ResourceAuditReport?=nil
     var body:some View {List {
-        Section {if initialReport==nil{Button("检查实际 EPUB 成品",systemImage:"checkmark.shield"){let d=draft;Task{report=await model.work{store in let b=try store.book(d);let bytes=try BookEngine.export(b,as:.epub,design:d.effectiveDesign);return try ResourceAudit.inspect(BookEngine.parse(bytes,format:.epub))}}}.disabled(model.busy)};Text("仅分析本地资源。候选资源不等于可删除资源，不执行自动修复。不是完整 EPUBCheck。 ").font(.caption).foregroundStyle(.secondary)}
+        Section {if initialReport==nil{Button("检查实际 EPUB 成品",systemImage:"checkmark.shield"){let d=draft;Task{report=await model.work{store in let b=try store.book(d);let bytes=try BookEngine.export(b,as:.epub,design:d.effectiveDesign);return try ResourceAudit.inspect(BookEngine.parse(bytes,format:.epub))}}}.disabled(model.busy)};Text("检查书中图片和链接是否缺失。不会自动删除资源。").font(.caption).foregroundStyle(.secondary)}
         if let report {Section("统计"){LabeledContent("资源大小",value:ByteCountFormatter.string(fromByteCount:Int64(report.totalBytes),countStyle:.file));LabeledContent("引用",value:String(report.references));LabeledContent("缺失引用",value:String(report.missing.count));LabeledContent("未登记引用",value:String(report.unlisted.count));LabeledContent("候选资源",value:String(report.candidates.count));LabeledContent("检查范围",value:report.coverageLimited ? "存在限制":"已检查支持的引用")}
             Section("报告详情"){NavigationLink("缺失引用（\(report.missing.count)）"){AuditRows(title:"缺失引用",rows:report.missing)};NavigationLink("未登记引用（\(report.unlisted.count)）"){AuditRows(title:"未登记引用",rows:report.unlisted)};NavigationLink("候选资源（\(report.candidates.count)）"){AuditRows(title:"候选资源",rows:report.candidates)};NavigationLink("检查限制（\(report.limitations.count)）"){AuditRows(title:"检查限制",rows:report.limitations)}}
             Section{ShareLink(item:report.text){MenuRow("分享检查报告","square.and.arrow.up","纯文本，不含正文及图片")}}

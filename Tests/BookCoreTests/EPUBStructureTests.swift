@@ -147,4 +147,14 @@ extension EPUBStructureTests {
         XCTAssertNil(try IndexedPublication.open(removed).resourceData(at:"EPUB/pic.png"))
         XCTAssertEqual(try Data(contentsOf:source),original.source)
     }
+
+    func testVisibleSplitChoicesMatchActualBoundary()throws{
+        let book=try fixture(),choices=try EPUBStructure.splitChoices(book,chapter:0)
+        XCTAssertEqual(choices.map(\.id),[1])
+        let choice=try XCTUnwrap(choices.first)
+        XCTAssertTrue(choice.before.contains("甲"));XCTAssertTrue(choice.after.contains("注释"))
+        let changed=try EPUBStructure.transform(book,index:0,split:choice.id,title:"新章")
+        XCTAssertTrue(changed.chapters[1].text.contains("注释"))
+        XCTAssertThrowsError(try EPUBStructure.splitChoices(book,chapter:99))
+    }
 }

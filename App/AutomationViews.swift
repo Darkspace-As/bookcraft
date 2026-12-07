@@ -12,23 +12,23 @@ import BookCore
     var initialized=false
     private var task:Task<Void,Never>?
     init(engine:AutomationQueue){self.engine=engine}
-    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{self.error=String(describing:error);initialized=false}}
-    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{self.error=String(describing:error)}}
+    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{self.error=UserFacingError.message(error);initialized=false}}
+    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{self.error=UserFacingError.message(error)}}
     func enqueue(_ inputs:[JobInput],template:TemplateRevision?,options:AutomationOptions) async -> AutomationBatch? {
-        do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{self.error=String(describing:error);return nil}
+        do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{self.error=UserFacingError.message(error);return nil}
     }
     func start(_ id:UUID){guard runningID==nil else{return};runningID=id
-        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{self.error=String(describing:error);try? await engine.pause(id);await refresh()} }
+        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{self.error=UserFacingError.message(error);try? await engine.pause(id);await refresh()} }
     }
-    func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{self.error=String(describing:error)}}
-    func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{self.error=String(describing:error)}}
-    func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{self.error=String(describing:error)}}
-    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{self.error=String(describing:error)}}
-    func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{self.error=String(describing:error)}}
-    func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{self.error=String(describing:error)}}
-    func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{self.error=String(describing:error);return []}}
-    func archiveURL(_ id:UUID) async -> URL? {do{return try await engine.archiveOutputs(id)}catch{self.error=String(describing:error);return nil}}
-    func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{self.error=String(describing:error);return nil}}
+    func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{self.error=UserFacingError.message(error);return []}}
+    func archiveURL(_ id:UUID) async -> URL? {do{return try await engine.archiveOutputs(id)}catch{self.error=UserFacingError.message(error);return nil}}
+    func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{self.error=UserFacingError.message(error);return nil}}
 }
 
 struct AutomationHome:View {
@@ -85,7 +85,7 @@ struct JobDetail:View {
     @State private var confirm=false
     var batch:AutomationBatch?{model.queue.batches.first{$0.id==batchID}}
     var job:AutomationJob?{batch?.jobs.first{$0.id==jobID}}
-    var body:some View{List{if let j=job{Section("任务"){LabeledContent("文件",value:j.name);LabeledContent("状态",value:j.status.label);if let phase=j.phase{LabeledContent("处理阶段",value:phase.label)};LabeledContent("尝试次数",value:String(j.attempts));if let e=j.error{Text(e).foregroundStyle(.secondary)};if let name=j.outputName{LabeledContent("成品",value:name)}};if let r=j.report{Section("整理报告"){LabeledContent("字符",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节 / 卷",value:"\(r.chapterCount) / \(r.volumeCount)");ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:String(c.count))}}};if !j.warnings.isEmpty{Section("警告"){ForEach(Array(j.warnings.enumerated()),id:\.offset){_,w in Text(w)}}};if batch?.cancelled==false && j.staged && [.needsConfirmation,.failed].contains(j.status){Button(j.status == .needsConfirmation ? "确认修改并重新加入队列":"重新加入队列"){if j.status == .needsConfirmation{confirm=true}else{Task{await model.queue.retry(batchID,job:jobID,confirmed:false)}}}};if !j.staged{Text("输入快照未建立，请重新选择该文件建立新任务。") .font(.caption)}}}.bookPage("单本任务").confirmationDialog("允许报告中的文本修改？",isPresented:$confirm){Button("确认并重试"){Task{await model.queue.retry(batchID,job:jobID,confirmed:true)}}} }
+    var body:some View{List{if let j=job{Section("任务"){LabeledContent("文件",value:j.name);LabeledContent("状态",value:j.status.label);if let phase=j.phase{LabeledContent("处理阶段",value:phase.label)};LabeledContent("尝试次数",value:String(j.attempts));if j.error != nil{Text("本次处理未完成，可检查文件后重试。").foregroundStyle(.secondary)};if let name=j.outputName{LabeledContent("成品",value:name)}};if let r=j.report{Section("整理报告"){LabeledContent("字符",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节 / 卷",value:"\(r.chapterCount) / \(r.volumeCount)");ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:String(c.count))}}};if !j.warnings.isEmpty{Section("警告"){ForEach(Array(j.warnings.enumerated()),id:\.offset){_,w in Text(w)}}};if batch?.cancelled==false && j.staged && [.needsConfirmation,.failed].contains(j.status){Button(j.status == .needsConfirmation ? "确认修改并重新加入队列":"重新加入队列"){if j.status == .needsConfirmation{confirm=true}else{Task{await model.queue.retry(batchID,job:jobID,confirmed:false)}}}};if !j.staged{Text("输入快照未建立，请重新选择该文件建立新任务。") .font(.caption)}}}.bookPage("单本任务").confirmationDialog("允许报告中的文本修改？",isPresented:$confirm){Button("确认并重试"){Task{await model.queue.retry(batchID,job:jobID,confirmed:true)}}} }
 }
 private extension JobStatus {
     var label:String{switch self{case .queued:"等待";case .running:"处理中";case .needsConfirmation:"待确认";case .failed:"失败";case .completed:"完成";case .completedWithWarnings:"完成，有警告";case .cancelled:"已取消"}}

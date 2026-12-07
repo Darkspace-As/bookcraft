@@ -108,12 +108,12 @@ struct CSSResourceEditor:View {
 }
 struct ImageResourceEditor:View {
     let context:EditContext;let path:String;@State private var importing=false;@Environment(\.dismiss) private var dismiss
-    var body:some View {List {Text(path);Text("替换相同媒体类型的原资源，保留文件路径与引用。最大 16 MiB。 ").font(.caption);Button("选择替换图片",systemImage:"photo"){importing=true}}.bookPage("图片替换").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in Task{do{let url=try result.get();let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let d=context.draft.wrappedValue,p=path;if let next=await context.model.work({store in let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty {guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.image(path:p,data:bytes))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}}catch{context.model.error=error.localizedDescription}}} }
+    var body:some View {List {Text((path as NSString).lastPathComponent);Text("请选择相同格式的新图片，原有引用将保留。").font(.caption);Button("选择替换图片",systemImage:"photo"){importing=true}}.bookPage("图片替换").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in Task{do{let url=try result.get();let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let d=context.draft.wrappedValue,p=path;if let next=await context.model.work({store in let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty {guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.image(path:p,data:bytes))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}}catch{context.model.log("技术详情："+String(describing:error));context.model.error=UserFacingError.message(error)}}} }
 }
 private struct ReplacementCandidate:Sendable {let draft:ProjectDraft;let changed:Int;let before:Int;let after:Int}
 struct ProfessionalSearch:View {
     let context:EditContext;@State private var query="";@State private var replacement="";@State private var regex=false;@State private var hits:[EditorHit]=[];@State private var candidate:ReplacementCandidate?
-    var body:some View {List {Section("搜索（普通文字）"){TextField("搜索文字",text:$query);Button("查找"){let d=context.draft.wrappedValue,q=query;Task{if let found=await context.model.work({try ProfessionalEditor.search($0.book(d),query:q)}){hits=found}}}.disabled(query.isEmpty);Text("最多显示 500 条匹配。") .font(.caption)};Section("替换") {TextField("替换为（可留空）",text:$replacement);Toggle("受限正则替换",isOn:$regex);Button("生成替换预览"){preview()}.disabled(query.isEmpty);if let candidate {LabeledContent("变化文档",value:"\(candidate.changed)");LabeledContent("字符数",value:"\(candidate.before) → \(candidate.after)");Button("确认应用替换"){context.draft.wrappedValue=candidate.draft;context.dirty.wrappedValue=true;self.candidate=nil;hits=[]}.disabled(candidate.changed==0)}};if context.draft.wrappedValue.format=="epub"{Text("EPUB 只替换纯文本段落/标题；搜索可能命中不可编辑的复杂段落。") .font(.caption)};Section("搜索结果"){ForEach(hits){hit in VStack(alignment:.leading){Text(hit.title).font(.caption).foregroundStyle(.secondary);Text(hit.excerpt)}}}}.bookPage("全文搜索与替换").onChange(of:query){hits=[];candidate=nil}.onChange(of:replacement){candidate=nil}.onChange(of:regex){candidate=nil} }
+    var body:some View {List {Section("搜索（普通文字）"){TextField("搜索文字",text:$query);Button("查找"){let d=context.draft.wrappedValue,q=query;Task{if let found=await context.model.work({try ProfessionalEditor.search($0.book(d),query:q)}){hits=found}}}.disabled(query.isEmpty);Text("最多显示 500 条匹配。") .font(.caption)};Section("替换") {TextField("替换为（可留空）",text:$replacement);DisclosureGroup("高级匹配"){Toggle("使用匹配规则（正则表达式）",isOn:$regex)};Button("生成替换预览"){preview()}.disabled(query.isEmpty);if let candidate {LabeledContent("变化文档",value:"\(candidate.changed)");LabeledContent("字符数",value:"\(candidate.before) → \(candidate.after)");Button("确认应用替换"){context.draft.wrappedValue=candidate.draft;context.dirty.wrappedValue=true;self.candidate=nil;hits=[]}.disabled(candidate.changed==0)}};if context.draft.wrappedValue.format=="epub"{Text("EPUB 只替换纯文本段落/标题；搜索可能命中不可编辑的复杂段落。") .font(.caption)};Section("搜索结果"){ForEach(hits){hit in NavigationLink{SearchChapterView(context:context,chapter:hit.chapter,title:hit.title)}label:{VStack(alignment:.leading){Text(hit.title).font(.caption).foregroundStyle(.secondary);Text(hit.excerpt)}}}}}.bookPage("全文搜索与替换").onChange(of:query){hits=[];candidate=nil}.onChange(of:replacement){candidate=nil}.onChange(of:regex){candidate=nil} }
     func preview(){let d=context.draft.wrappedValue,r=ReplaceRule(query,replacement,regex:regex);candidate=nil;Task{candidate=await context.model.work{store in let a=try store.book(d),next=try store.edit(d,operation:.replaceText(r)),b=try store.book(next);let n=zip(a.chapters,b.chapters).filter{$0.0.text != $0.1.text}.count;return ReplacementCandidate(draft:next,changed:n,before:a.chapters.reduce(0){$0+$1.text.count},after:b.chapters.reduce(0){$0+$1.text.count})}}}
 }
 struct StructureCheckView:View {
@@ -122,22 +122,50 @@ struct StructureCheckView:View {
 }
 
 struct EPUBChapterStructureView:View {
-    let context:EditContext;@State private var book:Book?
+    let context:EditContext;@State private var book:Book?;@State private var identities:[ChapterIdentity]=[];@State private var query=""
     var body:some View {List {
-        Section {Text("移动和改名不再要求所有资源支持链接迁移；拆分与合并仍需通过更严格的结构检查。原文件不修改。 ").font(.caption).foregroundStyle(.secondary)}
-        if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{EPUBChapterStructureDetail(context:context,chapter:i,title:book.chapters[i].title,canMerge:i+1<book.chapters.count)}label:{MenuRow(book.chapters[i].title,"doc.text","第 \(i+1) 个文档")}}}else{ProgressView()}
-    }.bookPage("章节管理").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
+        if let book {
+            ForEach(identities.filter{row in book.chapters.indices.contains(row.index) && (query.isEmpty || book.chapters[row.index].title.localizedCaseInsensitiveContains(query))}){row in
+                let i=row.index
+                NavigationLink{EPUBChapterStructureDetail(context:context,chapter:i,title:book.chapters[i].title,canMerge:i+1<book.chapters.count)}label:{MenuRow(book.chapters[i].title,"doc.text","第 \(i+1) 章")}
+            }
+            if identities.isEmpty{Text("没有可编辑章节").foregroundStyle(.secondary)}
+        }else{ProgressView("读取章节")}
+    }.bookPage("章节管理").searchable(text:$query,prompt:"搜索章节名称").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue
+        if let result=await context.model.work({store in (try store.book(d),try store.chapterIdentities(d))}){book=result.0;identities=result.1}
+    }}
 }
 struct EPUBChapterStructureDetail:View {
     let context:EditContext;let chapter:Int;let title:String;let canMerge:Bool
-    @State private var blocks:Int?;@State private var split=1;@State private var name="新章节";@State private var confirm=false
+    @State private var book:Book?
+    @State private var choices:[EPUBStructure.SplitChoice]=[];@State private var split=1;@State private var name="新章节";@State private var confirm=false
+    @State private var loaded=false;@State private var newTitle="";@State private var splitQuery=""
     @Environment(\.dismiss) private var dismiss
-    @State private var newTitle=""
     func move(_ j:Int){let i=chapter;Task{if await context.apply(.move(chapter:i,to:j)){dismiss()}}}
     var body:some View {Form {
-        Section("标题"){TextField("章节名称",text:$newTitle);Button("应用名称"){let t=newTitle,i=chapter;Task{if await context.apply(.rename(chapter:i,title:t)){dismiss()}}}.disabled(newTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || newTitle==title)}
-        if let blocks,blocks>0 {Section("拆分") {LabeledContent("正文顶层块",value:String(blocks));if blocks>1 {Stepper("在第 \(split) 块后拆分",value:$split,in:1...max(1,blocks-1));TextField("新章节目录标题",text:$name);Button("拆分章节"){let i=chapter,b=split,n=name;Task{if await context.apply(.epubSplit(chapter:i,block:b,title:n)){dismiss()}}}}}};Section("顺序") {Button("上移一章"){move(chapter-1)}.disabled(chapter==0);Button("下移一章"){move(chapter+1)}.disabled(!canMerge);Button("合并下一章"){confirm=true}.disabled(!canMerge)};if blocks==nil || blocks==0{Text("拆分暂不可用，可尝试其他操作；复杂引用仍受保护。").font(.caption).foregroundStyle(.secondary)}
-    }.bookPage(title).task{newTitle=title;let d=context.draft.wrappedValue,i=chapter;blocks=await context.model.work{store in let b=try store.book(d);return (try? EPUBStructure.blockCount(b,chapter:i)) ?? 0}}.confirmationDialog("合并相邻文档并迁移链接？",isPresented:$confirm){Button("确认合并"){let i=chapter;Task{if await context.apply(.epubMerge(chapter:i)){dismiss()}}}} }
+        if let book,book.chapters.indices.contains(chapter),book.documentPaths.indices.contains(chapter){
+            Section("正文"){
+                NavigationLink{ScrollView{Text(book.chapters[chapter].text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)}.bookPage(title)}label:{MenuRow("阅读本章","book","查看当前正文")}
+                NavigationLink{ParagraphList(context:context,book:book,path:book.documentPaths[chapter])}label:{MenuRow("编辑本章文字","pencil","选择段落并修改")}
+            }
+        }
+        Section("章节名称"){TextField("章节名称",text:$newTitle);Button("保存名称"){let t=newTitle,i=chapter;Task{if await context.apply(.rename(chapter:i,title:t)){dismiss()}}}.disabled(newTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || newTitle==title || context.model.busy)}
+        Section("拆分章节"){
+            if !choices.isEmpty{
+                NavigationLink{List{
+                    ForEach(choices.filter{splitQuery.isEmpty || ($0.before+" "+$0.after).localizedCaseInsensitiveContains(splitQuery)}){choice in
+                        Button{split=choice.id}label:{VStack(alignment:.leading,spacing:6){HStack{Text("从这里开始新章节").font(.caption);Spacer();if split==choice.id{Image(systemName:"checkmark.circle.fill")}};Text(choice.before).font(.caption).foregroundStyle(.secondary);Divider();Text(choice.after).foregroundStyle(.primary)}}
+                    }
+                }.bookPage("选择拆分位置").searchable(text:$splitQuery,prompt:"搜索正文")}label:{MenuRow("选择拆分位置","scissors")}
+                if let choice=choices.first(where:{$0.id==split}){LabeledContent("新章节开头",value:choice.after)}
+                TextField("新章节名称",text:$name)
+                Button("确认拆分"){let i=chapter,b=split,n=name;Task{if await context.apply(.epubSplit(chapter:i,block:b,title:n)){dismiss()}}}.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || context.model.busy)
+            }else{Text(loaded ? "本章暂不能安全拆分。":"正在读取可拆分位置…").font(.caption).foregroundStyle(.secondary)}
+        }
+        Section("调整顺序"){Button("上移一章"){move(chapter-1)}.disabled(chapter==0 || context.model.busy);Button("下移一章"){move(chapter+1)}.disabled(!canMerge || context.model.busy);Button("合并下一章"){confirm=true}.disabled(!canMerge || context.model.busy)}
+    }.bookPage(title).task(id:context.draft.wrappedValue.editorHistory?.cursor){newTitle=title;let d=context.draft.wrappedValue,i=chapter
+        if let result=await context.model.work({store in let b=try store.book(d);return (b,(try? EPUBStructure.splitChoices(b,chapter:i)) ?? [])}){book=result.0;choices=result.1;loaded=true}
+    }.confirmationDialog("将下一章正文接到本章末尾？",isPresented:$confirm){Button("确认合并"){let i=chapter;Task{if await context.apply(.epubMerge(chapter:i)){dismiss()}}};Button("取消",role:.cancel){}}}
 }
 
 struct ManagedImageList:View {
@@ -146,8 +174,16 @@ struct ManagedImageList:View {
     @State private var query=""
     var body:some View {List {
         Section {NavigationLink{InsertImageView(context:context)}label:{MenuRow("插入图片","plus","添加资源并插入指定章节")};Text("只支持可安全迁移引用的 EPUB3。删除有引用或受保护的图片会被拒绝。").font(.caption).foregroundStyle(.secondary)}
-        if let book {Section("现有图片") {ForEach(book.resourcePaths.filter{p in ResourceCategory.classify(p) == .image && (query.isEmpty || p.localizedCaseInsensitiveContains(query))},id:\.self){path in NavigationLink{ManagedImageDetail(context:context,path:path)}label:{Text(path).font(.subheadline)}}}}else{ProgressView()}
+        if let book {Section("现有图片") {ForEach(book.resourcePaths.filter{p in ResourceCategory.classify(p) == .image && (query.isEmpty || p.localizedCaseInsensitiveContains(query))},id:\.self){path in NavigationLink{ManagedImageDetail(context:context,path:path)}label:{ImageResourceRow(book:book,path:path)}}}}else{ProgressView()}
     }.bookPage("图片资源管理").searchable(text:$query).onAppear{let d=context.draft.wrappedValue;Task{book=await context.model.work{try $0.book(d)}}}}
+}
+private struct ImageResourceRow:View{
+    let book:Book,path:String
+    @State private var thumbnail:Data?
+    var body:some View{HStack(spacing:12){
+        Group{if let thumbnail,let image=UIImage(data:thumbnail){Image(uiImage:image).resizable().scaledToFit()}else{Image(systemName:"photo").foregroundStyle(.secondary)}}.frame(width:56,height:56).background(.quaternary,in:RoundedRectangle(cornerRadius:8))
+        VStack(alignment:.leading,spacing:4){Text((path as NSString).lastPathComponent).lineLimit(2);Text(ByteCountFormatter.string(fromByteCount:Int64(book.resourceSize(at:path) ?? 0),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}
+    }.task(id:path){let b=book,p=path;thumbnail=await Task.detached{b.resourceData(at:p).flatMap{ResourceThumbnail.make($0)}}.value}}
 }
 struct ManagedImageDetail:View {
     let context:EditContext;let path:String
@@ -156,7 +192,7 @@ struct ManagedImageDetail:View {
     @Environment(\.dismiss) private var dismiss
     var body:some View {Form {
         Section("预览"){if let preview,let image=UIImage(data:preview){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:280).accessibilityLabel("图片预览")}else{Text("无可显示缩略图").foregroundStyle(.secondary)}}
-        Section("资源路径"){Text(path).textSelection(.enabled);if [".png",".jpg",".jpeg"].contains(where:{path.lowercased().hasSuffix($0)}){NavigationLink("替换同格式图片"){ImageResourceEditor(context:context,path:path)}}}
+        Section("图片文件"){Text((path as NSString).lastPathComponent);if [".png",".jpg",".jpeg"].contains(where:{path.lowercased().hasSuffix($0)}){NavigationLink("替换同格式图片"){ImageResourceEditor(context:context,path:path)}}}
         Section("重命名"){TextField("新文件名（含扩展名）",text:$name).textInputAutocapitalization(.never).autocorrectionDisabled();Button("重命名并迁移引用"){let p=path,n=name;Task{if await context.apply(.renameImage(path:p,name:n)){dismiss()}}}.disabled(name.isEmpty || name==(path as NSString).lastPathComponent)}
         Section {Button("删除未引用图片",role:.destructive){deleting=true}}
     }.bookPage("图片详情").task{let d=context.draft.wrappedValue,p=path;preview=await context.model.work{store in guard let data=try store.book(d).resourceData(at:p) else{return Data()};return ResourceThumbnail.make(data) ?? Data()}}.onAppear{if name.isEmpty{name=(path as NSString).lastPathComponent}}.confirmationDialog("删除此图片？有引用的图片将被保护。",isPresented:$deleting){Button("确认删除",role:.destructive){let p=path;Task{if await context.apply(.deleteImage(path:p)){dismiss()}}};Button("取消",role:.cancel){}}}
@@ -171,7 +207,7 @@ struct InsertImageView:View {
     }.bookPage("插入图片").task{let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}.fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in
         Task{do{let url=try result.get(),d=context.draft.wrappedValue,c=chapter,n=name,a=alt
             if let next=await context.model.work({store in let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty{guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.addImage(chapter:c,name:n,data:bytes,alt:a))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}
-        }catch{context.model.error=error.localizedDescription}}
+        }catch{context.model.log("技术详情："+String(describing:error));context.model.error=UserFacingError.message(error)}}
     }}
 }
 
@@ -201,9 +237,11 @@ struct ResourceManagementView:View {
     let context:EditContext
     var body:some View{List{
         NavigationLink{ManagedImageList(context:context)}label:{PrimaryMenuRow("图片资源","photo","查看、插入、替换与管理")}
-        NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{PrimaryMenuRow("样式表","curlybraces","查看与编辑本地 CSS")}
-        NavigationLink{ResourceInventoryView(context:context,otherOnly:true)}label:{PrimaryMenuRow("其他资源","doc","字体、元数据及其他文件")}
-        NavigationLink{ResourceInventoryView(context:context)}label:{PrimaryMenuRow("全部资源","folder","按类型分类查看与管理")}
+        NavigationLink{List{
+            NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{MenuRow("源样式编辑","curlybraces")}
+            NavigationLink{ResourceInventoryView(context:context,otherOnly:true)}label:{MenuRow("字体与其他文件","doc")}
+            NavigationLink{ResourceInventoryView(context:context)}label:{MenuRow("全部内部文件","folder")}
+        }.bookPage("高级资源工具")}label:{MenuRow("高级资源工具","ellipsis.circle","仅用于特殊制作需求")}
     }.bookPage("资源管理")}
 }
 struct ResourceInventoryView:View {
@@ -298,7 +336,7 @@ struct GraphQualityView:View{
     var body:some View{List{
         Section{
             Button("检查当前书籍",systemImage:"checkmark.shield"){Task{await inspect()}}.disabled(context.model.busy)
-            if failed{Text("未能完成关系检查，请查看日志或基础检查。").foregroundStyle(.secondary)}
+            if failed{Text("未能完成检查，请重试。").foregroundStyle(.secondary)}
             if let graph{
                 LabeledContent("错误",value:String(graph.errorCount))
                 LabeledContent("警告",value:String(graph.warningCount))
@@ -311,7 +349,7 @@ struct GraphQualityView:View{
             ForEach(DiagnosticSeverity.allCases,id:\.self){severity in
                 let items=graph.diagnostics.filter{$0.severity==severity && (query.isEmpty || ($0.message+" "+$0.path+" "+$0.code.rawValue).localizedCaseInsensitiveContains(query))}
                 if !items.isEmpty{Section(severity == .error ? "错误":severity == .warning ? "警告":"优化建议"){
-                    ForEach(items){item in NavigationLink{detail(item)}label:{MenuRow(item.message,severity == .error ? "exclamationmark.triangle":"info.circle",item.code.rawValue+" · "+item.path)}}
+                    ForEach(items){item in NavigationLink{detail(item)}label:{MenuRow(item.message,severity == .error ? "exclamationmark.triangle":"info.circle",(item.path as NSString).lastPathComponent)}}
                 }}
             }
             if !graph.duplicates.isEmpty{Section("字节完全相同的资源"){
@@ -332,11 +370,26 @@ struct GraphQualityView:View{
         }){graph=result.0;indexed=result.1;book=result.2}else{failed=true}
     }
     func detail(_ item:PublicationDiagnostic)->some View{List{
-        Section("问题"){LabeledContent("编号",value:item.code.rawValue);Text(item.message);Text(item.suggestion).foregroundStyle(.secondary)}
+        Section("问题"){Text(item.message);DisclosureGroup("技术详情"){LabeledContent("编号",value:item.code.rawValue)};Text(item.suggestion).foregroundStyle(.secondary)}
         Section("定位"){Text(item.path).textSelection(.enabled);if let anchor=item.anchor{LabeledContent("锚点",value:anchor)};if let target=item.targetPath{LabeledContent("目标文件",value:target)};if let fragment=item.targetFragment{LabeledContent("目标锚点",value:fragment)}
             if let indexed,let index=indexed.documentPaths.firstIndex(of:item.path){NavigationLink("打开来源文档"){OutputPreview(publication:indexed,draft:context.draft.wrappedValue,initialPage:index,initialAnchor:item.anchor)}}
             else if let book,book.resourceSize(at:item.path) != nil{NavigationLink("查看来源资源"){RawResourceView(book:book,path:item.path)}}
         }
-        Section{Text("本报告为本地结构和资源分析，不替代 EPUBCheck。修复应在编辑器中执行并重新检查。").font(.caption).foregroundStyle(.secondary)}
+        Section{Text("修改后请重新检查，并在阅读器中查看成品。").font(.caption).foregroundStyle(.secondary)}
     }.bookPage("诊断详情")}
+}
+
+private struct SearchChapterView:View{
+    let context:EditContext,chapter:Int,title:String
+    @State private var book:Book?
+    var body:some View{List{
+        if let book,book.chapters.indices.contains(chapter){
+            if book.format == .epub,book.documentPaths.indices.contains(chapter){
+                NavigationLink{ParagraphList(context:context,book:book,path:book.documentPaths[chapter])}label:{MenuRow("编辑本章文字","pencil")}
+            }else if book.format == .txt{
+                NavigationLink{ChapterBlockEditor(context:context,chapter:book.chapters[chapter],index:chapter)}label:{MenuRow("编辑本章正文","pencil")}
+            }
+            Section("章节正文"){Text(book.chapters[chapter].text).textSelection(.enabled)}
+        }else{ProgressView("读取正文")}
+    }.bookPage(title).task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}}
 }
