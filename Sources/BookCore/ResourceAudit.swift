@@ -36,10 +36,17 @@ public enum ResourceAudit {
         }
         return (links,limited)
     }
-    public static func inspect(_ book:Book)throws->ResourceAuditReport {
-        guard book.format == .epub,let container=book.resources["META-INF/container.xml"] else {throw BookError.unsupported("EPUB resource audit")}
+    public static func inspect(_ book:Book)throws->ResourceAuditReport{
+        guard book.format == .epub else{throw BookError.unsupported("EPUB resource audit")}
+        return try inspect(read:{book.resources[$0]},size:{book.resources[$0]?.count},total:book.resources.values.reduce(0){$0+$1.count})
+    }
+    public static func inspect(_ publication:IndexedPublication)throws->ResourceAuditReport{
+        try inspect(read:{try publication.resourceData(at:$0)},size:{publication.resourceSize(at:$0)},total:publication.resourcePaths.reduce(0){$0+(publication.resourceSize(at:$1) ?? 0)})
+    }
+    private static func inspect(read:(String)throws->Data?,size:(String)->Int?,total:Int)throws->ResourceAuditReport{
+        guard let container=try read("META-INF/container.xml") else {throw BookError.unsupported("EPUB resource audit")}
         let roots=try XMLReader.parse(container).all("rootfile")
-        guard roots.count==1,let opf=roots[0].attrs["full-path"],let data=book.resources[opf] else {throw BookError.unsupported("single rendition audit")}
+        guard roots.count==1,let opf=roots[0].attrs["full-path"],let data=try read(opf) else {throw BookError.unsupported("single rendition audit")}
         let pkg=try XMLReader.parse(data),items=pkg.children.first(where:{$0.name=="manifest"})?.children ?? []
         var types=[String:String](),byID=[String:String](),used=Set<String>(),missing=Set<String>(),unlisted=Set<String>(),limits=Set<String>(),references=0,cssBytes=0
         for item in items where item.name=="item" {
@@ -61,7 +68,7 @@ public enum ResourceAudit {
             let target:String
             do {target=name.isEmpty ? from : try BookEngine.path(name,relativeTo:from)}catch{limits.insert("未解析的 URL：\(from)");return}
             used.insert(target)
-            if book.resources[target]==nil {missing.insert("\(from) → \(target)")}
+            if size(target)==nil {missing.insert("\(from) → \(target)")}
             else if types[target]==nil {unlisted.insert("\(from) → \(target)")}
             guard missing.count+unlisted.count+limits.count<=10_000 else{throw BookError.limit("audit report")}
         }
@@ -73,10 +80,13 @@ public enum ResourceAudit {
             for value in scanned.links {try link(value,from:from)}
         }
         for path in types.keys.sorted() {
-            guard let media=types[path],let bytes=book.resources[path] else{missing.insert(path);continue}
-            if media=="text/css" {if let raw=String(data:bytes,encoding:.utf8){try css(raw,from:path)}else{limits.insert("非 UTF-8 CSS：\(path)")};continue}
+            try Task.checkCancellation()
+            guard let media=types[path],let length=size(path) else{missing.insert(path);continue}
+            if media=="text/css" {
+                if length<=512*1024,let bytes=try read(path),let raw=String(data:bytes,encoding:.utf8){try css(raw,from:path)}else{limits.insert("非 UTF-8 或超限 CSS：\(path)")};continue
+            }
             guard ["application/xhtml+xml","image/svg+xml","application/x-dtbncx+xml","application/smil+xml"].contains(media) else{if media.contains("javascript"){limits.insert("脚本引用未分析：\(path)")};continue}
-            guard bytes.count<=2*1024*1024,let root=try? XMLReader.parse(bytes) else{limits.insert("未检查的文档：\(path)");continue}
+            guard length<=2*1024*1024,let bytes=try read(path),let root=try? XMLReader.parse(bytes) else{limits.insert("未检查的文档：\(path)");continue}
             if !root.all("base").isEmpty {limits.insert("HTML 基址变更未解析：\(path)");continue}
             var stack=[root]
             while let node=stack.popLast() {
@@ -89,6 +99,6 @@ public enum ResourceAudit {
             }
         }
         let candidates=types.keys.filter {p in let t=types[p] ?? "";return (t.hasPrefix("image/") || t.hasPrefix("font/") || t=="text/css" || t=="application/vnd.ms-opentype" || t=="application/font-woff") && !used.contains(p)}.sorted()
-        return ResourceAuditReport(totalBytes:book.resources.values.reduce(0){$0+$1.count},references:references,missing:missing.sorted(),unlisted:unlisted.sorted(),candidates:candidates,limitations:limits.sorted())
+        return ResourceAuditReport(totalBytes:total,references:references,missing:missing.sorted(),unlisted:unlisted.sorted(),candidates:candidates,limitations:limits.sorted())
     }
 }

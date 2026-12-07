@@ -9,7 +9,7 @@ struct PreviewExportView:View {
     @State private var format:BookFormat = .epub
     var body:some View { List {
         Section("预览") { Button("生成成品预览",systemImage:"eye"){let d=draft;Task{prepared=nil;result=nil;if let artifact=await model.work({try $0.prepareEPUB(d)}){prepared=artifact}}}.disabled(model.busy)
-            if let prepared,!prepared.book.chapters.isEmpty { NavigationLink { OutputPreview(book:prepared.book,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.book.chapters.count) 个文档")};Text("安全预览使用实际成品结构、生成样式、限额内 PNG / JPEG 和脚注和跨文档导航；授权且限额内的新增字体可预览。原 CSS 及阅读器显示仍需验收。 ").font(.caption).foregroundStyle(.secondary) }
+            if let prepared,prepared.publication.documentCount>0 { NavigationLink { OutputPreview(publication:prepared.publication,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.publication.documentCount) 个文档")};Text("安全预览使用实际成品结构、生成样式、限额内 PNG / JPEG 和脚注和跨文档导航；授权且限额内的新增字体可预览。原 CSS 及阅读器显示仍需验收。 ").font(.caption).foregroundStyle(.secondary) }
         }
         Section("质量检查") {NavigationLink{ResourceAuditView(model:model,draft:prepared?.snapshot ?? draft,initialReport:prepared?.report)}label:{MenuRow("EPUB 成品资源报告","checkmark.shield",prepared == nil ? "生成文件的依赖检查":"本次预览成品的报告")}}
         Section("输出") { Picker("文件格式",selection:$format){Text("EPUB").tag(BookFormat.epub);Text("TXT").tag(BookFormat.txt)};if format == .txt {Text("TXT 不包含封面、图片、排版或字体。 ").font(.caption).foregroundStyle(.secondary)};Button("保存草稿并生成新文件",systemImage:"square.and.arrow.up"){if format == .txt && draft.format=="epub"{lossy=true}else{run(false)}}.disabled(model.busy);if let result {ShareLink(item:result){MenuRow("分享或存储成品","square.and.arrow.up",result.lastPathComponent)}} }
@@ -26,19 +26,43 @@ struct PreviewExportView:View {
         }
     }
 }
-struct OutputPreview:View {
-    let book:Book;let draft:ProjectDraft;@State private var page=0;@State private var anchor:String?;@State private var history:[Int]=[];@State private var revision=0
-    var body:some View { VStack(spacing:0) { HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(book.chapters.count)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=book.chapters.count)}.padding().labelStyle(.iconOnly)
-        if !history.isEmpty {Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
-        if let header=draft.effectiveDesign?.typography?.previewHeader{PreviewFurniture(config:header,book:book,page:page)}
-        if let html=try? PreviewRenderer.html(book:book,page:page,design:draft.effectiveDesign,anchor:anchor) { SafePreview(html:html,navigate:{url in if let target=PreviewRenderer.destination(url,book:book){if history.count>=50{history.removeFirst()};history.append(page);page=target.page;anchor=target.fragment;revision+=1}}).id(revision) } else { ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle") }
-        if let footer=draft.effectiveDesign?.typography?.previewFooter{PreviewFurniture(config:footer,book:book,page:page)}
-    }.bookPage("成品排版预览") }
+struct OutputPreview:View{
+    let publication:IndexedPublication,draft:ProjectDraft
+    @State private var page:Int
+    @State private var anchor:String?
+    @State private var history:[Int]=[]
+    @State private var revision=0
+    @State private var rendered:String?
+    @State private var failed=false
+    init(publication:IndexedPublication,draft:ProjectDraft,initialPage:Int=0,initialAnchor:String?=nil){
+        self.publication=publication;self.draft=draft;_page=State(initialValue:initialPage);_anchor=State(initialValue:initialAnchor)
+    }
+    var body:some View{VStack(spacing:0){
+        HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(publication.documentCount)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=publication.documentCount)}.padding().labelStyle(.iconOnly)
+        if !history.isEmpty{Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
+        if let header=draft.effectiveDesign?.typography?.previewHeader{PreviewFurniture(config:header,publication:publication,page:page)}
+        Group{
+            if let rendered{SafePreview(html:rendered,navigate:{url in
+                let p=publication;Task{
+                    let target=await Task.detached{p.destination(url)}.value
+                    if let target{if history.count>=50{history.removeFirst()};history.append(page);page=target.page;anchor=target.fragment;revision+=1}
+                }
+            }).id(revision)}
+            else if failed{ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle")}
+            else{ProgressView("读取当前文档").frame(maxHeight:.infinity)}
+        }
+        if let footer=draft.effectiveDesign?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
+    }.bookPage("成品排版预览").task(id:revision){
+        rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=draft.effectiveDesign
+        let worker=Task.detached(priority:.userInitiated){try p.previewHTML(page:i,design:d,anchor:a)}
+        do{let html=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()});if !Task.isCancelled{rendered=html}}
+        catch{if !Task.isCancelled{failed=true}}
+    }}
 }
 private struct PreviewFurniture:View {
-    let config:PageFurniture,book:Book,page:Int
+    let config:PageFurniture,publication:IndexedPublication,page:Int
     func label(_ item:PageLabel)->String {
-        switch item{case .none:return "";case .title:return book.title;case .author:return book.author;case .chapter:return book.chapters.indices.contains(page) ? book.chapters[page].title:"";case .documentNumber:return "\(page+1) / \(book.chapters.count)";case .custom:return String(config.custom.prefix(256))}
+        switch item{case .none:return "";case .title:return publication.title;case .author:return publication.author;case .chapter:return publication.chapterTitle(page);case .documentNumber:return "\(page+1) / \(publication.documentCount)";case .custom:return String(config.custom.prefix(256))}
     }
     func bounded(_ value:Double?,fallback:Double,range:ClosedRange<Double>)->CGFloat{let v=value ?? fallback;return CGFloat(v.isFinite ? min(range.upperBound,max(range.lowerBound,v)):fallback)}
     var body:some View{

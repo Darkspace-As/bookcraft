@@ -53,3 +53,8 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 - 1.1 第三批：目录层级、扉页持久 ID、主动取消回归与 CLI 基准脚本已写入；新回归与 CI 待确认。尚非完整 1.1。
 
 - 最新验证记录：1.1 第三批提交 `8017f31` 的 [CI](https://github.com/Darkspace-As/bookcraft/actions/runs/47798213070) 未创建任务即失败，原因是 benchmark 条件使用了 YAML 普通标量中的冒号；已改为折叠块，重新触发。此前第一、二批各自的 EPUBCheck 已通过，但不能代替最新提交的测试。状态以对应 Actions 为准。
+
+### 第四批：磁盘索引与按需阅读（源码待 CI）
+- 已实现共享 EPUB 解析器，原始导入逐资源 CRC 验证且不保留全量解压资源；未编辑 EPUB 目录、正文预览、项目统计按需读取，成品报告和预览使用磁盘索引。TXT 无设计导出逐章写 ZIP，验证临时成品后再发布；复杂 EPUB 编辑/设计仍使用原有全量模型。
+- 成品 SHA-256 绑定，防止预览后被替换；按文档解析在后台执行。
+- 上轮 `7790519` 四个 CI job 均通过（76 tests, 7 EPUBCheck, simulator/device package, synthetic CLI benchmark）；RC2 release publish HTTP 403，已有校验通过的未签名 IPA artifact。链接：https://github.com/Darkspace-As/bookcraft/actions/runs/47798388759 及 https://github.com/Darkspace-As/bookcraft/actions/runs/47795946178 。

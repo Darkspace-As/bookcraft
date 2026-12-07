@@ -7,11 +7,15 @@ public struct PreviewDestination:Sendable,Equatable {
     public let fragment:String?
 }
 public enum PreviewRenderer {
+    typealias ResourceReader=(String,Int)throws->Data?
     public static func destination(_ url:URL,book:Book) -> PreviewDestination? {
+        destination(url,book:book,read:{path,limit in guard let data=book.resources[path],data.count<=limit else{return nil};return data})
+    }
+    static func destination(_ url:URL,book:Book,read:ResourceReader)->PreviewDestination?{
         guard url.scheme=="bookcraft-preview",url.host=="page",url.user==nil,url.password==nil,url.port==nil,url.query==nil,let page=Int(url.path.dropFirst()),book.documentPaths.indices.contains(page) else{return nil}
         let fragment=url.fragment?.removingPercentEncoding ?? url.fragment
         if let fragment {
-            guard fragment.utf8.count<=256,let data=book.resources[book.documentPaths[page]],data.count<=512*1024,let root=try? XMLReader.parse(data),let body=root.all("body").first,hasAnchor(body,fragment) else{return nil}
+            guard fragment.utf8.count<=256,let data=try? read(book.documentPaths[page],512*1024),let root=try? XMLReader.parse(data),let body=root.all("body").first,hasAnchor(body,fragment) else{return nil}
         }
         return PreviewDestination(page:page,fragment:fragment)
     }
@@ -20,7 +24,10 @@ public enum PreviewRenderer {
         return (node.attrs["id"] ?? node.attrs["xml:id"])==id || node.children.contains{hasAnchor($0,id)}
     }
     public static func html(book:Book, page:Int, design:BookDesign?, anchor:String?=nil) throws -> String {
-        guard book.chapters.indices.contains(page) else { throw BookError.invalid("preview page") }
+        guard book.chapters.indices.contains(page) else {throw BookError.invalid("preview page")}
+        return try html(book:book,page:page,design:design,anchor:anchor,chapter:book.chapters[page],read:{path,limit in guard let data=book.resources[path],data.count<=limit else{return nil};return data},validateLinkTargets:true)
+    }
+    static func html(book:Book,page:Int,design:BookDesign?,anchor:String?,chapter:Chapter,read:ResourceReader,validateLinkTargets:Bool)throws->String{
         var typography=design?.typography ?? Typography()
         var embedded:String?=nil
         if typography.font == .embedded || (typography.font == nil && design?.fontData != nil) {
@@ -30,15 +37,15 @@ public enum PreviewRenderer {
             }
             if embedded==nil {typography.font = .serif}
         }
-        var css=try typography.css(embedded:embedded);let chapter=book.chapters[page]
+        var css=try typography.css(embedded:embedded)
         var content:String,cls="",notice="",bodyStyle=""
         let pages=design?.frontPages ?? []
-        if book.documentPaths.indices.contains(page),let data=book.resources[book.documentPaths[page]],data.count<=512*1024 {
+        if book.documentPaths.indices.contains(page),let data=try read(book.documentPaths[page],512*1024) {
             let path=book.documentPaths[page],root=try XMLReader.parse(data)
             guard let body=root.all("body").first else {throw BookError.invalid("preview body")}
             let componentPage=body.attrs["class"]=="bc-component-page"
             var budget=(componentPage ? 12:4)*1024*1024
-            content=try renderParts(body,book:book,path:path,budget:&budget,componentPage:componentPage)
+            content=try renderParts(body,book:book,path:path,budget:&budget,componentPage:componentPage,read:read,validateLinkTargets:validateLinkTargets)
             if componentPage{bodyStyle=try componentStyle(body.attrs["style"]);css=""}else if (body.attrs["class"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains(where:{$0=="bc-page" || $0=="bc-cover"}){css=try Typography().css(embedded:nil)}
             cls=className(body.attrs["class"])
             notice=componentPage ? "":"<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；跨文档链接可导航；原书 CSS 未完全还原。</p>"
@@ -69,10 +76,10 @@ public enum PreviewRenderer {
         }.joined(separator:";")
         return rules.isEmpty ? "":" style=\"\(try BookEngine.escape(rules))\""
     }
-    private static func renderParts(_ node:XMLNode,book:Book,path:String,budget:inout Int,componentPage:Bool=false)throws->String {
+    private static func renderParts(_ node:XMLNode,book:Book,path:String,budget:inout Int,componentPage:Bool=false,read:ResourceReader,validateLinkTargets:Bool)throws->String {
         var result=""
         for part in node.parts {
-            switch part {case .text(let text):result += try BookEngine.escape(text);case .node(let child):result += try render(child,book:book,path:path,budget:&budget,componentPage:componentPage)}
+            switch part {case .text(let text):result += try BookEngine.escape(text);case .node(let child):result += try render(child,book:book,path:path,budget:&budget,componentPage:componentPage,read:read,validateLinkTargets:validateLinkTargets)}
         };return result
     }
     static func dimensions(_ data:Data)->(String,Int,Int)? {
@@ -87,11 +94,11 @@ public enum PreviewRenderer {
             if [0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].contains(marker),length>=7 {return ("image/jpeg",Int(a[i+5])*256+Int(a[i+6]),Int(a[i+3])*256+Int(a[i+4]))};i+=length
         };return nil
     }
-    private static func render(_ node:XMLNode,book:Book,path:String,budget:inout Int,componentPage:Bool=false)throws->String {
+    private static func render(_ node:XMLNode,book:Book,path:String,budget:inout Int,componentPage:Bool=false,read:ResourceReader,validateLinkTargets:Bool)throws->String {
         let safe=Set(["p","div","section","aside","h1","h2","h3","h4","h5","h6","span","strong","b","em","i","u","s","small","sup","sub","blockquote","pre","code","ol","ul","li","table","thead","tbody","tr","th","td","ruby","rt","rp","br","hr","a","img","figure","figcaption"])
         let tag=node.name.lowercased()
         if ["script","style","iframe","object","embed","form","svg","math","audio","video","base","meta","link"].contains(tag){return ""}
-        guard safe.contains(tag) else {return try renderParts(node,book:book,path:path,budget:&budget,componentPage:componentPage)}
+        guard safe.contains(tag) else {return try renderParts(node,book:book,path:path,budget:&budget,componentPage:componentPage,read:read,validateLinkTargets:validateLinkTargets)}
         var attrs=componentPage ? try componentStyle(node.attrs["style"]):""
         if let id=node.attrs["id"] ?? node.attrs["xml:id"],id.utf8.count<=256 {attrs += " id=\"\(try BookEngine.escape(id))\""}
         let cls=className(node.attrs["class"]);if !cls.isEmpty {attrs += " class=\"\(cls)\""}
@@ -103,17 +110,17 @@ public enum PreviewRenderer {
                 if let file=parts.first,let target=try? BookEngine.path(String(file),relativeTo:path),let page=book.documentPaths.firstIndex(of:target) {
                     var url=URLComponents();url.scheme="bookcraft-preview";url.host="page";url.path="/\(page)"
                     if parts.count==2{url.fragment=String(parts[1]).removingPercentEncoding}
-                    if let link=url.url,PreviewRenderer.destination(link,book:book) != nil {attrs += " href=\"\(try BookEngine.escape(link.absoluteString))\""}
+                    if let link=url.url,!validateLinkTargets || PreviewRenderer.destination(link,book:book,read:read) != nil {attrs += " href=\"\(try BookEngine.escape(link.absoluteString))\""}
                 }
             }
         }
         if tag=="img" {
             let alt=try BookEngine.escape(node.attrs["alt"] ?? "图片")
-            guard let src=node.attrs["src"],let target=try? BookEngine.path(src,relativeTo:path),let image=book.resources[target],image.count<=(componentPage ? 4:2)*1024*1024,image.count<=budget else {return "<span>[\(alt)：未预览]</span>"}
+            guard let src=node.attrs["src"],let target=try? BookEngine.path(src,relativeTo:path),let image=try read(target,min(budget,(componentPage ? 4:2)*1024*1024)),image.count<=budget else {return "<span>[\(alt)：未预览]</span>"}
             guard let (media,w,h)=dimensions(image),w>0,h>0,w<=8192,h<=8192,w*h<=16_000_000 else {return "<span>[\(alt)：图片格式或尺寸超出预览上限]</span>"}
             budget-=image.count;return "<img\(attrs) src=\"data:\(media);base64,\(image.base64EncodedString())\" alt=\"\(alt)\">"
         }
         if ["br","hr"].contains(tag){return "<\(tag)\(attrs)>"}
-        return "<\(tag)\(attrs)>\(try renderParts(node,book:book,path:path,budget:&budget,componentPage:componentPage))</\(tag)>"
+        return "<\(tag)\(attrs)>\(try renderParts(node,book:book,path:path,budget:&budget,componentPage:componentPage,read:read,validateLinkTargets:validateLinkTargets))</\(tag)>"
     }
 }

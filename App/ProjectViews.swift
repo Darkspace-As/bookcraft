@@ -5,7 +5,8 @@ import BookCore
 struct ProjectView:View {
     let model:Workspace
     @State private var draft:ProjectDraft
-    @State private var book:Book?
+    @State private var documentCount:Int?
+    @State private var currentWordCount:Int?
     @State private var dirty=false
     @State private var deleting=false
     @State private var discarding=false
@@ -21,11 +22,11 @@ struct ProjectView:View {
     init(model:Workspace,initial:ProjectDraft) { self.model=model;_draft=State(initialValue:initial) }
     var body:some View {
         List {
-            Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(book?.chapters.count ?? 0) 个文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
+            Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(documentCount ?? 0) 个文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
             Section("模板"){NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}}
             Section("详细编辑"){
-                NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,book:book)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
-                NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model,book:book)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
+                NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,wordCount:currentWordCount)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
+                NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
                 NavigationLink{PageDesignView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("页面设计","doc.richtext","扉页、封面、书评与自定义页",expanded:true)}
                 NavigationLink{TypographyView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("排版设计","textformat","字体、段落、标题、边距及页面",expanded:true)}
                 if draft.format=="epub"{NavigationLink{ResourceManagementView(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{PrimaryMenuRow("资源管理","folder","图片、样式、字体与其他资源",expanded:true)}}
@@ -65,7 +66,10 @@ struct ProjectView:View {
             model.unsavedProject=nil;dirty=false;dismiss()
         }
     }
-    func reload()async{let d=draft;if let b=await model.work(queueIfBusy:true,{try $0.book(d)}){book=b}}
+    func reload()async{let d=draft;if let counts=await model.work(queueIfBusy:true,{store in
+        if let indexed=try store.indexedPublication(d){return (indexed.documentCount,indexed.wordCount)}
+        let b=try store.book(d);return (b.chapters.count,b.wordCount)
+    }){documentCount=counts.0;currentWordCount=counts.1}}
     func save()async{
         checkpointTask?.cancel();let d=draft
         if let saved=await model.work({try $0.save(d)}){draft=saved;dirty=false;model.upsert(saved);await reload()}
@@ -76,7 +80,7 @@ struct ProjectView:View {
 struct MetadataView:View {
     let model:Workspace
     @Binding var draft:ProjectDraft;@Binding var dirty:Bool
-    let book:Book?
+    let wordCount:Int?
     @State private var title=""
     @State private var author=""
     @State private var loaded=false
@@ -85,7 +89,7 @@ struct MetadataView:View {
     var details:Binding<BookDetails>{$localDetails}
     var body:some View{Form {
         Section("基本信息"){TextField("书名",text:$title);TextField("作者",text:$author)
-            LabeledContent("字数",value:book.map{String($0.wordCount)} ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
+            LabeledContent("字数",value:wordCount.map(String.init) ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
         Section("书籍资料"){TextField("类型",text:Binding(get:{localDetails.category ?? ""},set:{localDetails.category=$0.isEmpty ? nil:$0}));TextField("上架日期",text:Binding(get:{localDetails.listedDate ?? ""},set:{localDetails.listedDate=$0.isEmpty ? nil:$0}));TextField("连载状态",text:Binding(get:{localDetails.serialStatus ?? ""},set:{localDetails.serialStatus=$0.isEmpty ? nil:$0}));TextField("来源",text:Binding(get:{localDetails.sourceName ?? ""},set:{localDetails.sourceName=$0.isEmpty ? nil:$0}));TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.bookPage("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.bookPage("书评")}label:{MenuRow("书评","text.bubble")}}
         Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
         Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:$includeDetails);Text("扩展资料保存在项目中；打开此选项后会写入新生成的信息页。").font(.caption).foregroundStyle(.secondary)}
@@ -94,7 +98,7 @@ struct MetadataView:View {
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
-    let model:Workspace;let book:Book?
+    let model:Workspace
     var context:EditContext{EditContext(model:model,draft:$draft,dirty:$dirty)}
     var body:some View{List{
         NavigationLink{if draft.format=="txt"{ProfessionalChapters(context:context)}else{EPUBChapterStructureView(context:context)}}label:{PrimaryMenuRow("章节管理","list.number","新增、重命名、拆分、合并和调整顺序",expanded:true)}
@@ -109,26 +113,35 @@ struct ContentView:View {
 struct ChapterList:View {
     let model:Workspace;let draft:ProjectDraft
     @State private var book:Book?
+    @State private var indexed:IndexedPublication?
     @State private var outline:PublicationOutline?
     var body:some View{List{
-        if let book{
-            if let outline{
-                if !outline.toc.isEmpty{Section("目录树"){OutlineGroup(outline.toc,children:\.children){node in row(node,book:book)}}}
-                if !outline.landmarks.isEmpty{Section("导航地标"){OutlineGroup(outline.landmarks,children:\.children){node in row(node,book:book)}}}
-                if !outline.pageList.isEmpty{Section("页码目录"){OutlineGroup(outline.pageList,children:\.children){node in row(node,book:book)}}}
-                Section("阅读顺序"){ForEach(outline.documents){doc in
-                    if book.chapters.indices.contains(doc.index){NavigationLink{chapter(book.chapters[doc.index])}label:{MenuRow(doc.title,"doc.text",doc.linear ? doc.path:"非线性 · "+doc.path)}}
-                }}
-                if !outline.limitations.isEmpty{Section("检查说明"){ForEach(outline.limitations,id:\.self){Text($0).font(.caption)}}}
-            }else{Section("阅读顺序"){ForEach(Array(book.chapters.enumerated()),id:\.offset){_,c in NavigationLink{chapter(c)}label:{MenuRow(c.title,"doc.text",c.volume ?? "")}}}}
-        }else if model.busy{ProgressView("读取目录")}else{Text("未取得目录").foregroundStyle(.secondary)}
-    }.bookPage("章节与目录").task{let d=draft;if let result=await model.work({store in let b=try store.book(d);return (b,try? PublicationOutline.build(b))}){book=result.0;outline=result.1}}}
-    @ViewBuilder func row(_ node:PublicationNode,book:Book)->some View{
-        if let target=node.target,let i=book.documentPaths.firstIndex(of:target.path),book.chapters.indices.contains(i){
-            NavigationLink{chapter(book.chapters[i])}label:{MenuRow(node.title,"doc.text",target.fragment.map{"锚点："+$0+"（文档预览）"} ?? "")}
+        if let outline{
+            if !outline.toc.isEmpty{Section("目录树"){OutlineGroup(outline.toc,children:\.children){node in row(node)}}}
+            if !outline.landmarks.isEmpty{Section("导航地标"){OutlineGroup(outline.landmarks,children:\.children){node in row(node)}}}
+            if !outline.pageList.isEmpty{Section("页码目录"){OutlineGroup(outline.pageList,children:\.children){node in row(node)}}}
+            Section("阅读顺序"){ForEach(outline.documents){doc in
+                NavigationLink{chapter(doc.index,anchor:nil)}label:{MenuRow(doc.title,"doc.text",doc.linear ? doc.path:"非线性 · "+doc.path)}
+            }}
+            if !outline.limitations.isEmpty{Section("检查说明"){ForEach(outline.limitations,id:\.self){Text($0).font(.caption)}}}
+        }else if let book{Section("阅读顺序"){ForEach(Array(book.chapters.enumerated()),id:\.offset){i,c in NavigationLink{chapter(i,anchor:nil)}label:{MenuRow(c.title,"doc.text",c.volume ?? "")}}}}
+        else if model.busy{ProgressView("读取目录")}else{Text("未取得目录").foregroundStyle(.secondary)}
+    }.bookPage("章节与目录").task{
+        let d=draft
+        if let result=await model.work({store -> (Book?,IndexedPublication?,PublicationOutline?) in
+            if let p=try store.indexedPublication(d){return (nil,p,try p.outline())}
+            let b=try store.book(d);return(b,nil,try? PublicationOutline.build(b))
+        }){book=result.0;indexed=result.1;outline=result.2}
+    }}
+    @ViewBuilder func row(_ node:PublicationNode)->some View{
+        if let target=node.target,let i=(indexed?.documentPaths ?? book?.documentPaths ?? []).firstIndex(of:target.path){
+            NavigationLink{chapter(i,anchor:target.fragment)}label:{MenuRow(node.title,"doc.text",target.fragment.map{"锚点："+$0} ?? "")}
         }else{Text(node.title)}
     }
-    func chapter(_ c:Chapter)->some View{ScrollView{Text(c.text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)}.bookPage(c.title)}
+    @ViewBuilder func chapter(_ i:Int,anchor:String?)->some View{
+        if let indexed{OutputPreview(publication:indexed,draft:draft,initialPage:i,initialAnchor:anchor)}
+        else if let book,book.chapters.indices.contains(i){ScrollView{Text(book.chapters[i].text).frame(maxWidth:.infinity,alignment:.leading).padding().textSelection(.enabled)}.bookPage(book.chapters[i].title)}
+    }
 }
 
 struct TextEditorPage:View {

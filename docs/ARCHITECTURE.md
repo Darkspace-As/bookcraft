@@ -53,3 +53,5 @@ ArchiveIndex 复用 ZIP32 结构校验，完整导入逐项 CRC，封面只解�
 V1.1 第二批：命名版本仅复制已保存配置、共享不可变源；显式恢复通过既有校验及冲突检查。批量取消通知 worker，在协作停点停止当前书并清理未提交产物，暂停仍以书为边界。
 
 V1.1 第三批：PublicationOutline 只读目录树与资源/文档索引，旧平面 navigation 保持；扉页编辑器迁移缺失页面 ID。基准脚本为合成文本 CLI 耗时/RSS 记录，不代表真机性能。
+
+V1.1 第四批：IndexedPublication 复用 BookEngine.scanEPUB 进行单文档解析与索引；不把空正文的元数据 Book 暴露给结构编辑器。只读目录/预览/资源检查走资源 provider；复杂编辑通过显式 materialize 或原 Book 模型处理。TXT 无设计输出使用 lazy entry writer 与临时归档校验；PreparedEPUB 仅持有磁盘索引、报告与 SHA-256。

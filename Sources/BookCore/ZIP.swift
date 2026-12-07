@@ -56,6 +56,9 @@ struct ZIP {
             guard e.size<=limit else{throw BookError.limit("ZIP selected resource")}
             return try decode(e)
         }
+        func verifyAll()throws{
+            for e in entries.values{try Task.checkCancellation();_=try decode(e)}
+        }
         func decode(_ e:IndexedEntry)throws->Data{
             let raw=data.subdata(in:e.offset..<e.offset+e.compressed)
             let value=e.method==0 ? raw:try ZIP.inflateRaw(raw,size:e.size)
@@ -131,8 +134,11 @@ struct ZIP {
     // Shared ZIP encoder for memory and disk sinks. Lazy providers retain
     // only one uncompressed entry and its compressed payload at a time.
     static func write(_ entries: [(String,Data)]) throws -> Data {
+        try write(count:entries.count,entry:{entries[$0]})
+    }
+    static func write(count:Int,entry:(Int)throws->(String,Data))throws->Data{
         var output=Data()
-        try write(count:entries.count,entry:{entries[$0]},emit:{output.append($0)})
+        try write(count:count,entry:entry,emit:{output.append($0)})
         return output
     }
     static func writeFile(to destination:URL,count:Int,entry:(Int)throws->(String,Data)) throws {

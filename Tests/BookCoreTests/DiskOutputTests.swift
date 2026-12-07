@@ -33,4 +33,26 @@ final class DiskOutputTests:XCTestCase {
         XCTAssertThrowsError(try BookEngine.writeTXT(epub,to:lossy,allowLossy:false));XCTAssertFalse(FileManager.default.fileExists(atPath:lossy.path))
         try BookEngine.writeTXT(epub,to:lossy,allowLossy:true);XCTAssertEqual(try Data(contentsOf:lossy),try BookEngine.export(epub,as:.txt,allowLossy:true))
     }
+    func testIndexedPublicationAndDiskWriterParity()throws{
+        let root=try sandbox();defer{try? FileManager.default.removeItem(at:root)}
+        let src=root.appendingPathComponent("input.txt"),out=root.appendingPathComponent("book.epub")
+        try Data("第一章\n甲 & 乙\n第二章\n丙".utf8).write(to:src)
+        let original=try BookEngine.load(src),plan=TextPlan(),arranged=try TextTransform.preview(original,plan:plan).accept(confirmChanges:true)
+        try BookEngine.save(arranged,to:out,protecting:src)
+        let book=try BookEngine.load(out),p=try IndexedPublication.open(out)
+        XCTAssertEqual(p.wordCount,book.wordCount);XCTAssertEqual(p.documentPaths,book.documentPaths);XCTAssertEqual(p.navigation,book.navigation)
+        XCTAssertEqual(p.documentCount,book.chapters.count)
+        for i in book.chapters.indices{XCTAssertEqual(try p.chapter(i),book.chapters[i]);XCTAssertEqual(try p.previewHTML(page:i,design:nil),try PreviewRenderer.html(book:book,page:i,design:nil))}
+        XCTAssertEqual(try p.materialize().source,book.source)
+        XCTAssertEqual(try ResourceAudit.inspect(p).text,try ResourceAudit.inspect(book).text)
+        XCTAssertEqual(try p.outline().documents.map(\.id),try PublicationOutline.build(book).documents.map(\.id))
+    }
+    func testDigestKnownVectorsAndPortableParity(){
+        for (text,expected) in [("","e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),("abc","ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")]{
+            let bytes=Data(text.utf8);XCTAssertEqual(ContentDigest.portable(bytes),expected);XCTAssertEqual(ContentDigest.sha256(bytes),expected)
+        }
+        let bytes=Data(repeating:97,count:1000)
+        XCTAssertEqual(ContentDigest.portable(bytes),ContentDigest.sha256(bytes))
+    }
+
 }

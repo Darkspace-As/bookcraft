@@ -53,7 +53,9 @@ public actor ProjectIOCoordinator{
     }
 }
 public struct PreparedEPUB:Sendable {
-    public let snapshot:ProjectDraft,book:Book,url:URL,report:ResourceAuditReport
+    public let snapshot:ProjectDraft,publication:IndexedPublication,url:URL,report:ResourceAuditReport
+    let digest:String
+    public func materializedBook()throws->Book{try publication.materialize()}
     let sourceWordCount:Int
 }
 public struct ProjectInventory:Sendable {
@@ -126,11 +128,21 @@ public struct ProjectStore: Sendable {
         return d
     }
     public func importFile(_ url: URL, encoding: TextEncoding? = nil) throws -> ProjectDraft {
-        let book=try BookEngine.load(url,encoding:encoding)
-        var d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:book.format.rawValue,title:book.title,author:book.author,encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
-        d.imported=d.modified;d.wordCount=book.wordCount;d.details=book.details
+        guard let format=BookFormat(rawValue:url.pathExtension.lowercased())else{throw BookError.unsupported("extension")}
+        let data=try ImportFileAccess.read(url,limit:ZIP.totalLimit),fallback=url.deletingPathExtension().lastPathComponent
+        var d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:format.rawValue,title:fallback,author:"",encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
         try fm.createDirectory(at:folder(d.id),withIntermediateDirectories:true)
-        do { try book.source.write(to:source(d),options:.withoutOverwriting); try write(d); return d }
+        do{
+            try data.write(to:source(d),options:.withoutOverwriting)
+            if format == .epub{
+                let p=try IndexedPublication.build(ZIP.index(file:source(d)),title:fallback,verifyAll:true)
+                d.title=p.title;d.author=p.author;d.wordCount=p.wordCount;d.details=p.details
+            }else{
+                let b=try BookEngine.parse(data,format:.txt,title:fallback,encoding:encoding)
+                d.title=b.title;d.author=b.author;d.wordCount=b.wordCount;d.details=b.details
+            }
+            d.imported=d.modified;try write(d);return d
+        }
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
     }
     private func write(_ d:ProjectDraft) throws {
@@ -175,7 +187,7 @@ public struct ProjectStore: Sendable {
         if let prepared {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
             guard try e.encode(prepared.snapshot)==e.encode(draft),
-                  try AutomationQueue.readBounded(prepared.url,limit:ZIP.totalLimit)==prepared.book.source else{throw BookError.conflict}
+                  try ContentDigest.sha256(AutomationQueue.readBounded(prepared.url,limit:ZIP.totalLimit))==prepared.digest else{throw BookError.conflict}
             count=prepared.sourceWordCount
         }else{
             let candidate=try book(draft)
@@ -183,6 +195,13 @@ public struct ProjectStore: Sendable {
             count=candidate.wordCount
         }
         var d=draft; d.imported=old.imported ?? old.modified;d.wordCount=count;d.modified=Date(); try write(d); try? discardRecovery(d.id); return d
+    }
+    /// Only unchanged EPUB content can use the original archive directly.
+    public func indexedPublication(_ d:ProjectDraft)throws->IndexedPublication?{
+        guard d.format=="epub",d.textOverride==nil,d.plan==nil,(d.editorHistory?.cursor ?? 0)==0 else{return nil}
+        let p=try IndexedPublication.build(ZIP.index(file:source(d)),title:(d.filename as NSString).deletingPathExtension,verifyAll:false)
+        guard p.title==d.title,p.author==d.author else{throw BookError.unsupported("use professional metadata editor")}
+        return p
     }
     public func book(_ d: ProjectDraft) throws -> Book {
         let url=try source(d)
@@ -218,14 +237,22 @@ public struct ProjectStore: Sendable {
     }
     /// One artifact for preview, resource inspection and sharing; immutable draft snapshot.
     public func prepareEPUB(_ draft:ProjectDraft)throws->PreparedEPUB{
-        let candidate=try book(draft);try draft.details?.validate()
-        let bytes=try BookEngine.export(candidate,as:.epub,design:draft.effectiveDesign)
-        let verified=try BookEngine.parse(bytes,format:.epub)
-        let report=(try? ResourceAudit.inspect(verified)) ?? ResourceAuditReport(totalBytes:verified.resources.values.reduce(0){$0+$1.count},references:0,missing:[],unlisted:[],candidates:[],limitations:["资源报告无法完整生成；请独立检查成品。"])
+        try draft.details?.validate()
         let url=try outputURL(draft,format:.epub)
-        do{try AtomicOutput.write(to:url){try $0.write(contentsOf:bytes)}}
-        catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
-        return PreparedEPUB(snapshot:draft,book:verified,url:url,report:report,sourceWordCount:candidate.wordCount)
+        do{
+            let count:Int
+            if draft.effectiveDesign==nil,let indexed=try indexedPublication(draft){
+                try indexed.archive.verifyAll()
+                try AtomicOutput.write(to:url){try $0.write(contentsOf:indexed.archive.data)}
+                count=indexed.wordCount
+            }else{
+                let candidate=try book(draft);count=candidate.wordCount
+                try BookEngine.save(candidate,to:url,protecting:source(draft),design:draft.effectiveDesign)
+            }
+            let publication=try IndexedPublication.open(url,verifyAll:true)
+            let report=(try? ResourceAudit.inspect(publication)) ?? ResourceAuditReport(totalBytes:publication.resourcePaths.reduce(0){$0+(publication.resourceSize(at:$1) ?? 0)},references:0,missing:[],unlisted:[],candidates:[],limitations:["资源报告无法完整生成；请独立检查成品。"])
+            return PreparedEPUB(snapshot:draft,publication:publication,url:url,report:report,digest:ContentDigest.sha256(publication.archive.data),sourceWordCount:count)
+        }catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
     }
     public func savePrepared(_ prepared:PreparedEPUB,for draft:ProjectDraft)throws->ProjectDraft{
         try commit(draft,prepared:prepared)
