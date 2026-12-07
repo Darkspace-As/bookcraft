@@ -19,8 +19,10 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var details:BookDetails? = nil
     public var includeDetails:Bool? = nil
     public var effectiveDesign:BookDesign? {
-        guard includeDetails==true else{return design}
-        var d=design ?? BookDesign(),info=d.infoPage ?? InfoPage()
+        var resolved=design
+        if resolved?.frontPages?.contains(where:{$0.blocks != nil})==true{resolved?.frontDetails=details}
+        guard includeDetails==true else{return resolved}
+        var d=resolved ?? BookDesign(),info=d.infoPage ?? InfoPage()
         info.details=details;info.showWordCount=true;d.infoPage=info;return d
     }
     public var modified: Date

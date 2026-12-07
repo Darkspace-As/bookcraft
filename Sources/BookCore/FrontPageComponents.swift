@@ -1,0 +1,169 @@
+import Foundation
+
+public enum FrontField:String,Codable,CaseIterable,Sendable {
+    case custom,title,author,category,listedDate,wordCount,wordCountWan,serialStatus,tags,characters,synopsis,review,translator,publisher,published,series,readingStatus,rating,source
+    public var label:String{switch self{case .custom:"自定义文字";case .title:"书名";case .author:"作者";case .category:"类型";case .listedDate:"上架日期";case .wordCount:"字数";case .wordCountWan:"万字";case .serialStatus:"连载状态";case .tags:"标签";case .characters:"角色";case .synopsis:"简介";case .review:"书评";case .translator:"译者";case .publisher:"出版社";case .published:"出版时间";case .series:"系列";case .readingStatus:"阅读状态";case .rating:"评分";case .source:"来源"}}
+}
+public struct FrontValue:Codable,Sendable {
+    public var field:FrontField = .custom
+    public var text="",fallback="",prefix="",suffix=""
+    public init(_ field:FrontField = .custom,text:String="",fallback:String="",prefix:String="",suffix:String=""){self.field=field;self.text=text;self.fallback=fallback;self.prefix=prefix;self.suffix=suffix}
+    func resolve(_ c:FrontPageContext)throws->String{
+        guard [text,fallback,prefix,suffix].allSatisfy({$0.utf8.count<=8192}) else{throw BookError.limit("front text")}
+        let value=field == .custom ? text:c.value(field)
+        let result=prefix+(value.isEmpty ? fallback:value)+suffix
+        guard result.utf8.count<=65536 else{throw BookError.limit("front field")}
+        return result
+    }
+}
+public struct FrontPageContext:Sendable {
+    public var title:String,author:String,details:BookDetails,wordCount:Int,cover:Data?
+    public init(title:String,author:String,details:BookDetails=BookDetails(),wordCount:Int=0,cover:Data?=nil){self.title=title;self.author=author;self.details=details;self.wordCount=wordCount;self.cover=cover}
+    public static func from(_ book:Book,details:BookDetails?=nil,cover:Data?=nil)throws->Self{
+        let image=try cover ?? ProjectStore.declaredCover(in:book.resources)
+        return Self(title:book.title,author:book.author,details:details ?? book.details ?? BookDetails(),wordCount:book.wordCount,cover:image)
+    }
+    func value(_ field:FrontField)->String{
+        switch field{case .custom:return "";case .title:return title;case .author:return author;case .category:return details.category ?? "";case .listedDate:return details.listedDate ?? "";case .wordCount:return String(wordCount);case .wordCountWan:return String(format:"%.1f",locale:Locale(identifier:"en_US_POSIX"),Double(wordCount)/10000);case .serialStatus:return details.serialStatus ?? "";case .tags:return details.tags;case .characters:return details.characters;case .synopsis:return details.synopsis;case .review:return details.review;case .translator:return details.translator;case .publisher:return details.publisher;case .published:return details.published;case .series:return details.series;case .readingStatus:return details.status;case .rating:return details.rating==0 ? "":"\(details.rating)/5";case .source:return details.sourceName ?? ""}
+    }
+}
+public enum FrontBlockKind:String,Codable,CaseIterable,Sendable {
+    case text,cover,image,grid,divider,spacer,keyValue,seal
+    public var label:String{switch self{case .text:"文字";case .cover:"书籍封面";case .image:"自定义图片";case .grid:"信息网格";case .divider:"分割线";case .spacer:"留白";case .keyValue:"键值信息";case .seal:"文字印章"}}
+}
+public enum FrontRule:String,Codable,CaseIterable,Sendable{case solid,dashed,dotted}
+public struct FrontGridItem:Codable,Sendable,Identifiable{
+    public var id=UUID(),value=FrontValue(),caption=FrontValue()
+    public init(value:FrontValue=FrontValue(),caption:FrontValue=FrontValue()){self.value=value;self.caption=caption}
+}
+public struct FrontBlock:Codable,Sendable,Identifiable{
+    public var id=UUID()
+    public var kind:FrontBlockKind
+    public var name:String
+    public var enabled=true
+    public var value=FrontValue(),secondary=FrontValue()
+    public var items:[FrontGridItem]=[]
+    public var columns=3
+    public var image:Data?
+    public var alignment:TextAlignment = .center
+    public var font:BodyFont = .sansSerif
+    public var size=1.0,secondarySize=0.75
+    public var weight=400
+    public var color:String?,secondaryColor:String?
+    public var top=0.0,bottom=0.6,width=100.0,radius=0.0,height=1.0
+    public var rule:FrontRule = .solid
+    public var border=false,shadow=false
+    public init(_ kind:FrontBlockKind,name:String?=nil,value:FrontValue=FrontValue()){self.kind=kind;self.name=name ?? kind.label;self.value=value}
+    public static func make(_ kind:FrontBlockKind)->Self{
+        var b=Self(kind)
+        switch kind{
+        case .text:b.value=FrontValue(.custom,text:"自定义文字")
+        case .cover,.image:b.width=44;b.value=FrontValue(.custom,text:kind.label)
+        case .grid:b.items=[FrontGridItem(value:FrontValue(.category,fallback:"未知"),caption:FrontValue(.custom,text:"类型")),FrontGridItem(value:FrontValue(.listedDate,fallback:"未知"),caption:FrontValue(.custom,text:"上架")),FrontGridItem(value:FrontValue(.wordCountWan),caption:FrontValue(.serialStatus,fallback:"状态未知",prefix:"万字 / "))];b.weight=600
+        case .divider:b.color="#B5B5B5";b.rule = .dashed
+        case .spacer:b.height=2
+        case .keyValue:b.value=FrontValue(.author,prefix:"作者：");b.alignment = .right
+        case .seal:b.value=FrontValue(.custom,text:"私人典藏");b.color="#A44236"
+        };return b
+    }
+}
+extension FrontPage {
+    public mutating func enableBlocks(){
+        guard blocks==nil else{return}
+        blocks=(components ?? FrontComponent.allCases).compactMap{kind in
+            var b=FrontBlock(.text)
+            switch kind{
+            case .title:b.name="书名";b.value=FrontValue(.title);b.size=titleSize ?? 1.2;b.weight=700
+            case .author:guard showAuthor != false else{return nil};b.name="作者";b.value=FrontValue(.author)
+            case .divider:guard divider != false else{return nil};b=FrontBlock.make(.divider);b.width=35;b.rule = .solid
+            case .subtitle:b.name="副标题";b.value=FrontValue(.custom,text:subtitle ?? "")
+            case .imprint:b.name="收藏文字";b.value=FrontValue(.custom,text:imprint ?? "")
+            case .seal:guard let sealText,!sealText.isEmpty else{return nil};b=FrontBlock.make(.seal);b.value=FrontValue(.custom,text:sealText);b.color=sealColor ?? "#A44236"
+            };b.alignment=textAlignment ?? .center;b.bottom=componentSpacing ?? 0.6;return b
+        }
+    }
+    public static func illustratedPreset()->Self {
+        var p=FrontPage();p.theme = .minimal;p.foreground="#252525";p.background="#FFFFFF";p.verticalPadding=10;p.horizontalPadding=10
+        var source=FrontBlock(.text,name:"顶部来源",value:FrontValue(.source,fallback:"私人典藏"));source.color="#965449";source.size=1.25;source.weight=600;source.bottom=2.7
+        var cover=FrontBlock.make(.cover);cover.bottom=1.15
+        var title=FrontBlock(.text,name:"书名",value:FrontValue(.title));title.size=1.55;title.weight=700;title.bottom=2.3
+        var author=FrontBlock(.text,name:"作者",value:FrontValue(.author));author.weight=600;author.bottom=2.1
+        var grid=FrontBlock.make(.grid);grid.size=1.15;grid.secondarySize=0.8
+        var space=FrontBlock.make(.spacer);space.height=4
+        let line=FrontBlock.make(.divider)
+        var notice=FrontBlock(.text,name:"版权提示",value:FrontValue(.custom,text:"感谢阅读，请支持正版作品。"));notice.alignment = .left
+        var line2=line;line2.id=UUID()
+        var endSpace=FrontBlock.make(.spacer);endSpace.height=5
+        var footer=FrontBlock(.text,name:"来源说明",value:FrontValue(.source,fallback:"个人电子书",prefix:"来源："));footer.size=0.9
+        var rights=FrontBlock(.text,name:"权利声明",value:FrontValue(.custom,text:"请尊重原作者及权利人的合法权益"));rights.size=0.9
+        p.blocks=[source,cover,title,author,grid,space,line,notice,.make(.keyValue),line2,endSpace,footer,rights]
+        return p
+    }
+}
+public enum FrontPageRenderer{
+    static func media(_ data:Data)->String? {
+        guard data.count<=4*1024*1024,let (m,w,h)=PreviewRenderer.dimensions(data),w>0,h>0,w<=8192,h<=8192,w*h<=16_000_000 else{return nil};return m
+    }
+    public static func acceptsImage(_ data:Data)->Bool{media(data) != nil}
+    static func validatePages(_ pages:[FrontPage])throws{
+        var bytes=0
+        for p in pages{
+            guard let blocks=p.blocks else{continue}
+            guard blocks.count<=32,Set(blocks.map(\.id)).count==blocks.count else{throw BookError.limit("front component count")}
+            for b in blocks{
+                guard !b.name.isEmpty,b.name.utf8.count<=256,(2...4).contains(b.columns),b.items.count<=12,Set(b.items.map(\.id)).count==b.items.count,[100,200,300,400,500,600,700,800,900].contains(b.weight),b.font != .embedded else{throw BookError.invalid("front component settings")}
+                for (v,r) in [(b.size,0.5...3),(b.secondarySize,0.5...2),(b.top,0...12),(b.bottom,0...12),(b.width,10...100),(b.radius,0...30),(b.height,0...12)]{guard v.isFinite,r.contains(v) else{throw BookError.invalid("front component range")}}
+                for color in [b.color,b.secondaryColor,p.foreground,p.background].compactMap({$0}){guard color.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else{throw BookError.invalid("front component color")}}
+                if let data=b.image{guard b.kind == .image,acceptsImage(data) else{throw BookError.invalid("front image")};bytes+=data.count;guard bytes<=8*1024*1024 else{throw BookError.limit("front images total")}}
+            }
+        }
+    }
+    static func body(_ p:FrontPage,context:FrontPageContext,imageURL:(Data,String)throws->String)throws->String{
+        try validatePages([p]);guard let blocks=p.blocks else{throw BookError.invalid("component page")}
+        let v=p.verticalPadding ?? 10,h=p.horizontalPadding ?? 10
+        guard v.isFinite,(0...40).contains(v),h.isFinite,(0...25).contains(h) else{throw BookError.invalid("front padding")}
+        for c in [p.foreground,p.background].compactMap({$0}){guard c.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else{throw BookError.invalid("front color")}}
+        let theme:(String,String)
+        switch p.theme ?? .classic{case .classic:theme=("#5B4834","#F5EFE3");case .modern:theme=("#E7E9E8","#263237");case .paper:theme=("#384C3E","#E8EEE5");case .minimal:theme=("#252525","#FFFFFF")}
+        var result=""
+        for b in blocks where b.enabled{
+            let family:String
+            switch b.font{case .serif:family="serif";case .sansSerif:family="sans-serif";case .monospace:family="monospace";case .cursive:family="cursive";case .fantasy:family="fantasy";case .system:family="system-ui,sans-serif";case .embedded:throw BookError.invalid("front font")}
+            let l=b.alignment == .left ? "0":"auto",r=b.alignment == .right ? "0":"auto"
+            let style="width:\(b.width)%;margin:\(b.top)em \(r) \(b.bottom)em \(l);box-sizing:border-box;font-family:\(family);font-size:\(b.size)em;font-weight:\(b.weight);line-height:1.4;white-space:pre-wrap;text-indent:0;text-align:\(b.alignment.rawValue);"+(b.color.map{"color:\($0);"} ?? "")
+            var content=""
+            switch b.kind{
+            case .text,.keyValue,.seal:
+                let text=try BookEngine.escape(b.value.resolve(context)),secondary=try BookEngine.escape(b.secondary.resolve(context))
+                if text.isEmpty && secondary.isEmpty{continue}
+                content=b.kind == .seal ? "<span style=\"display:inline-block;border:2px solid currentColor;padding:0.25em 0.45em\">\(text)</span>":text
+                if !secondary.isEmpty{content += "<span style=\"font-size:\(b.secondarySize)em;font-weight:400\">\(secondary)</span>"}
+            case .cover,.image:
+                guard let data=b.kind == .cover ? context.cover:b.image,let media=media(data) else{content="<span style=\"font-size:0.8em;color:#888888\">暂无可用 PNG/JPEG 图片</span>";break}
+                let src=try BookEngine.escape(imageURL(data,media)),alt=try BookEngine.escape(b.value.resolve(context))
+                let decoration=(b.border ? "border:1px solid currentColor;":"")+(b.shadow ? "box-shadow:0 0.25em 0.6em #999999;":"")
+                content="<img src=\"\(src)\" alt=\"\(alt.isEmpty ? "图片":alt)\" style=\"width:100%;height:auto;display:block;border-radius:\(b.radius)px;\(decoration)\"/>"
+            case .grid:
+                if b.items.isEmpty{continue}
+                var rows=""
+                for start in stride(from:0,to:b.items.count,by:b.columns){
+                    rows += "<tr>"
+                    for j in start..<(start+b.columns){
+                        if j<b.items.count{let item=b.items[j],a=try BookEngine.escape(item.value.resolve(context)),z=try BookEngine.escape(item.caption.resolve(context));rows += "<td style=\"width:\(100.0/Double(b.columns))%;vertical-align:top;text-align:center;padding:0.2em\"><div>\(a)</div><div style=\"font-size:\(b.secondarySize)em;font-weight:400;\(b.secondaryColor.map{"color:\($0);"} ?? "")\">\(z)</div></td>"}else{rows += "<td></td>"}
+                    };rows += "</tr>"
+                }
+                content="<table style=\"width:100%;table-layout:fixed;border-collapse:collapse\"><tbody>\(rows)</tbody></table>"
+            case .divider:content="<hr style=\"margin:0;border:0;border-top:1px \(b.rule.rawValue) currentColor\"/>"
+            case .spacer:content="<div style=\"height:\(b.height)em\"></div>"
+            }
+            result += "<div style=\"\(style)\">\(content)</div>"
+            guard result.utf8.count<=500_000 else{throw BookError.limit("front XHTML")}
+        }
+        return "<body class=\"bc-component-page\" style=\"margin:0;padding:\(v)% \(h)%;color:\(p.foreground ?? theme.0);background-color:\(p.background ?? theme.1);font-family:sans-serif;font-size:1em;font-weight:400;letter-spacing:0;line-height:1.4;text-align:center\">\(result)</body>"
+    }
+    public static func preview(_ page:FrontPage,context:FrontPageContext)throws->String{
+        var total=0
+        let body=try body(page,context:context){data,media in total+=data.count;guard total<=12*1024*1024 else{throw BookError.limit("preview images")};return "data:\(media);base64,\(data.base64EncodedString())"}
+        return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"></head>\(body)</html>"
+    }
+}

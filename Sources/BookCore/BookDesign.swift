@@ -119,6 +119,8 @@ public struct Typography: Codable, Sendable {
 }
 public enum FrontComponent: String, Codable, CaseIterable, Sendable { case title, divider, subtitle, author, imprint, seal }
 public struct FrontPage: Codable, Sendable {
+    public var blocks:[FrontBlock]? = nil
+    public var horizontalPadding:Double? = nil
     public var components: [FrontComponent]? = nil
     public var verticalPadding: Double? = nil
     public var componentSpacing: Double? = nil
@@ -149,6 +151,7 @@ public struct CustomBookPage:Codable,Sendable {
     public init(){}
 }
 public struct BookDesign: Codable, Sendable {
+    public var frontDetails:BookDetails? = nil
     public var reviewPage:String? = nil
     public var customPages:[CustomBookPage]? = nil
     public var typography: Typography? = nil
@@ -247,6 +250,7 @@ public enum DesignEngine {
         let prefix="bcdesign-"+UUID().uuidString.lowercased(), directory=String(opf.split(separator:"/").dropLast().joined(separator:"/")), folder=(directory.isEmpty ? "" : directory+"/")+prefix
         let cssPath=folder+"/style.css", styleID=prefix+"-css"
         let pages=design.frontPages ?? []; guard pages.count<=12 else { throw BookError.limit("front pages") }
+        try FrontPageRenderer.validatePages(pages)
         var addedManifest="", addedSpine="", newPages=[String]()
         func add(_ filename:String,_ data:Data,_ media:String,_ id:String,_ properties:String="") throws -> String {
             let target=folder+"/"+filename; guard files[target]==nil else { throw BookError.conflict }; files[target]=data
@@ -265,7 +269,18 @@ public enum DesignEngine {
             newPages.append(try add(name+".xhtml",Data(html.utf8),"application/xhtml+xml",id)); addedSpine += "<itemref idref=\"\(id)\"/>"
         }
         let title=try BookEngine.escape(book.title), author=try BookEngine.escape(book.author)
+        var frontImages=[Data:String](),frontBytes=0
+        let frontContext=pages.contains(where:{$0.blocks != nil}) ? try FrontPageContext.from(book,details:design.frontDetails,cover:design.coverImage):nil
         for (i,p) in pages.enumerated() {
+            if p.blocks != nil,let context=frontContext{
+                let body=try FrontPageRenderer.body(p,context:context){data,media in
+                    if let name=frontImages[data]{return name}
+                    frontBytes+=data.count;guard frontBytes<=12*1024*1024 else{throw BookError.limit("front output images")}
+                    let n=frontImages.count+1,name="front-image-\(n)."+(media=="image/png" ? "png":"jpg")
+                    _=try add(name,data,media,prefix+"-front-image-\(n)");frontImages[data]=name;return name
+                }
+                try page("front-\(i+1)","扉页",body);continue
+            }
             let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
             let order=p.components ?? FrontComponent.allCases, padding=p.verticalPadding ?? 12, size=p.titleSize ?? 1.2
             guard Set(order).count==order.count,order.contains(.title),padding.isFinite,(0...40).contains(padding),size.isFinite,(0.7...3).contains(size) else {throw BookError.invalid("front page layout")}

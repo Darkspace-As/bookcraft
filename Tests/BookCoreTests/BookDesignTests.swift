@@ -123,4 +123,34 @@ final class BookDesignTests:XCTestCase {
         history.cursor=0;XCTAssertEqual(try ProfessionalEditor.apply(epub,history:history).source,epub.source)
     }
 
+    func testComponentPageImagesDynamicFieldsAndPreservation()throws{
+        let b=try BookEngine.parse(Data("正文 & 内容".utf8),format:.txt,title:"甲 & 书")
+        var d=BookDesign(),p=FrontPage.illustratedPreset(),details=BookDetails()
+        details.category="奇幻";details.sourceName="原创来源";details.serialStatus="完结";d.frontDetails=details;d.coverImage=png
+        var custom=FrontBlock.make(.image);custom.image=png;p.blocks?.append(custom)
+        var hidden=FrontBlock(.text,value:FrontValue(.custom,text:"隐藏内容"));hidden.enabled=false;p.blocks?.append(hidden)
+        d.frontPages=[p]
+        let round=try JSONDecoder().decode(BookDesign.self,from:JSONEncoder().encode(d))
+        let out=try BookEngine.parse(BookEngine.export(b,as:.epub,design:round),format:.epub)
+        let path=try XCTUnwrap(out.documentPaths.first),html=String(decoding:try XCTUnwrap(out.resources[path]),as:UTF8.self)
+        XCTAssertTrue(html.contains("甲 &amp; 书"));XCTAssertTrue(html.contains("奇幻"));XCTAssertTrue(html.contains("<table"));XCTAssertFalse(html.contains("隐藏内容"))
+        XCTAssertEqual(out.resourcePaths.filter{$0.contains("/front-image-")}.count,1)
+        XCTAssertEqual(out.chapters.last,b.chapters.last)
+        let preview=try PreviewRenderer.html(book:out,page:0,design:round)
+        XCTAssertTrue(preview.contains("data:image/png;base64,"));XCTAssertTrue(preview.contains("table-layout:fixed"))
+        let second=try BookEngine.parse(Data("第二本正文".utf8),format:.txt,title:"乙书")
+        let secondOut=try BookEngine.parse(BookEngine.export(second,as:.epub,design:round),format:.epub)
+        XCTAssertTrue(secondOut.chapters.first?.text.contains("乙书")==true);XCTAssertFalse(secondOut.chapters.first?.text.contains("甲 & 书")==true)
+        p.blocks?[0].color="red;";d.frontPages=[p];XCTAssertThrowsError(try BookEngine.export(b,as:.epub,design:d))
+    }
+    func testClassicPageCompatibilityAndComponentOrder()throws{
+        var page=try JSONDecoder().decode(FrontPage.self,from:Data("{\"subtitle\":\"旧副标题\"}".utf8))
+        XCTAssertNil(page.blocks);page.enableBlocks();XCTAssertTrue(page.blocks?.contains(where:{$0.value.text=="旧副标题"})==true)
+        var a=FrontBlock(.text,value:FrontValue(.custom,text:"第一")),b=FrontBlock(.text,value:FrontValue(.custom,text:"第二"));a.enabled=true;b.enabled=true
+        page.blocks=[b,a]
+        let html=try FrontPageRenderer.preview(page,context:FrontPageContext(title:"测试",author:""))
+        XCTAssertLessThan(try XCTUnwrap(html.range(of:"第二")?.lowerBound),try XCTUnwrap(html.range(of:"第一")?.lowerBound))
+        page.blocks=[a,a];XCTAssertThrowsError(try FrontPageRenderer.preview(page,context:FrontPageContext(title:"测试",author:"")))
+    }
+
 }

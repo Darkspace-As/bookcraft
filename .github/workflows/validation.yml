@@ -38,7 +38,7 @@ jobs:
           echo "33350c61038e71dfb3d45a76aed04bf5481e6d5500cb780f6e98db8bbd15a28c  $RUNNER_TEMP/epubcheck.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/epubcheck.zip" -d "$RUNNER_TEMP/epubcheck"
           echo "EPUBCHECK_JAR=$RUNNER_TEMP/epubcheck/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
-      - name: Generate and validate six original EPUB samples
+      - name: Generate and validate seven original EPUB samples
         run: bash Scripts/check-epub.sh
   release-smoke:
     runs-on: macos-15
@@ -55,20 +55,20 @@ jobs:
       - name: Upload simulator UI evidence
         uses: actions/upload-artifact@v4
         with:
-          name: BookCraft-1.0.6-ui-smoke
+          name: BookCraft-1.0.7-ui-smoke
           path: ${{ runner.temp }}/bookcraft-ui/
           if-no-files-found: error
       - name: Upload verified unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: BookCraft-1.0.6-unsigned
+          name: BookCraft-1.0.7-unsigned
           path: ${{ runner.temp }}/bookcraft-dist/
           if-no-files-found: error
           retention-days: 30
 
   publish-candidate:
     if: >-
-      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.6-rc.1')
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.7-rc.1')
     needs: [apple-sdk, epub-conformance, release-smoke]
     runs-on: ubuntu-latest
     permissions:
@@ -77,11 +77,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: BookCraft-1.0.6-unsigned
+          name: BookCraft-1.0.7-unsigned
           path: dist
       - name: Verify and publish candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           (cd dist && sha256sum --check SHA256SUMS.txt)
-          gh release create v1.0.6-rc.1 dist/BookCraft-1.0.6-unsigned.ipa dist/SHA256SUMS.txt dist/BUILD-INFO.txt --target "$GITHUB_SHA" --prerelease --latest=false --title "书匠 BookCraft 1.0.6 RC1 (Unsigned IPA)" --notes-file docs/RELEASE_NOTES.md
+          gh release create v1.0.7-rc.1 dist/BookCraft-1.0.7-unsigned.ipa dist/SHA256SUMS.txt dist/BUILD-INFO.txt --target "$GITHUB_SHA" --prerelease --latest=false --title "书匠 BookCraft 1.0.7 RC1 (Unsigned IPA)" --notes-file docs/RELEASE_NOTES.md

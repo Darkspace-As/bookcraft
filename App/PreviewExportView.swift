@@ -39,7 +39,7 @@ private struct PreviewFurniture:View {
             .padding(.leading,bounded(config.leading,fallback:16,range:0...40)).padding(.trailing,bounded(config.trailing,fallback:16,range:0...40))
     }
 }
-private struct SafePreview:UIViewRepresentable {
+struct SafePreview:UIViewRepresentable {
     let html:String;let navigate:(URL)->Void
     final class Coordinator:NSObject,WKNavigationDelegate {
         let navigate:(URL)->Void
