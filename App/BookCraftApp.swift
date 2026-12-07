@@ -155,42 +155,100 @@ import ImageIO
     func presentationControllerDidDismiss(_ presentationController:UIPresentationController){finish(nil)}
 }
 
+/// Semantic system styles; content remains opaque and readable.
 enum DesignSystem {
     static let accent=Color(red:0.26,green:0.43,blue:0.34)
     static let corner:CGFloat=16
+    static let spacing:CGFloat=12
+    static let iconWidth:CGFloat=26
+    static let rowHeight:CGFloat=44
 }
-struct MenuRow: View {
-    let title:String, icon:String, detail:String
-    init(_ title:String,_ icon:String,_ detail:String="") { self.title=title;self.icon=icon;self.detail=detail }
-    var body:some View { Label { VStack(alignment:.leading,spacing:4) { Text(title); if !detail.isEmpty { Text(detail).font(.caption).foregroundStyle(.secondary) } } } icon: { Image(systemName:icon).foregroundStyle(.tint).frame(width:26) } }
+private struct BookEditorActiveKey:EnvironmentKey {static let defaultValue=false}
+extension EnvironmentValues {
+    var bookEditorActive:Bool{get{self[BookEditorActiveKey.self]}set{self[BookEditorActiveKey.self]=newValue}}
 }
-
-/// Large first-level menu rows. NavigationLink supplies its own disclosure indicator.
-struct PrimaryMenuRow:View {
-    let title:String,icon:String,subtitle:String
-    var showsChevron=false
-    var expanded=false
-    @ScaledMetric(relativeTo:.headline) private var iconSize:CGFloat=32
-    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false,expanded:Bool=false){
-        self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron;self.expanded=expanded
+struct BookPageStyle:ViewModifier {
+    let title:String
+    @Environment(Workspace.self) private var model
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+    @Environment(\.bookEditorActive) private var editorActive
+    @ViewBuilder func body(content:Content)->some View {
+        let base=content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(editorActive ? .hidden:.automatic,for:.tabBar)
+        if reduced || model.preferences.blurWorkbenchHeader==false {
+            base.toolbarBackground(Color(uiColor:.systemBackground),for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
+        }else{
+            #if compiler(>=6.2)
+            if #available(iOS 26.0,*) {
+                base.scrollEdgeEffectStyle(.soft,for:.top)
+            }else{
+                base.toolbarBackground(.regularMaterial,for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
+            }
+            #else
+            base.toolbarBackground(.regularMaterial,for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
+            #endif
+        }
     }
-    var body:some View {
-        HStack(spacing:12) {
-            Image(systemName:icon).font(.title3.weight(.medium)).foregroundStyle(.tint)
-                .frame(width:iconSize+(expanded ? 6:0),height:iconSize+(expanded ? 6:0))
-                .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:10))
-                .accessibilityHidden(true)
-            VStack(alignment:.leading,spacing:3) {
-                Text(title).font(expanded ? .title3.weight(.medium):.headline).foregroundStyle(.primary)
-                Text(subtitle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+}
+extension View {
+    func bookPage(_ title:String)->some View {modifier(BookPageStyle(title:title))}
+    @ViewBuilder func bookTabBehavior(minimize:Bool)->some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {self.tabBarMinimizeBehavior(minimize ? .onScrollDown:.never)}else{self}
+        #else
+        self
+        #endif
+    }
+    @ViewBuilder func bookControlMaterial()->some View {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0,*) {self.glassEffect(.regular,in:Capsule())}else{self.background(.regularMaterial,in:Capsule())}
+        #else
+        self.background(.regularMaterial,in:Capsule())
+        #endif
+    }
+}
+struct BookBusyIndicator:View {
+    @Environment(\.accessibilityReduceTransparency) private var reduced
+    var body:some View{
+        let label=HStack(spacing:8){ProgressView().controlSize(.small);Text("正在处理").font(.footnote.weight(.medium))}.padding(.horizontal,14).padding(.vertical,9)
+        Group{if reduced{label.background(Color(uiColor:.secondarySystemBackground),in:Capsule())}else{label.bookControlMaterial()}}
+            .accessibilityElement(children:.combine).allowsHitTesting(false)
+    }
+}
+struct MenuRow:View {
+    let title:String,icon:String,detail:String
+    init(_ title:String,_ icon:String,_ detail:String=""){self.title=title;self.icon=icon;self.detail=detail}
+    var body:some View{BookMenuLabel(title:title,icon:icon,detail:detail)}
+}
+struct PrimaryMenuRow:View {
+    let title:String,icon:String,subtitle:String,showsChevron:Bool,expanded:Bool
+    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false,expanded:Bool=false){self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron;self.expanded=expanded}
+    var body:some View{BookMenuLabel(title:title,icon:icon,detail:subtitle,primary:true,expanded:expanded,showsChevron:showsChevron)}
+}
+private struct BookMenuLabel:View {
+    let title:String,icon:String,detail:String
+    var primary=false,expanded=false,showsChevron=false
+    @ScaledMetric(relativeTo:.body) private var iconWidth:CGFloat=26
+    @Environment(Workspace.self) private var model
+    init(title:String,icon:String,detail:String,primary:Bool=false,expanded:Bool=false,showsChevron:Bool=false){self.title=title;self.icon=icon;self.detail=detail;self.primary=primary;self.expanded=expanded;self.showsChevron=showsChevron}
+    var body:some View{
+        HStack(spacing:DesignSystem.spacing){
+            Image(systemName:icon).font(primary ? .title3:.body).foregroundStyle(.tint).frame(width:iconWidth+(expanded ? 4:0)).accessibilityHidden(true)
+            VStack(alignment:.leading,spacing:3){
+                Text(title).font(titleFont).foregroundStyle(.primary).fixedSize(horizontal:false,vertical:true)
+                if !detail.isEmpty{Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
             }
             Spacer(minLength:4)
-            if showsChevron {Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
-        }.frame(maxWidth:.infinity,minHeight:expanded ? 66:52,alignment:.leading).padding(.vertical,expanded ? 4:2).contentShape(Rectangle())
-        .accessibilityElement(children:.combine)
+            if showsChevron{Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
+        }.frame(maxWidth:.infinity,minHeight:primary ? (expanded ? 58:48):DesignSystem.rowHeight,alignment:.leading)
+        .padding(.vertical,primary ? 2:0).contentShape(Rectangle()).accessibilityElement(children:.combine)
+    }
+    var titleFont:Font {
+        let style:Font.TextStyle=expanded ? .title3:primary ? .headline:.body
+        if model.preferences.fontStyle=="custom",let name=model.customFontName{return .custom(name,size:expanded ? 20:17,relativeTo:style).weight(primary ? .semibold:.regular)}
+        let design:Font.Design=model.preferences.fontStyle=="serif" ? .serif:model.preferences.fontStyle=="rounded" ? .rounded:model.preferences.fontStyle=="mono" ? .monospaced:.default
+        return .system(style,design:design).weight(primary ? .semibold:.regular)
     }
 }
-
 
 enum LibraryLayout:String,CaseIterable {case list="列表",grid="方格"}
 
@@ -279,33 +337,6 @@ struct LibraryBookRow:View {
         .accessibilityElement(children:.combine)
     }
 }
-struct FloatingBookTabs:View {
-    let selection:Int,choose:(Int)->Void
-    @Namespace private var indicator
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    let items=[("工作台","house"),("书库","books.vertical"),("模板","rectangle.on.rectangle"),("设置","gearshape")]
-    var body:some View {
-        HStack(spacing:2){
-            ForEach(items.indices,id:\.self){i in
-                Button{choose(i)}label:{
-                    VStack(spacing:3){
-                        Image(systemName:items[i].1).font(.title3.weight(selection==i ? .semibold:.regular))
-                        Text(items[i].0).font(.caption2.weight(selection==i ? .semibold:.regular)).lineLimit(1).minimumScaleFactor(0.8)
-                    }.foregroundStyle(selection==i ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
-                    .frame(maxWidth:.infinity,minHeight:48)
-                    .background{if selection==i{Capsule().fill(Color.secondary.opacity(0.15)).matchedGeometryEffect(id:"tab-selection",in:indicator)}}
-                    .contentShape(Capsule())
-                }.buttonStyle(.plain).accessibilityLabel(items[i].0).accessibilityAddTraits(selection==i ? .isSelected:[])
-            }
-        }.animation(reduceMotion ? nil:.spring(response:0.34,dampingFraction:0.82),value:selection).padding(5)
-        .background(reduceTransparency ? AnyShapeStyle(Color(uiColor:.secondarySystemBackground)):AnyShapeStyle(Material.ultraThin),in:Capsule())
-        .overlay{Capsule().strokeBorder(Color.primary.opacity(0.09),lineWidth:0.5)}
-        .shadow(color:.black.opacity(0.09),radius:12,y:5)
-        .padding(.horizontal,22).padding(.bottom,4)
-    }
-}
-
 enum LibrarySort:String,CaseIterable {case modified="最近编辑",imported="导入时间",title="书名 A–Z",author="作者 A–Z",filename="文件名 A–Z",words="字数",rating="评分"}
 struct RootView:View {
     @Bindable var model:Workspace
@@ -341,8 +372,6 @@ struct RootView:View {
         }
     }
     func compare(_ a:Int,_ b:Int)->ComparisonResult{a==b ? .orderedSame:a<b ? .orderedAscending:.orderedDescending}
-    var floating:Bool {model.preferences.floatingNavigation==true}
-    var tabVisibility:Visibility {floating ? .hidden:.automatic}
     func chooseTab(_ next:Int){if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}}
     func open(_ d:ProjectDraft){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{tab=1;path=[d.id]}}
     func selectFile(){
@@ -369,23 +398,20 @@ struct RootView:View {
                         NavigationLink{AutomationSchemesView(model:model)}label:{PrimaryMenuRow("自动化方案","slider.horizontal.3","保存并复用常用制作流程")}
                         NavigationLink{TaskHistoryView(model:model)}label:{PrimaryMenuRow("历史任务","clock.arrow.circlepath","查看转换结果和任务记录")}
                     }
-                    Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.navigationTitle("最近项目")}label:{PrimaryMenuRow("最近项目","clock","继续编辑最近处理的书籍")}}
-                }.navigationTitle("工作台").navigationBarTitleDisplayMode(.inline)
-                    .toolbarBackground(model.preferences.blurWorkbenchHeader != false ? AnyShapeStyle(Material.ultraThin):AnyShapeStyle(Color(uiColor:.systemBackground)),for:.navigationBar)
-                    .toolbarBackground(.visible,for:.navigationBar)
-                    .toolbar(tabVisibility,for:.tabBar)
-            }.toolbar(tabVisibility,for:.tabBar).tabItem{Label("工作台",systemImage:"house")}.tag(0)
+                    Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.bookPage("最近项目")}label:{PrimaryMenuRow("最近项目","clock","继续编辑最近处理的书籍")}}
+                }.bookPage("工作台")
+                    
+            }.tabItem{Label("工作台",systemImage:"house")}.tag(0)
             NavigationStack(path:$path) {
                 libraryContent
-                .navigationTitle("书库").navigationBarTitleDisplayMode(.inline).searchable(text:$query,prompt:"书名、作者、标签、系列")
+                .bookPage("书库").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"书名、作者、标签、系列")
                 .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Button{layout=layout == .list ? .grid:.list}label:{Image(systemName:layout == .list ? "square.grid.2x2":"list.bullet")}.accessibilityLabel(layout == .list ? "切换方格":"切换列表");Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
                 .navigationDestination(for:UUID.self){id in if let d=model.projects.first(where:{$0.id==id}){ProjectView(model:model,initial:d)}else{ContentUnavailableView("项目不存在",systemImage:"book")}}
-                .toolbar(tabVisibility,for:.tabBar)
-            }.toolbar(tabVisibility,for:.tabBar).tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
-            NavigationStack{TemplateHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
-            NavigationStack{SettingsHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
-        }.toolbar(tabVisibility,for:.tabBar)
-        .safeAreaInset(edge:.bottom,spacing:0){if floating && !(tab==1 && !path.isEmpty){FloatingBookTabs(selection:tab,choose:chooseTab)}}
+                
+            }.environment(\.bookEditorActive,!path.isEmpty).tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
+            NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
+            NavigationStack{SettingsHome(model:model)}.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
+        }.bookTabBehavior(minimize:model.preferences.minimizeTabsOnScroll==true)
         }.task {
             await model.refresh();await model.queue.initialize()
             if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {
@@ -397,7 +423,7 @@ struct RootView:View {
         }
         .onOpenURL{url in model.log("从其他应用接收文件");receive(url)}
         .alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
-        .overlay(alignment:.top){if model.busy{ProgressView().padding(10).background(.regularMaterial,in:Capsule()).allowsHitTesting(false)}}
+        .overlay(alignment:.top){if model.busy{BookBusyIndicator().padding(.top,48)}}
     }
     @ViewBuilder var libraryContent:some View {
         let entries=filteredProjects
@@ -421,18 +447,18 @@ struct RootView:View {
         }.overlay{if entries.isEmpty && model.unreadableProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
     }
     var unreadableLink:some View {
-        NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.navigationTitle("异常项目")}
+        NavigationLink("异常项目"){List{ForEach(model.unreadableProjects,id:\.self){id in Text(id.uuidString).font(.caption)}}.bookPage("异常项目")}
     }
 
 }
 struct TaskHistoryView:View {
     let model:Workspace
-    var body:some View{List{ForEach(model.queue.batches){b in NavigationLink{BatchDetail(model:model,id:b.id)}label:{MenuRow(b.template?.name ?? "原配置转换","tray.full","\((b.completed))/\(b.jobs.count)")}}}.overlay{if model.queue.batches.isEmpty{ContentUnavailableView("暂无任务",systemImage:"clock")}}.navigationTitle("历史任务").task{await model.queue.initialize();await model.queue.refresh()}}
+    var body:some View{List{ForEach(model.queue.batches){b in NavigationLink{BatchDetail(model:model,id:b.id)}label:{MenuRow(b.template?.name ?? "原配置转换","tray.full","\((b.completed))/\(b.jobs.count)")}}}.overlay{if model.queue.batches.isEmpty{ContentUnavailableView("暂无任务",systemImage:"clock")}}.bookPage("历史任务").task{await model.queue.initialize();await model.queue.refresh()}}
 }
 extension PageTheme { var label:String { switch self { case .classic:"古典典藏";case .modern:"现代深色";case .paper:"清新纸质";case .minimal:"极简出版" } } }
-struct FutureFeature:View { let title:String,detail:String; var body:some View { ContentUnavailableView(title,systemImage:"hammer",description:Text(detail)).navigationTitle(title) } }
+struct FutureFeature:View { let title:String,detail:String; var body:some View { ContentUnavailableView(title,systemImage:"hammer",description:Text(detail)).bookPage(title) } }
 struct ThemePreview:View {
     let theme:PageTheme
     var colors:(Color,Color) {switch theme {case .classic:(Color(red:0.96,green:0.94,blue:0.89),Color(red:0.36,green:0.28,blue:0.20));case .modern:(Color(red:0.15,green:0.20,blue:0.22),.white);case .paper:(Color(red:0.91,green:0.93,blue:0.90),Color(red:0.22,green:0.30,blue:0.24));case .minimal:(.white,.black)}}
-    var body:some View { VStack(spacing:22) { Text("私人典藏").font(.caption); Divider(); Text("山海之间").font(.largeTitle.bold()); Text("作者"); Spacer(minLength:20); Text("BOOKCRAFT").font(.caption) }.padding(36).frame(maxWidth:.infinity).foregroundStyle(colors.1).background(colors.0,in:RoundedRectangle(cornerRadius:DesignSystem.corner)).padding().navigationTitle(theme.label) }
+    var body:some View { VStack(spacing:22) { Text("私人典藏").font(.caption); Divider(); Text("山海之间").font(.largeTitle.bold()); Text("作者"); Spacer(minLength:20); Text("BOOKCRAFT").font(.caption) }.padding(36).frame(maxWidth:.infinity).foregroundStyle(colors.1).background(colors.0,in:RoundedRectangle(cornerRadius:DesignSystem.corner)).padding().bookPage(theme.label) }
 }

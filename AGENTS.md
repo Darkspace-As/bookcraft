@@ -14,3 +14,6 @@
 
 ## 文档维护
 重要设计变化同步更新 docs；重大依赖与持久化格式选择记录 ADR，包含候选、权衡、验证结果及回滚方案。每个阶段完成时按 ROADMAP 的验收条件更新进度。
+
+## 原生 UI 实现规范（1.0.6 起）
+所有新页面遵循 docs/DESIGN_SYSTEM.md：原生 TabView、NavigationStack、List/Form、系统搜索与弹窗，统一 BookPageStyle/BookMenuLabel；玻璃仅在支持系统的操作层，正文与列表保持清晰。Xcode 26 SDK 构建，iOS 17+ 原生降级。不得恢复手绘仿 Liquid Glass 底栏、覆盖安全区或无意义动画。真机未验收须明确标记。

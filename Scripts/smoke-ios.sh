@@ -18,7 +18,8 @@ xcrun simctl list devicetypes -j > "$work/types.json"
 runtime="$(python3 - "$work/runtimes.json" <<'PY'
 import json,sys
 runtimes=[r for r in json.load(open(sys.argv[1]))['runtimes'] if r.get('isAvailable') and r['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-')]
-assert runtimes, 'No available iOS simulator runtime'
+runtimes=[r for r in runtimes if r['version'].split('.')[0]=='26']
+assert runtimes, 'No available iOS 26 simulator runtime'
 print(max(runtimes,key=lambda r: tuple(map(int,r['version'].split('.'))))['identifier'])
 PY
 )"
@@ -54,6 +55,10 @@ grep -x PASS "$logs/import-smoke.txt"
 grep -q '导入入口点击' "$logs/activity.txt"
 grep -q '原生文件选择器已显示' "$logs/activity.txt"
 xcrun simctl io "$created" screenshot "$work/picker.png"
+if [[ -n "${BOOKCRAFT_UI_CAPTURE_DIR:-}" ]]; then
+  mkdir -p "$BOOKCRAFT_UI_CAPTURE_DIR"
+  cp "$work/launch.png" "$work/picker.png" "$BOOKCRAFT_UI_CAPTURE_DIR/"
+fi
 echo 'In-app import/export diagnostic and native picker presentation passed. This launch-argument test is not an automated tap or external-file selection test.'
 # Verify the release device compilation without creating a signed archive or IPA.
 xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$work/device" CODE_SIGNING_ALLOWED=NO build

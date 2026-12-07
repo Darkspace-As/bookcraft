@@ -13,7 +13,7 @@ struct PreviewExportView:View {
         }
         Section("质量检查") {NavigationLink{ResourceAuditView(model:model,draft:draft)}label:{MenuRow("EPUB 成品资源报告","checkmark.shield","实际生成文件的依赖检查")}}
         Section("输出") { Picker("文件格式",selection:$format){Text("EPUB").tag(BookFormat.epub);Text("TXT").tag(BookFormat.txt)};if format == .txt {Text("TXT 不包含封面、图片、排版或字体。 ").font(.caption).foregroundStyle(.secondary)};Button("保存草稿并生成新文件",systemImage:"square.and.arrow.up"){if format == .txt && draft.format=="epub"{lossy=true}else{run(false)}}.disabled(model.busy);if let result {ShareLink(item:result){MenuRow("分享或存储成品","square.and.arrow.up",result.lastPathComponent)}} }
-    }.navigationTitle("预览与导出").confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
+    }.bookPage("预览与导出").confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
     func run(_ allow:Bool) { let d=draft,f=format;result=nil;Task { if let saved=await model.work({try $0.save(d)}) {draft=saved;dirty=false;model.upsert(saved);result=await model.work({try $0.export(saved,format:f,allowLossy:allow)})} } }
 }
 struct OutputPreview:View {
@@ -23,7 +23,7 @@ struct OutputPreview:View {
         if let header=draft.effectiveDesign?.typography?.previewHeader{PreviewFurniture(config:header,book:book,page:page)}
         if let html=try? PreviewRenderer.html(book:book,page:page,design:draft.effectiveDesign,anchor:anchor) { SafePreview(html:html,navigate:{url in if let target=PreviewRenderer.destination(url,book:book){if history.count>=50{history.removeFirst()};history.append(page);page=target.page;anchor=target.fragment;revision+=1}}).id(revision) } else { ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle") }
         if let footer=draft.effectiveDesign?.typography?.previewFooter{PreviewFurniture(config:footer,book:book,page:page)}
-    }.navigationTitle("成品排版预览").navigationBarTitleDisplayMode(.inline) }
+    }.bookPage("成品排版预览") }
 }
 private struct PreviewFurniture:View {
     let config:PageFurniture,book:Book,page:Int
@@ -68,10 +68,10 @@ struct ResourceAuditView:View {
             Section("报告详情"){NavigationLink("缺失引用（\(report.missing.count)）"){AuditRows(title:"缺失引用",rows:report.missing)};NavigationLink("未登记引用（\(report.unlisted.count)）"){AuditRows(title:"未登记引用",rows:report.unlisted)};NavigationLink("候选资源（\(report.candidates.count)）"){AuditRows(title:"候选资源",rows:report.candidates)};NavigationLink("检查限制（\(report.limitations.count)）"){AuditRows(title:"检查限制",rows:report.limitations)}}
             Section{ShareLink(item:report.text){MenuRow("分享检查报告","square.and.arrow.up","纯文本，不含正文及图片")}}
         }
-    }.navigationTitle("成品资源报告")}
+    }.bookPage("成品资源报告")}
 }
 private struct AuditRows:View {
     let title:String;let rows:[String]
     @State private var query=""
-    var body:some View {List {if rows.isEmpty{Text("没有此类记录").foregroundStyle(.secondary)};ForEach(rows.filter{query.isEmpty || $0.localizedCaseInsensitiveContains(query)},id:\.self){Text($0).font(.caption).textSelection(.enabled)}}.navigationTitle(title).searchable(text:$query)}
+    var body:some View {List {if rows.isEmpty{Text("没有此类记录").foregroundStyle(.secondary)};ForEach(rows.filter{query.isEmpty || $0.localizedCaseInsensitiveContains(query)},id:\.self){Text($0).font(.caption).textSelection(.enabled)}}.bookPage(title).searchable(text:$query)}
 }
