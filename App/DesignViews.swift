@@ -105,7 +105,7 @@ struct LayoutView:View {
             NavigationLink{FurnitureEditor(title:"页脚",config:$style.previewFooter)}label:{MenuRow("页脚","rectangle.bottomthird.inset.filled","左右及居中内容、字体与间距")}
             Text("只作用于书匠成品预览，不向 EPUB 正文插入重复页眉页脚。").font(.caption).foregroundStyle(.secondary)
         }
-        NavigationLink{TypographyColors(style:style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
+        NavigationLink{TypographyColors(style:$style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
         Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}
         Button("恢复页面默认"){style.marginEm=nil;style.marginTop=nil;style.marginBottom=nil;style.marginLeft=nil;style.marginRight=nil;style.pageSpread=nil;style.widows=nil;style.orphans=nil}
     }.bookPage("页面布局")}
