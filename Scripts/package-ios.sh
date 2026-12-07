@@ -6,8 +6,8 @@ plist="$app/Info.plist"
 test -d "$app"; test -f "$plist"
 read_plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
 [[ "$(read_plist CFBundleIdentifier)" == com.darkspace.bookcraft ]]
-[[ "$(read_plist CFBundleShortVersionString)" == 1.0.4 ]]
-[[ "$(read_plist CFBundleVersion)" == 104 ]]
+[[ "$(read_plist CFBundleShortVersionString)" == 1.0.5 ]]
+[[ "$(read_plist CFBundleVersion)" == 105 ]]
 [[ "$(read_plist MinimumOSVersion)" == 17.0 ]]
 exe="$(read_plist CFBundleExecutable)"
 [[ "$(lipo -archs "$app/$exe")" == arm64 ]]
@@ -20,11 +20,11 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 mkdir "$work/Payload"
 ditto "$app" "$work/Payload/BookCraft.app"
 # This is an unsigned archive, not an App Store or signed distribution IPA.
-ipa="$out/BookCraft-1.0.4-unsigned.ipa"
+ipa="$out/BookCraft-1.0.5-unsigned.ipa"
 test ! -e "$ipa"
 (cd "$work" && zip -qry "$ipa" Payload)
 unzip -tq "$ipa"
 unzip -Z1 "$ipa" | grep -x 'Payload/BookCraft.app/Info.plist' >/dev/null
-(cd "$out" && shasum -a 256 BookCraft-1.0.4-unsigned.ipa > SHA256SUMS.txt)
-printf 'Version: 1.0.4 (104)\nBundle: com.darkspace.bookcraft\nMinimum iOS: 17.0\nArchitecture: arm64\nSigning: unsigned; requires compatible signing before installation\nCommit: %s\n' "$(git rev-parse HEAD)" > "$out/BUILD-INFO.txt"
+(cd "$out" && shasum -a 256 BookCraft-1.0.5-unsigned.ipa > SHA256SUMS.txt)
+printf 'Version: 1.0.5 (105)\nBundle: com.darkspace.bookcraft\nMinimum iOS: 17.0\nArchitecture: arm64\nSigning: unsigned; requires compatible signing before installation\nCommit: %s\n' "$(git rev-parse HEAD)" > "$out/BUILD-INFO.txt"
 ls -lh "$out"

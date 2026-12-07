@@ -43,7 +43,7 @@ public enum TemplateEngine {
         case .typography: d.typography=recipe.design?.typography; d.fontData=recipe.design?.fontData; d.fontEmbeddingAuthorized=recipe.design?.fontEmbeddingAuthorized; out.design=d;out.overlayTypography=recipe.overlayTypography
         case .frontPages: d.frontPages=recipe.design?.frontPages; out.design=d
         case .cover: d.coverImage=recipe.design?.coverImage; out.design=d
-        case .info: d.infoPage=recipe.design?.infoPage; out.design=d
+        case .info: d.infoPage=recipe.design?.infoPage;d.reviewPage=recipe.design?.reviewPage;d.customPages=recipe.design?.customPages; out.design=d
         case .cleanup: out.plan=recipe.plan
         case .output: out.output=recipe.output
         }
@@ -58,7 +58,7 @@ public enum TemplateEngine {
             if part.overlayTypography==true {
                 if let incoming=part.design?.typography {
                     d.typography=(d.typography ?? Typography()).overlay(incoming)
-                    if let font=incoming.font,font != .embedded {d.fontData=nil;d.fontEmbeddingAuthorized=nil}
+                    if let font=incoming.font,font != .embedded,d.typography?.headingFont != .embedded {d.fontData=nil;d.fontEmbeddingAuthorized=nil}
                 }
                 if let data=part.design?.fontData,part.design?.typography?.font == nil || part.design?.typography?.font == .embedded {
                     d.fontData=data;d.fontEmbeddingAuthorized=part.design?.fontEmbeddingAuthorized
@@ -68,7 +68,7 @@ public enum TemplateEngine {
             r.design=d
         case .frontPages: d.frontPages=part.design?.frontPages; r.design=d
         case .cover: d.coverImage=part.design?.coverImage; r.design=d
-        case .info: d.infoPage=part.design?.infoPage; r.design=d
+        case .info: d.infoPage=part.design?.infoPage;d.reviewPage=part.design?.reviewPage;d.customPages=part.design?.customPages; r.design=d
         case .cleanup: r.plan=part.plan
         case .output: r.output=part.output
         }

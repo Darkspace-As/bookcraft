@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 import BookCore
 
@@ -14,20 +16,38 @@ import BookCore
         if let next=await model.work({try $0.undoEdit(d,redo:redo)}) {draft.wrappedValue=next;dirty.wrappedValue=true}
     }
 }
-struct ProfessionalView:View {
-    let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
+struct EditHistoryView:View {
+    let context:EditContext
     @State private var clearing=false
-    var context:EditContext {EditContext(model:model,draft:$draft,dirty:$dirty)}
-    var body:some View { List {
-        Section("内容") {
-            if draft.format=="txt" {NavigationLink{ProfessionalChapters(context:context)}label:{MenuRow("章节编辑","list.number","拆分、合并、重命名、分块编辑")}}
-            else {NavigationLink{EPUBChapterStructureView(context:context)}label:{MenuRow("EPUB 章节重组","list.number","按正文块拆分、相邻章节合并")};NavigationLink{EPUBMetadataEditor(context:context)}label:{MenuRow("EPUB 书籍资料","info.circle","保留原 OPF 结构")};NavigationLink{ProfessionalResources(context:context,kind:.paragraph)}label:{MenuRow("EPUB 正文编辑","pencil","安全修改纯文本段落")}}
-            NavigationLink{ProfessionalSearch(context:context)}label:{MenuRow("全文搜索与替换","magnifyingglass","先预览，再确认")}
+    var body:some View{List{
+        LabeledContent("已应用操作",value:"\(context.draft.wrappedValue.editorHistory?.cursor ?? 0) / \(context.draft.wrappedValue.editorHistory?.operations.count ?? 0)")
+        Button("撤销",systemImage:"arrow.uturn.backward"){Task{await context.undo(false)}}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0)==0)
+        Button("重做",systemImage:"arrow.uturn.forward"){Task{await context.undo(true)}}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0)>=(context.draft.wrappedValue.editorHistory?.operations.count ?? 0))
+        if let history=context.draft.wrappedValue.editorHistory{Section("操作记录"){ForEach(history.operations.indices,id:\.self){i in LabeledContent(history.operations[i].label,value:i<history.cursor ? "已应用":"已撤销")}}}
+        Button("清除未应用历史",role:.destructive){clearing=true}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0) != 0 || context.draft.wrappedValue.editorHistory?.operations.isEmpty != false)
+    }.navigationTitle("编辑历史").confirmationDialog("清除已撤销记录？",isPresented:$clearing){Button("清除",role:.destructive){context.draft.wrappedValue.editorHistory=nil;context.dirty.wrappedValue=true}}}
+}
+struct QualityCenter:View {
+    let context:EditContext
+    var body:some View{List{
+        NavigationLink{StructureCheckView(context:context)}label:{MenuRow("结构与链接检查","checkmark.shield","目录、锚点与正文结构")}
+        NavigationLink{ResourceAuditView(model:context.model,draft:context.draft.wrappedValue)}label:{MenuRow("成品资源报告","doc.text.magnifyingglass","图片、字体及 CSS 依赖")}
+    }.navigationTitle("质量检查")}
+}
+struct AddChapterView:View {
+    let context:EditContext
+    @State private var title="新章节",text=""
+    @State private var selected:UUID?
+    @State private var chapters:[Chapter]=[]
+    @State private var index=0
+    @Environment(\.dismiss) private var dismiss
+    var body:some View{Form{
+        Section("从其他项目复制纯文本"){Picker("来源书籍",selection:$selected){Text("不选择").tag(nil as UUID?);ForEach(context.model.projects.filter{$0.id != context.draft.wrappedValue.id}){d in Text(d.title).tag(Optional(d.id))}}
+            if !chapters.isEmpty{Picker("来源章节",selection:$index){ForEach(chapters.indices,id:\.self){i in Text(chapters[i].title).tag(i)}};Button("复制章节文字"){title=chapters[index].title;text=chapters[index].text}}
         }
-        if draft.format=="epub" {Section("资源") {NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{MenuRow("CSS 编辑","curlybraces","本地受控样式")};NavigationLink{ManagedImageList(context:context)}label:{MenuRow("图片资源管理","photo","插入、替换、重命名与安全删除")}}}
-        Section("编辑历史") {LabeledContent("已应用操作",value:"\(draft.editorHistory?.cursor ?? 0) / \(draft.editorHistory?.operations.count ?? 0)");Button("撤销",systemImage:"arrow.uturn.backward"){Task{await context.undo(false)}}.disabled((draft.editorHistory?.cursor ?? 0)==0);Button("重做",systemImage:"arrow.uturn.forward"){Task{await context.undo(true)}}.disabled((draft.editorHistory?.cursor ?? 0)>=(draft.editorHistory?.operations.count ?? 0));Button("清除未应用历史",role:.destructive){clearing=true}.disabled((draft.editorHistory?.cursor ?? 0) != 0 || draft.editorHistory?.operations.isEmpty != false)}
-        Section("质量检查") {NavigationLink{StructureCheckView(context:context)}label:{MenuRow("结构与链接检查","checkmark.shield","目录、资源、锚点")};NavigationLink{ResourceAuditView(model:context.model,draft:context.draft.wrappedValue)}label:{MenuRow("成品资源报告","doc.text.magnifyingglass","CSS、图片、字体与依赖")}}
-    }.navigationTitle("高级工具").confirmationDialog("清除已经撤销的操作记录？",isPresented:$clearing,titleVisibility:.visible){Button("清除",role:.destructive){draft.editorHistory=nil;dirty=true}} }
+        Section("新章节"){TextField("标题",text:$title);TextEditor(text:$text).frame(minHeight:180);Text("追加到全书末尾。跨书复制只复制文字，不迁移图片、脚注、样式或链接。").font(.caption).foregroundStyle(.secondary)}
+        Button("添加章节"){let t=title,v=text;Task{if await context.apply(.appendChapter(title:t,text:v)){dismiss()}}}.disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.utf8.count>500_000 || context.model.busy)
+    }.navigationTitle("新增或导入章节").task(id:selected){chapters=[];index=0;if let id=selected,let d=context.model.projects.first(where:{$0.id==id}),let b=await context.model.work({try $0.book(d)}){chapters=b.chapters}}}
 }
 struct ProfessionalChapters:View {
     let context:EditContext;@State private var book:Book?
@@ -90,24 +110,26 @@ struct ProfessionalSearch:View {
 }
 struct StructureCheckView:View {
     let context:EditContext;@State private var report:StructureReport?
-    var body:some View {List {Button("检查当前成品结构",systemImage:"checkmark.shield"){let d=context.draft.wrappedValue;Task{report=await context.model.work{store in let b=try store.book(d),output=try BookEngine.export(b,as:.epub,design:d.design);return try ProfessionalEditor.validate(BookEngine.parse(output,format:.epub))}}};if let report {Section("统计"){LabeledContent("文档",value:"\(report.documents)");LabeledContent("资源",value:"\(report.resources)");LabeledContent("链接",value:"\(report.links)");LabeledContent("错误",value:"\(report.errors.count)")};Section("错误"){if report.errors.isEmpty{Text("未发现已检查范围内的结构错误。")};ForEach(report.errors,id:\.self){Text($0).font(.caption)}};Section("警告"){ForEach(report.warnings,id:\.self){Text($0).font(.caption)}}}}.navigationTitle("结构校验") }
+    var body:some View {List {Button("检查当前成品结构",systemImage:"checkmark.shield"){let d=context.draft.wrappedValue;Task{report=await context.model.work{store in let b=try store.book(d),output=try BookEngine.export(b,as:.epub,design:d.effectiveDesign);return try ProfessionalEditor.validate(BookEngine.parse(output,format:.epub))}}};if let report {Section("统计"){LabeledContent("文档",value:"\(report.documents)");LabeledContent("资源",value:"\(report.resources)");LabeledContent("链接",value:"\(report.links)");LabeledContent("错误",value:"\(report.errors.count)")};Section("错误"){if report.errors.isEmpty{Text("未发现已检查范围内的结构错误。")};ForEach(report.errors,id:\.self){Text($0).font(.caption)}};Section("警告"){ForEach(report.warnings,id:\.self){Text($0).font(.caption)}}}}.navigationTitle("结构校验") }
 }
 
 struct EPUBChapterStructureView:View {
     let context:EditContext;@State private var book:Book?
     var body:some View {List {
-        Section {Text("仅支持通过结构检查的可重排 EPUB3。拆分会迁移脚注与目录链接；合并要求相邻章节目录、样式及锚点兼容。原文件不修改。 ").font(.caption).foregroundStyle(.secondary)}
+        Section {Text("移动和改名不再要求所有资源支持链接迁移；拆分与合并仍需通过更严格的结构检查。原文件不修改。 ").font(.caption).foregroundStyle(.secondary)}
         if let book {ForEach(book.chapters.indices,id:\.self){i in NavigationLink{EPUBChapterStructureDetail(context:context,chapter:i,title:book.chapters[i].title,canMerge:i+1<book.chapters.count)}label:{MenuRow(book.chapters[i].title,"doc.text","第 \(i+1) 个文档")}}}else{ProgressView()}
-    }.navigationTitle("EPUB 章节重组").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
+    }.navigationTitle("章节管理").task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}} }
 }
 struct EPUBChapterStructureDetail:View {
     let context:EditContext;let chapter:Int;let title:String;let canMerge:Bool
     @State private var blocks:Int?;@State private var split=1;@State private var name="新章节";@State private var confirm=false
     @Environment(\.dismiss) private var dismiss
+    @State private var newTitle=""
     func move(_ j:Int){let i=chapter;Task{if await context.apply(.move(chapter:i,to:j)){dismiss()}}}
     var body:some View {Form {
-        if let blocks {Section("拆分") {LabeledContent("正文顶层块",value:String(blocks));if blocks>1 {Stepper("在第 \(split) 块后拆分",value:$split,in:1...max(1,blocks-1));TextField("新章节目录标题",text:$name);Button("拆分章节"){let i=chapter,b=split,n=name;Task{if await context.apply(.epubSplit(chapter:i,block:b,title:n)){dismiss()}}}}};Section("顺序") {Button("上移一章"){move(chapter-1)}.disabled(chapter==0);Button("下移一章"){move(chapter+1)}.disabled(!canMerge);Button("合并下一章"){confirm=true}.disabled(!canMerge)}}else{Text("结构未通过检查，或正在检查。 ").foregroundStyle(.secondary)}
-    }.navigationTitle(title).task{let d=context.draft.wrappedValue,i=chapter;blocks=await context.model.work{try EPUBStructure.blockCount($0.book(d),chapter:i)}}.confirmationDialog("合并相邻文档并迁移链接？",isPresented:$confirm){Button("确认合并"){let i=chapter;Task{if await context.apply(.epubMerge(chapter:i)){dismiss()}}}} }
+        Section("标题"){TextField("章节名称",text:$newTitle);Button("应用名称"){let t=newTitle,i=chapter;Task{if await context.apply(.rename(chapter:i,title:t)){dismiss()}}}.disabled(newTitle.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || newTitle==title)}
+        if let blocks,blocks>0 {Section("拆分") {LabeledContent("正文顶层块",value:String(blocks));if blocks>1 {Stepper("在第 \(split) 块后拆分",value:$split,in:1...max(1,blocks-1));TextField("新章节目录标题",text:$name);Button("拆分章节"){let i=chapter,b=split,n=name;Task{if await context.apply(.epubSplit(chapter:i,block:b,title:n)){dismiss()}}}}}};Section("顺序") {Button("上移一章"){move(chapter-1)}.disabled(chapter==0);Button("下移一章"){move(chapter+1)}.disabled(!canMerge);Button("合并下一章"){confirm=true}.disabled(!canMerge)};if blocks==nil || blocks==0{Text("拆分暂不可用，可尝试其他操作；复杂引用仍受保护。").font(.caption).foregroundStyle(.secondary)}
+    }.navigationTitle(title).task{newTitle=title;let d=context.draft.wrappedValue,i=chapter;blocks=await context.model.work{store in let b=try store.book(d);return (try? EPUBStructure.blockCount(b,chapter:i)) ?? 0}}.confirmationDialog("合并相邻文档并迁移链接？",isPresented:$confirm){Button("确认合并"){let i=chapter;Task{if await context.apply(.epubMerge(chapter:i)){dismiss()}}}} }
 }
 
 struct ManagedImageList:View {
@@ -116,18 +138,20 @@ struct ManagedImageList:View {
     @State private var query=""
     var body:some View {List {
         Section {NavigationLink{InsertImageView(context:context)}label:{MenuRow("插入图片","plus","添加资源并插入指定章节")};Text("只支持可安全迁移引用的 EPUB3。删除有引用或受保护的图片会被拒绝。").font(.caption).foregroundStyle(.secondary)}
-        if let book {Section("现有图片") {ForEach(book.resourcePaths.filter{p in [".png",".jpg",".jpeg"].contains(where:{p.lowercased().hasSuffix($0)}) && (query.isEmpty || p.localizedCaseInsensitiveContains(query))},id:\.self){path in NavigationLink{ManagedImageDetail(context:context,path:path)}label:{Text(path).font(.subheadline)}}}}else{ProgressView()}
+        if let book {Section("现有图片") {ForEach(book.resourcePaths.filter{p in ResourceCategory.classify(p) == .image && (query.isEmpty || p.localizedCaseInsensitiveContains(query))},id:\.self){path in NavigationLink{ManagedImageDetail(context:context,path:path)}label:{Text(path).font(.subheadline)}}}}else{ProgressView()}
     }.navigationTitle("图片资源管理").searchable(text:$query).onAppear{let d=context.draft.wrappedValue;Task{book=await context.model.work{try $0.book(d)}}}}
 }
 struct ManagedImageDetail:View {
     let context:EditContext;let path:String
     @State private var name="";@State private var deleting=false
+    @State private var preview:Data?
     @Environment(\.dismiss) private var dismiss
     var body:some View {Form {
-        Section("资源路径"){Text(path).textSelection(.enabled);NavigationLink("替换同格式图片"){ImageResourceEditor(context:context,path:path)}}
+        Section("预览"){if let preview,let image=UIImage(data:preview){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:280).accessibilityLabel("图片预览")}else{Text("无可显示缩略图").foregroundStyle(.secondary)}}
+        Section("资源路径"){Text(path).textSelection(.enabled);if [".png",".jpg",".jpeg"].contains(where:{path.lowercased().hasSuffix($0)}){NavigationLink("替换同格式图片"){ImageResourceEditor(context:context,path:path)}}}
         Section("重命名"){TextField("新文件名（含扩展名）",text:$name).textInputAutocapitalization(.never).autocorrectionDisabled();Button("重命名并迁移引用"){let p=path,n=name;Task{if await context.apply(.renameImage(path:p,name:n)){dismiss()}}}.disabled(name.isEmpty || name==(path as NSString).lastPathComponent)}
         Section {Button("删除未引用图片",role:.destructive){deleting=true}}
-    }.navigationTitle("图片详情").onAppear{if name.isEmpty{name=(path as NSString).lastPathComponent}}.confirmationDialog("删除此图片？有引用的图片将被保护。",isPresented:$deleting){Button("确认删除",role:.destructive){let p=path;Task{if await context.apply(.deleteImage(path:p)){dismiss()}}};Button("取消",role:.cancel){}}}
+    }.navigationTitle("图片详情").task{let d=context.draft.wrappedValue,p=path;preview=await context.model.work{store in guard let data=try store.book(d).resourceData(at:p) else{return Data()};return ResourceThumbnail.make(data) ?? Data()}}.onAppear{if name.isEmpty{name=(path as NSString).lastPathComponent}}.confirmationDialog("删除此图片？有引用的图片将被保护。",isPresented:$deleting){Button("确认删除",role:.destructive){let p=path;Task{if await context.apply(.deleteImage(path:p)){dismiss()}}};Button("取消",role:.cancel){}}}
 }
 struct InsertImageView:View {
     let context:EditContext
@@ -143,16 +167,64 @@ struct InsertImageView:View {
     }}
 }
 
+private enum ResourceCategory:String,CaseIterable {
+    case document="正文与目录",image="图片",css="样式表",font="字体",metadata="书籍结构",other="其他资源"
+    static func classify(_ path:String)->Self{
+        let ext=(path as NSString).pathExtension.lowercased()
+        if ["html","htm","xhtml","ncx"].contains(ext){return .document}
+        if ["png","jpg","jpeg","gif","svg","webp","bmp","tiff"].contains(ext){return .image}
+        if ext=="css"{return .css}
+        if ["ttf","otf","woff","woff2","ttc"].contains(ext){return .font}
+        if ["opf","xml"].contains(ext) || path=="mimetype"{return .metadata}
+        return .other
+    }
+}
+private enum ResourceThumbnail {
+    static func make(_ bytes:Data)->Data?{
+        guard bytes.count<=16*1024*1024,let src=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),let p=CGImageSourceCopyPropertiesAtIndex(src,0,nil) as? [CFString:Any],let w=p[kCGImagePropertyPixelWidth] as? NSNumber,let h=p[kCGImagePropertyPixelHeight] as? NSNumber,w.doubleValue>0,h.doubleValue>0,w.doubleValue*h.doubleValue<=80_000_000 else{return nil}
+        let opts:[CFString:Any]=[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:900,kCGImageSourceShouldCacheImmediately:true]
+        guard let cg=CGImageSourceCreateThumbnailAtIndex(src,0,opts as CFDictionary) else{return nil}
+        let result=NSMutableData()
+        guard let dest=CGImageDestinationCreateWithData(result as CFMutableData,UTType.png.identifier as CFString,1,nil) else{return nil}
+        CGImageDestinationAddImage(dest,cg,nil);guard CGImageDestinationFinalize(dest),result.length<=8*1024*1024 else{return nil};return result as Data
+    }
+}
 struct ResourceManagementView:View {
     let context:EditContext
-    var body:some View {List {
-        NavigationLink{ManagedImageList(context:context)}label:{MenuRow("图片资源","photo","插入、替换、重命名与删除")}
-        NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{MenuRow("样式表","curlybraces","本地 CSS 编辑")}
-        NavigationLink{ResourceInventoryView(context:context)}label:{MenuRow("全部资源","folder","查看文件路径及大小")}
+    var body:some View{List{
+        NavigationLink{ManagedImageList(context:context)}label:{PrimaryMenuRow("图片资源","photo","查看、插入、替换与管理")}
+        NavigationLink{ProfessionalResources(context:context,kind:.css)}label:{PrimaryMenuRow("样式表","curlybraces","查看与编辑本地 CSS")}
+        NavigationLink{ResourceInventoryView(context:context,otherOnly:true)}label:{PrimaryMenuRow("其他资源","doc","字体、元数据及其他文件")}
+        NavigationLink{ResourceInventoryView(context:context)}label:{PrimaryMenuRow("全部资源","folder","按类型分类查看与管理")}
     }.navigationTitle("资源管理")}
 }
 struct ResourceInventoryView:View {
-    let context:EditContext
+    let context:EditContext;var otherOnly=false
     @State private var book:Book?;@State private var query=""
-    var body:some View {List {if let book{ForEach(book.resourcePaths.filter{query.isEmpty || $0.localizedCaseInsensitiveContains(query)},id:\.self){path in VStack(alignment:.leading){Text(path).font(.subheadline).textSelection(.enabled);Text(ByteCountFormatter.string(fromByteCount:Int64(book.resourceSize(at:path) ?? 0),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}}}else{ProgressView()}}.navigationTitle("全部资源").searchable(text:$query).task{let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}}
+    var body:some View{List{if let book{
+        ForEach(ResourceCategory.allCases.filter{!otherOnly || [.font,.metadata,.other].contains($0)},id:\.self){kind in
+            let paths=book.resourcePaths.filter{ResourceCategory.classify($0)==kind && (query.isEmpty || $0.localizedCaseInsensitiveContains(query))}
+            if !paths.isEmpty{Section(kind.rawValue){ForEach(paths,id:\.self){path in
+                NavigationLink{destination(book:book,path:path,kind:kind)}label:{VStack(alignment:.leading,spacing:3){Text((path as NSString).lastPathComponent).font(.subheadline.weight(.medium));Text(path).font(.caption2).foregroundStyle(.secondary);Text(ByteCountFormatter.string(fromByteCount:Int64(book.resourceSize(at:path) ?? 0),countStyle:.file)).font(.caption).foregroundStyle(.secondary)}}
+            }}}
+        }
+    }else{ProgressView()}}.navigationTitle(otherOnly ? "其他资源":"全部资源").searchable(text:$query).task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}}
+    @ViewBuilder private func destination(book:Book,path:String,kind:ResourceCategory)->some View{
+        switch kind{
+        case .image:ManagedImageDetail(context:context,path:path)
+        case .css:CSSResourceEditor(context:context,book:book,path:path)
+        case .document:
+            if path.lowercased().hasSuffix(".xhtml"){ParagraphList(context:context,book:book,path:path)}else{RawResourceView(book:book,path:path)}
+        default:RawResourceView(book:book,path:path)
+        }
+    }
+}
+struct RawResourceView:View {
+    let book:Book,path:String
+    var body:some View{List{
+        LabeledContent("路径",value:path)
+        LabeledContent("大小",value:ByteCountFormatter.string(fromByteCount:Int64(book.resourceSize(at:path) ?? 0),countStyle:.file))
+        if let data=book.resourceData(at:path),data.count<=256*1024,let text=String(data:data,encoding:.utf8),!text.contains("\0"){Section("内容"){Text(text).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}}
+        else{Text("二进制资源或较大文件，仅查看资料。").foregroundStyle(.secondary)}
+    }.navigationTitle("资源详情")}
 }

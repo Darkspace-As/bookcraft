@@ -11,6 +11,8 @@ struct PageDesignView:View {
         NavigationLink { FrontPagesView(design:design) } label:{ MenuRow("扉页设计","doc.richtext","\(draft.design?.frontPages?.count ?? 0) 张") }
         NavigationLink { CoverView(design:design) } label:{ MenuRow("封面设计","photo",draft.design?.coverImage == nil ? "保留原封面" : "已选择图片") }
         NavigationLink { InfoPageView(design:design) } label:{ MenuRow("书籍信息页","info.circle",draft.design?.infoPage == nil ? "关闭" : "启用") }
+        NavigationLink{ReviewPageView(design:design,defaultText:draft.details?.review ?? "")}label:{MenuRow("书评页","text.bubble","独立书评与收藏评论")}
+        NavigationLink{CustomPagesView(design:design)}label:{MenuRow("自定义页面","plus.rectangle","添加、排序和编辑独立文字页")}
         Section { Button("恢复原书设计",role:.destructive){resetDesign=true}; Text("恢复原书设计会清除本项目新增的扉页、封面、字体及排版配置，不会修改源文件。 ").font(.caption).foregroundStyle(.secondary) }
     }.navigationTitle("页面设计").confirmationDialog("清除本项目新增设计？",isPresented:$resetDesign,titleVisibility:.visible){Button("确认清除",role:.destructive){draft.design=nil;dirty=true};Button("取消",role:.cancel){}} }
 }
@@ -56,20 +58,87 @@ struct NumberSetting:View {
 struct FontView:View {
     @Environment(Workspace.self) private var model
     @Binding var style:Typography;@Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
-    var body:some View { Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){importing=true}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif}} } }.navigationTitle("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(result.get());design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
+    var body:some View { Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy);Text("系统").tag(BodyFont.system);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){importing=true}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif;if style.headingFont == .embedded{style.headingFont=nil}}} } }.navigationTitle("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(result.get());design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
 }
 struct ParagraphView:View {
     @Binding var style:Typography
-    var body:some View { Form {NumberSetting(title:"首行缩进",value:$style.indent,fallback:2,range:0...8,step:0.25);NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1);NumberSetting(title:"段距",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1);AlignmentPicker(title:"正文对齐",value:$style.alignment,fallback:.justify)}.navigationTitle("段落样式") }
+    var body:some View {Form{
+        Section("段落"){NumberSetting(title:"首行缩进 (em)",value:$style.indent,fallback:2,range:0...8,step:0.25);NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1);NumberSetting(title:"段前 (em)",value:$style.paragraphBefore,fallback:0,range:0...8,step:0.1);NumberSetting(title:"段后 (em)",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1);NumberSetting(title:"段左 (em)",value:$style.paragraphLeft,fallback:0,range:0...8,step:0.1);NumberSetting(title:"段右 (em)",value:$style.paragraphRight,fallback:0,range:0...8,step:0.1);AlignmentPicker(title:"正文对齐",value:$style.alignment,fallback:.justify)}
+        Section("英文排版"){Toggle("连字符断词",isOn:Binding(get:{style.hyphenation ?? false},set:{style.hyphenation=$0}));Toggle("长单词换行",isOn:Binding(get:{style.wrapLongWords ?? false},set:{style.wrapLongWords=$0}))}
+        Button("恢复默认段落参数"){style.indent=nil;style.lineHeight=nil;style.paragraphBefore=nil;style.paragraphSpacing=nil;style.paragraphLeft=nil;style.paragraphRight=nil;style.alignment=nil;style.hyphenation=nil;style.wrapLongWords=nil}
+    }.navigationTitle("段落样式")}
 }
 struct AlignmentPicker:View {
     let title:String;@Binding var value:BookCore.TextAlignment?;let fallback:BookCore.TextAlignment
-    var body:some View {Picker(title,selection:Binding(get:{value ?? fallback},set:{value=$0})){Text("居左").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("居右").tag(BookCore.TextAlignment.right);Text("两端").tag(BookCore.TextAlignment.justify)}}
+    var body:some View{Picker(title,selection:Binding(get:{value ?? fallback},set:{value=$0})){Text("居左").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("居右").tag(BookCore.TextAlignment.right);Text("两端").tag(BookCore.TextAlignment.justify)}}
 }
-struct HeadingView:View { @Binding var style:Typography;var body:some View {Form{NumberSetting(title:"标题字号",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.1);AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center)}.navigationTitle("章节标题")} }
+struct HeadingView:View {
+    @Binding var style:Typography
+    var body:some View{Form{
+        Section("字体与颜色"){
+            Picker("标题字体",selection:$style.headingFont){Text("跟随正文").tag(nil as BodyFont?);Text("衬线").tag(Optional(BodyFont.serif));Text("无衬线").tag(Optional(BodyFont.sansSerif));Text("等宽").tag(Optional(BodyFont.monospace));Text("手写").tag(Optional(BodyFont.cursive));Text("装饰").tag(Optional(BodyFont.fantasy));Text("系统").tag(Optional(BodyFont.system));Text("使用已嵌入字体").tag(Optional(BodyFont.embedded))}
+            NumberSetting(title:"标题字号 (em)",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.05)
+            Picker("标题字重",selection:Binding(get:{style.headingWeight ?? 700},set:{style.headingWeight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text(String($0)).tag($0)}}
+            TextField("颜色 #RRGGBB",text:Binding(get:{style.headingColor ?? ""},set:{style.headingColor=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never)
+            NumberSetting(title:"标题字距 (em)",value:$style.headingLetterSpacing,fallback:0,range:-0.1...0.5,step:0.01)
+        }
+        Section("布局"){AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center);NumberSetting(title:"标题行距",value:$style.headingLineHeight,fallback:1.2,range:1...3,step:0.1);NumberSetting(title:"标题上间距 (em)",value:$style.headingBefore,fallback:1,range:0...8,step:0.1);NumberSetting(title:"标题下间距 (em)",value:$style.headingAfter,fallback:1,range:0...8,step:0.1);Toggle("尽量与下一段同页",isOn:Binding(get:{style.headingKeepNext ?? false},set:{style.headingKeepNext=$0}))}
+        Button("恢复标题默认"){style.headingFont=nil;style.headingSizeEm=nil;style.headingWeight=nil;style.headingColor=nil;style.headingAlignment=nil;style.headingBefore=nil;style.headingAfter=nil;style.headingLetterSpacing=nil;style.headingLineHeight=nil;style.headingKeepNext=nil}
+    }.navigationTitle("章节标题")}
+}
 struct LayoutView:View {
     @Binding var style:Typography
-    var body:some View {Form{NumberSetting(title:"页边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25);Section("颜色（#RRGGBB，空白为默认）"){TextField("文字颜色",text:Binding(get:{style.foreground ?? ""},set:{style.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);TextField("背景颜色",text:Binding(get:{style.background ?? ""},set:{style.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never)};Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)};Section("英文排版"){Toggle("连字符断词",isOn:Binding(get:{style.hyphenation ?? false},set:{style.hyphenation=$0}));Toggle("长单词换行",isOn:Binding(get:{style.wrapLongWords ?? false},set:{style.wrapLongWords=$0}))}}.navigationTitle("页面布局")}
+    var body:some View{Form{
+        Section("正文安全边距 (em)"){NumberSetting(title:"统一边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25);NumberSetting(title:"上边距",value:$style.marginTop,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"下边距",value:$style.marginBottom,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"左边距",value:$style.marginLeft,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"右边距",value:$style.marginRight,fallback:style.marginEm ?? 1,range:0...8,step:0.1)}
+        Section("分页偏好"){Picker("单页 / 双页",selection:$style.pageSpread){Text("保留原书").tag(nil as String?);Text("自动").tag(Optional("auto"));Text("单页").tag(Optional("none"));Text("双页").tag(Optional("both"))}
+            Stepper("页顶至少 \(style.widows ?? 2) 行",value:Binding(get:{style.widows ?? 2},set:{style.widows=$0}),in:1...5)
+            Stepper("页底至少 \(style.orphans ?? 2) 行",value:Binding(get:{style.orphans ?? 2},set:{style.orphans=$0}),in:1...5)
+            Text("流式 EPUB 的分页、底端对齐及页眉页脚由阅读器控制，双页和孤行设置属于输出偏好，不保证所有阅读器执行。").font(.caption).foregroundStyle(.secondary)
+        }
+        Section("书匠预览页眉与页脚"){
+            NavigationLink{FurnitureEditor(title:"页眉",config:$style.previewHeader)}label:{MenuRow("页眉","rectangle.topthird.inset.filled","左右及居中内容、字体与间距")}
+            NavigationLink{FurnitureEditor(title:"页脚",config:$style.previewFooter)}label:{MenuRow("页脚","rectangle.bottomthird.inset.filled","左右及居中内容、字体与间距")}
+            Text("只作用于书匠成品预览，不向 EPUB 正文插入重复页眉页脚。").font(.caption).foregroundStyle(.secondary)
+        }
+        NavigationLink{TypographyColors(style:style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
+        Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}
+        Button("恢复页面默认"){style.marginEm=nil;style.marginTop=nil;style.marginBottom=nil;style.marginLeft=nil;style.marginRight=nil;style.pageSpread=nil;style.widows=nil;style.orphans=nil}
+    }.navigationTitle("页面布局")}
+}
+struct FurnitureEditor:View {
+    let title:String
+    @Binding var config:PageFurniture?
+    var value:Binding<PageFurniture>{Binding(get:{config ?? PageFurniture()},set:{config=$0})}
+    var body:some View{Form{
+        Toggle("显示"+title,isOn:Binding(get:{config != nil},set:{config=$0 ? PageFurniture():nil}))
+        if config != nil {
+            Section("内容"){picker("左侧",value.left);picker("中间",value.center);picker("右侧",value.right);TextField("自定义文字",text:value.custom)}
+            Section("字体"){Picker("字体",selection:value.font){Text("系统默认").tag(nil as BodyFont?);Text("衬线").tag(Optional(BodyFont.serif));Text("无衬线").tag(Optional(BodyFont.sansSerif));Text("等宽").tag(Optional(BodyFont.monospace))}
+                NumberSetting(title:"字号 (pt)",value:value.size,fallback:12,range:8...24,step:1)}
+            Section("边距 (pt)"){NumberSetting(title:"上",value:value.top,fallback:6,range:0...40,step:1);NumberSetting(title:"下",value:value.bottom,fallback:6,range:0...40,step:1);NumberSetting(title:"左",value:value.leading,fallback:16,range:0...40,step:1);NumberSetting(title:"右",value:value.trailing,fallback:16,range:0...40,step:1)}
+        }
+    }.navigationTitle(title)}
+    func picker(_ label:String,_ selection:Binding<PageLabel>)->some View{Picker(label,selection:selection){ForEach(PageLabel.allCases,id:\.self){Text($0.label).tag($0)}}}
+}
+struct TypographyColors:View {
+    @Binding var style:Typography
+    var body:some View{Form{TextField("正文颜色 #RRGGBB",text:Binding(get:{style.foreground ?? ""},set:{style.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);TextField("背景颜色 #RRGGBB",text:Binding(get:{style.background ?? ""},set:{style.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never);Button("恢复默认颜色"){style.foreground=nil;style.background=nil}}.navigationTitle("颜色")}
+}
+struct ReviewPageView:View {
+    @Binding var design:BookDesign;let defaultText:String
+    var body:some View{Form{Toggle("生成独立书评页",isOn:Binding(get:{design.reviewPage != nil},set:{design.reviewPage=$0 ? defaultText:nil}));if design.reviewPage != nil{TextEditor(text:Binding(get:{design.reviewPage ?? ""},set:{design.reviewPage=$0})).frame(minHeight:240)}}.navigationTitle("书评页")}
+}
+struct CustomPagesView:View {
+    @Binding var design:BookDesign
+    var pages:[CustomBookPage]{design.customPages ?? []}
+    var body:some View{List{
+        ForEach(pages.indices,id:\.self){i in NavigationLink{CustomPageForm(page:Binding(get:{pages[safe:i] ?? CustomBookPage()},set:{v in var p=pages;if p.indices.contains(i){p[i]=v;design.customPages=p}}))}label:{MenuRow(pages[i].title,"doc.richtext")}}.onDelete{indices in var p=pages;p.remove(atOffsets:indices);design.customPages=p}.onMove{from,to in var p=pages;p.move(fromOffsets:from,toOffset:to);design.customPages=p}
+        Button("添加自定义页",systemImage:"plus"){design.customPages=pages+[CustomBookPage()]}.disabled(pages.count>=12)
+    }.navigationTitle("自定义页面").toolbar{EditButton()}}
+}
+struct CustomPageForm:View {
+    @Binding var page:CustomBookPage
+    var body:some View{Form{TextField("页面标题",text:$page.title);AlignmentPicker(title:"文字对齐",value:$page.alignment,fallback:.left);TextEditor(text:$page.text).frame(minHeight:240)}.navigationTitle("编辑页面")}
 }
 private enum AssetRead { static func read(_ url:URL)throws->Data {let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=16*1024*1024 else {throw BookError.limit("asset size")};let data=try Data(contentsOf:url);guard data.count<=16*1024*1024 else {throw BookError.limit("asset size")};return data} }
 private extension View {func assetError(_ error:Binding<String?>)->some View{alert("无法读取资源",isPresented:Binding(get:{error.wrappedValue != nil},set:{if !$0{error.wrappedValue=nil}})){Button("好",role:.cancel){error.wrappedValue=nil}}message:{Text(error.wrappedValue ?? "")}}}

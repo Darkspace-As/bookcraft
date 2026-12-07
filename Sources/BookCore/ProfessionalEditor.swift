@@ -1,6 +1,7 @@
 import Foundation
 
 public enum EditorOperation: Codable, Sendable {
+    case appendChapter(title:String,text:String)
     case epubSplit(chapter:Int,block:Int,title:String)
     case epubMerge(chapter:Int)
     case move(chapter:Int,to:Int)
@@ -17,6 +18,7 @@ public enum EditorOperation: Codable, Sendable {
     case addImage(chapter:Int,name:String,data:Data,alt:String)
     case renameImage(path:String,name:String)
     case deleteImage(path:String)
+    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -53,6 +55,12 @@ public enum ProfessionalEditor {
             var result=book, pending=[EditorOperation]()
             for op in history.operations.prefix(history.cursor) {
                 switch op {
+                case let .appendChapter(title,text):
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.appendChapter(result,title:title,text:text)
+                case let .rename(i,title):
+                    if !pending.isEmpty {result=try epub(result,pending);pending=[]}
+                    result=try EPUBStructure.renameChapter(result,index:i,title:title)
                 case let .epubSplit(i,block,title):
                     if !pending.isEmpty {result=try epub(result,pending);pending=[]}
                     result=try EPUBStructure.transform(result,index:i,split:block,title:title)
@@ -74,6 +82,8 @@ public enum ProfessionalEditor {
         for op in history.operations.prefix(history.cursor) {
             func check(_ i:Int) throws {guard chapters.indices.contains(i) else {throw BookError.invalid("chapter index")}}
             switch op {
+            case let .appendChapter(title,text):
+                try validTitle(title);guard text.utf8.count<=500_000,!text.contains("\0") else{throw BookError.limit("chapter text")};chapters.append(Chapter(title:title,text:text,volume:chapters.last?.volume))
             case let .split(i,line,title):
                 try check(i);try validTitle(title);let c=chapters[i],lines=c.text.components(separatedBy:"\n")
                 guard line>0,line<lines.count else {throw BookError.invalid("split line")}

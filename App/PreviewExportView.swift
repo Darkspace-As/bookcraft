@@ -20,8 +20,24 @@ struct OutputPreview:View {
     let book:Book;let draft:ProjectDraft;@State private var page=0;@State private var anchor:String?;@State private var history:[Int]=[];@State private var revision=0
     var body:some View { VStack(spacing:0) { HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(book.chapters.count)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=book.chapters.count)}.padding().labelStyle(.iconOnly)
         if !history.isEmpty {Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
+        if let header=draft.effectiveDesign?.typography?.previewHeader{PreviewFurniture(config:header,book:book,page:page)}
         if let html=try? PreviewRenderer.html(book:book,page:page,design:draft.effectiveDesign,anchor:anchor) { SafePreview(html:html,navigate:{url in if let target=PreviewRenderer.destination(url,book:book){if history.count>=50{history.removeFirst()};history.append(page);page=target.page;anchor=target.fragment;revision+=1}}).id(revision) } else { ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle") }
+        if let footer=draft.effectiveDesign?.typography?.previewFooter{PreviewFurniture(config:footer,book:book,page:page)}
     }.navigationTitle("成品排版预览").navigationBarTitleDisplayMode(.inline) }
+}
+private struct PreviewFurniture:View {
+    let config:PageFurniture,book:Book,page:Int
+    func label(_ item:PageLabel)->String {
+        switch item{case .none:return "";case .title:return book.title;case .author:return book.author;case .chapter:return book.chapters.indices.contains(page) ? book.chapters[page].title:"";case .documentNumber:return "\(page+1) / \(book.chapters.count)";case .custom:return String(config.custom.prefix(256))}
+    }
+    func bounded(_ value:Double?,fallback:Double,range:ClosedRange<Double>)->CGFloat{let v=value ?? fallback;return CGFloat(v.isFinite ? min(range.upperBound,max(range.lowerBound,v)):fallback)}
+    var body:some View{
+        HStack(spacing:4){Text(label(config.left)).frame(maxWidth:.infinity,alignment:.leading);Text(label(config.center)).frame(maxWidth:.infinity);Text(label(config.right)).frame(maxWidth:.infinity,alignment:.trailing)}
+            .font(.system(size:bounded(config.size,fallback:12,range:8...24),design:config.font == .serif ? .serif:config.font == .monospace ? .monospaced:.default))
+            .lineLimit(1).foregroundStyle(.secondary)
+            .padding(.top,bounded(config.top,fallback:6,range:0...40)).padding(.bottom,bounded(config.bottom,fallback:6,range:0...40))
+            .padding(.leading,bounded(config.leading,fallback:16,range:0...40)).padding(.trailing,bounded(config.trailing,fallback:16,range:0...40))
+    }
 }
 private struct SafePreview:UIViewRepresentable {
     let html:String;let navigate:(URL)->Void

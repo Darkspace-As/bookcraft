@@ -2,10 +2,22 @@ import Foundation
 
 public enum PageTheme: String, Codable, Sendable { case classic, modern, paper, minimal }
 public enum TextAlignment: String, Codable, Sendable { case left, center, right, justify }
-public enum BodyFont: String, Codable, Sendable { case serif, sansSerif, embedded }
+public enum BodyFont: String, Codable, Sendable { case serif, sansSerif, monospace, cursive, fantasy, system, embedded }
 public enum NoteStyle: String, Codable, Sendable { case preserve, subtle }
 
+public enum PageLabel:String,Codable,CaseIterable,Sendable {
+    case none,title,author,chapter,documentNumber,custom
+    public var label:String{switch self{case .none:"不显示";case .title:"书名";case .author:"作者";case .chapter:"章节名称";case .documentNumber:"文档序号";case .custom:"自定义文字"}}
+}
+public struct PageFurniture:Codable,Sendable {
+    public var left:PageLabel = .none,center:PageLabel = .none,right:PageLabel = .none
+    public var custom="",font:BodyFont? = nil
+    public var size:Double? = nil,top:Double? = nil,bottom:Double? = nil,leading:Double? = nil,trailing:Double? = nil
+    public init(){}
+}
 public struct Typography: Codable, Sendable {
+    public var previewHeader:PageFurniture? = nil
+    public var previewFooter:PageFurniture? = nil
     public var font: BodyFont? = nil
     public var sizeEm: Double? = nil
     public var weight: Int? = nil
@@ -22,6 +34,24 @@ public struct Typography: Codable, Sendable {
     public var notes: NoteStyle? = nil
     public var hyphenation:Bool? = nil
     public var wrapLongWords:Bool? = nil
+    public var paragraphBefore:Double? = nil
+    public var paragraphLeft:Double? = nil
+    public var paragraphRight:Double? = nil
+    public var marginTop:Double? = nil
+    public var marginBottom:Double? = nil
+    public var marginLeft:Double? = nil
+    public var marginRight:Double? = nil
+    public var headingBefore:Double? = nil
+    public var headingAfter:Double? = nil
+    public var headingLetterSpacing:Double? = nil
+    public var headingLineHeight:Double? = nil
+    public var headingWeight:Int? = nil
+    public var headingFont:BodyFont? = nil
+    public var headingColor:String? = nil
+    public var headingKeepNext:Bool? = nil
+    public var pageSpread:String? = nil
+    public var widows:Int? = nil
+    public var orphans:Int? = nil
     public init() {}
     func overlay(_ incoming:Typography)->Typography {
         var t=self
@@ -31,23 +61,55 @@ public struct Typography: Codable, Sendable {
         t.headingAlignment=incoming.headingAlignment ?? t.headingAlignment;t.headingSizeEm=incoming.headingSizeEm ?? t.headingSizeEm
         t.foreground=incoming.foreground ?? t.foreground;t.background=incoming.background ?? t.background;t.notes=incoming.notes ?? t.notes
         t.hyphenation=incoming.hyphenation ?? t.hyphenation;t.wrapLongWords=incoming.wrapLongWords ?? t.wrapLongWords
+        t.paragraphBefore=incoming.paragraphBefore ?? t.paragraphBefore
+        t.paragraphLeft=incoming.paragraphLeft ?? t.paragraphLeft
+        t.paragraphRight=incoming.paragraphRight ?? t.paragraphRight
+        t.marginTop=incoming.marginTop ?? t.marginTop
+        t.marginBottom=incoming.marginBottom ?? t.marginBottom
+        t.marginLeft=incoming.marginLeft ?? t.marginLeft
+        t.marginRight=incoming.marginRight ?? t.marginRight
+        t.headingBefore=incoming.headingBefore ?? t.headingBefore
+        t.headingAfter=incoming.headingAfter ?? t.headingAfter
+        t.headingLetterSpacing=incoming.headingLetterSpacing ?? t.headingLetterSpacing
+        t.headingLineHeight=incoming.headingLineHeight ?? t.headingLineHeight
+        t.headingWeight=incoming.headingWeight ?? t.headingWeight
+        t.headingFont=incoming.headingFont ?? t.headingFont
+        t.headingColor=incoming.headingColor ?? t.headingColor
+        t.headingKeepNext=incoming.headingKeepNext ?? t.headingKeepNext
+        t.pageSpread=incoming.pageSpread ?? t.pageSpread
+        t.widows=incoming.widows ?? t.widows
+        t.orphans=incoming.orphans ?? t.orphans
+        t.previewHeader=incoming.previewHeader ?? t.previewHeader;t.previewFooter=incoming.previewFooter ?? t.previewFooter
         return t
     }
     func css(embedded: String?) throws -> String {
         for (value, range) in [(sizeEm,0.5...3),(lineHeight,1...3),(indent,0...8),(paragraphSpacing,0...4),(marginEm,0...4),(letterSpacingEm,-0.1...0.5),(headingSizeEm,0.7...3)] {
             if let value, !value.isFinite || !range.contains(value) { throw BookError.invalid("typography range") }
         }
-        if let weight, ![100,200,300,400,500,600,700,800,900].contains(weight) { throw BookError.invalid("font weight") }
-        for color in [foreground,background].compactMap({$0}) {
+        for value in [weight,headingWeight].compactMap({$0}) {guard [100,200,300,400,500,600,700,800,900].contains(value) else{throw BookError.invalid("font weight")}}
+        for value in [paragraphBefore,paragraphLeft,paragraphRight,marginTop,marginBottom,marginLeft,marginRight,headingBefore,headingAfter].compactMap({$0}){guard value.isFinite,(0...8).contains(value) else{throw BookError.invalid("spacing")}}
+        if let v=headingLetterSpacing{guard v.isFinite,(-0.1...0.5).contains(v) else{throw BookError.invalid("heading letter spacing")}}
+        if let v=headingLineHeight{guard v.isFinite,(1...3).contains(v) else{throw BookError.invalid("heading line height")}}
+        for v in [widows,orphans].compactMap({$0}){guard (1...5).contains(v) else{throw BookError.invalid("page lines")}}
+        if let pageSpread{guard ["auto","none","both"].contains(pageSpread) else{throw BookError.invalid("page spread")}}
+        for color in [foreground,background,headingColor].compactMap({$0}) {
             guard color.range(of:"^#[0-9a-fA-F]{6}$",options:.regularExpression) != nil else { throw BookError.invalid("color") }
         }
         if font == .embedded && embedded == nil { throw BookError.invalid("missing embedded font") }
-        let family = font == .embedded ? "BookCraftEmbedded, serif" : font == .sansSerif ? "sans-serif" : "serif"
+        func familyName(_ f:BodyFont)->String{switch f{case .embedded:return "BookCraftEmbedded, serif";case .sansSerif:return "sans-serif";case .monospace:return "monospace";case .cursive:return "cursive";case .fantasy:return "fantasy";case .system:return "system-ui, sans-serif";case .serif:return "serif"}}
+        if headingFont == .embedded && embedded==nil{throw BookError.invalid("missing embedded heading font")}
+        let family=familyName(font ?? .serif)
         var css=""
         if let embedded { css += "@font-face{font-family:BookCraftEmbedded;src:url('\(embedded)');font-weight:normal;font-style:normal;}\n" }
         css += "body{font-family:\(family);font-size:\(sizeEm ?? 1)em;font-weight:\(weight ?? 400);line-height:\(lineHeight ?? 1.8);margin:\(marginEm ?? 1)em;letter-spacing:\(letterSpacingEm ?? 0)em;text-align:\(alignment?.rawValue ?? "justify");"
         if let foreground { css += "color:\(foreground);" }; if let background { css += "background-color:\(background);" }
         css += "}p{white-space:pre-wrap;text-indent:\(indent ?? 2)em;margin:0 0 \(paragraphSpacing ?? 0.6)em;}h1{font-size:\(headingSizeEm ?? 1.2)em;text-align:\(headingAlignment?.rawValue ?? "center");}img{max-width:100%;height:auto;}"
+        css += "body{margin:\(marginTop ?? marginEm ?? 1)em \(marginRight ?? marginEm ?? 1)em \(marginBottom ?? marginEm ?? 1)em \(marginLeft ?? marginEm ?? 1)em;}p{margin:\(paragraphBefore ?? 0)em \(paragraphRight ?? 0)em \(paragraphSpacing ?? 0.6)em \(paragraphLeft ?? 0)em;widows:\(widows ?? 2);orphans:\(orphans ?? 2);}"
+        css += "h1,h2,h3{"
+        if let headingBefore{css += "margin-top:\(headingBefore)em;"};if let headingAfter{css += "margin-bottom:\(headingAfter)em;"}
+        if let headingWeight{css += "font-weight:\(headingWeight);"};if let headingColor{css += "color:\(headingColor);"}
+        if let headingFont{css += "font-family:\(familyName(headingFont));"};if let headingLetterSpacing{css += "letter-spacing:\(headingLetterSpacing)em;"};if let headingLineHeight{css += "line-height:\(headingLineHeight);"}
+        if headingKeepNext==true{css += "break-after:avoid;page-break-after:avoid;"};css += "}"
         if hyphenation==true {css += "body,p{-webkit-hyphens:auto;hyphens:auto;}"}
         if wrapLongWords==true {css += "p{overflow-wrap:break-word;word-wrap:break-word;}"}
         if notes == .subtle { css += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}" }
@@ -81,7 +143,14 @@ public struct InfoPage: Codable, Sendable {
     public var details:BookDetails? = nil
     public init() {}
 }
+public struct CustomBookPage:Codable,Sendable {
+    public var title="自定义页面",text=""
+    public var alignment:TextAlignment? = nil
+    public init(){}
+}
 public struct BookDesign: Codable, Sendable {
+    public var reviewPage:String? = nil
+    public var customPages:[CustomBookPage]? = nil
     public var typography: Typography? = nil
     public var frontPages: [FrontPage]? = nil
     public var infoPage: InfoPage? = nil
@@ -248,6 +317,16 @@ public enum DesignEngine {
             for (label,value) in info.details?.rows ?? [] {extra += "<p>\(try BookEngine.escape(label))：\(try BookEngine.escape(value))</p>"}
             try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(book.chapters.count)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
         }
+        if let review=design.reviewPage {
+            guard review.utf8.count<=500_000 else{throw BookError.limit("review page")}
+            try page("review","书评","<body class=\"bc-page\"><h1>书评</h1><p>\(try BookEngine.escape(review))</p></body>")
+        }
+        let custom=design.customPages ?? [];guard custom.count<=12 else{throw BookError.limit("custom pages")}
+        for (i,p) in custom.enumerated(){
+            guard !p.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,p.title.utf8.count<=4096,p.text.utf8.count<=500_000 else{throw BookError.limit("custom page")}
+            let heading=try BookEngine.escape(p.title),text=try BookEngine.escape(p.text),align=p.alignment?.rawValue ?? "left"
+            try page("custom-\(i+1)",p.title,"<body class=\"bc-page\" style=\"text-align:\(align)\"><h1>\(heading)</h1><p style=\"text-align:\(align)\">\(text)</p></body>")
+        }
         // Preserve old manifest/spine entries and all old XHTML body bytes, changing only head links.
         let items=Dictionary(uniqueKeysWithValues:manifest.children.filter{$0.name=="item"}.compactMap { item in item.attrs["id"].map{($0,item)} })
         var changed=[String:Data]()
@@ -264,6 +343,11 @@ public enum DesignEngine {
         }
         let patch=try XMLPatch(opfData), m=try patch.unique("manifest",parent:["package"],closing:true), s=try patch.unique("spine",parent:["package"],closing:false), md=try patch.unique("metadata",parent:["package"],closing:true)
         var edits=[(NSRange(location:m.range.location,length:0),addedManifest),(NSRange(location:NSMaxRange(s.range),length:0),addedSpine)]
+        if let spread=typography.pageSpread {
+            let existing=metadata.children.filter{$0.name=="meta" && $0.attrs["property"]=="rendition:spread"}
+            guard existing.isEmpty else{throw BookError.unsupported("existing rendition:spread; preserve original")}
+            edits.append((NSRange(location:md.range.location,length:0),"<meta property=\"rendition:spread\">\(spread)</meta>"))
+        }
         // Refresh the required EPUB3 modification timestamp without touching other metadata.
         let metas=metadata.children.filter{$0.name=="meta"}, indices=metas.indices.filter{metas[$0].attrs["property"]=="dcterms:modified"}
         let stamp=ISO8601DateFormatter().string(from:Date())

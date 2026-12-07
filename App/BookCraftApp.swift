@@ -169,23 +169,24 @@ struct MenuRow: View {
 struct PrimaryMenuRow:View {
     let title:String,icon:String,subtitle:String
     var showsChevron=false
-    @ScaledMetric(relativeTo:.headline) private var iconSize:CGFloat=36
-    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false){
-        self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron
+    var expanded=false
+    @ScaledMetric(relativeTo:.headline) private var iconSize:CGFloat=32
+    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false,expanded:Bool=false){
+        self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron;self.expanded=expanded
     }
     var body:some View {
         HStack(spacing:12) {
             Image(systemName:icon).font(.title3.weight(.medium)).foregroundStyle(.tint)
-                .frame(width:iconSize,height:iconSize)
+                .frame(width:iconSize+(expanded ? 6:0),height:iconSize+(expanded ? 6:0))
                 .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:10))
                 .accessibilityHidden(true)
             VStack(alignment:.leading,spacing:3) {
-                Text(title).font(.headline).foregroundStyle(.primary)
+                Text(title).font(expanded ? .title3.weight(.medium):.headline).foregroundStyle(.primary)
                 Text(subtitle).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
             }
             Spacer(minLength:4)
             if showsChevron {Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
-        }.frame(maxWidth:.infinity,minHeight:58,alignment:.leading).padding(.vertical,3).contentShape(Rectangle())
+        }.frame(maxWidth:.infinity,minHeight:expanded ? 66:52,alignment:.leading).padding(.vertical,expanded ? 4:2).contentShape(Rectangle())
         .accessibilityElement(children:.combine)
     }
 }
@@ -280,6 +281,8 @@ struct LibraryBookRow:View {
 }
 struct FloatingBookTabs:View {
     let selection:Int,choose:(Int)->Void
+    @Namespace private var indicator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let items=[("工作台","house"),("书库","books.vertical"),("模板","rectangle.on.rectangle"),("设置","gearshape")]
     var body:some View {
@@ -291,11 +294,11 @@ struct FloatingBookTabs:View {
                         Text(items[i].0).font(.caption2.weight(selection==i ? .semibold:.regular)).lineLimit(1).minimumScaleFactor(0.8)
                     }.foregroundStyle(selection==i ? AnyShapeStyle(.tint):AnyShapeStyle(Color.secondary))
                     .frame(maxWidth:.infinity,minHeight:48)
-                    .background{if selection==i{Capsule().fill(Color.secondary.opacity(0.13))}}
+                    .background{if selection==i{Capsule().fill(Color.secondary.opacity(0.15)).matchedGeometryEffect(id:"tab-selection",in:indicator)}}
                     .contentShape(Capsule())
                 }.buttonStyle(.plain).accessibilityLabel(items[i].0).accessibilityAddTraits(selection==i ? .isSelected:[])
             }
-        }.padding(5)
+        }.animation(reduceMotion ? nil:.spring(response:0.34,dampingFraction:0.82),value:selection).padding(5)
         .background(reduceTransparency ? AnyShapeStyle(Color(uiColor:.secondarySystemBackground)):AnyShapeStyle(Material.ultraThin),in:Capsule())
         .overlay{Capsule().strokeBorder(Color.primary.opacity(0.09),lineWidth:0.5)}
         .shadow(color:.black.opacity(0.09),radius:12,y:5)
@@ -382,7 +385,7 @@ struct RootView:View {
             NavigationStack{TemplateHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
             NavigationStack{SettingsHome(model:model).toolbar(tabVisibility,for:.tabBar)}.toolbar(tabVisibility,for:.tabBar).tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
         }.toolbar(tabVisibility,for:.tabBar)
-        .safeAreaInset(edge:.bottom,spacing:0){if floating{FloatingBookTabs(selection:tab,choose:chooseTab)}}
+        .safeAreaInset(edge:.bottom,spacing:0){if floating && !(tab==1 && !path.isEmpty){FloatingBookTabs(selection:tab,choose:chooseTab)}}
         }.task {
             await model.refresh();await model.queue.initialize()
             if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {

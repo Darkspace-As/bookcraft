@@ -76,9 +76,17 @@ struct TemplateCleanup:View {
 }
 struct ApplyTemplateView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
-    @State private var catalog=TemplateCatalog();@State private var application:TemplateApplication?;@State private var selectedName="";@State private var fontRights=false
-    var body:some View {List{Section{Toggle("确认本次字体嵌入授权",isOn:$fontRights);if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){draft=a.draft;dirty=true;application=nil}}};Section{NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.capture(draft),name:draft.title+" 排版")}label:{MenuRow("将当前项目配置保存为模板","square.and.arrow.down")}}}.navigationTitle("应用模板").task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}.onChange(of:fontRights){application=nil}}
-    func prepare(_ t:TemplateRevision){let d=draft,rights=fontRights;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0,confirmFont:rights)}}}
+    @State private var catalog=TemplateCatalog();@State private var application:TemplateApplication?;@State private var selectedName=""
+    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){guard a.draft.design?.fontData==nil || model.preferences.fontRights else{model.error="请在设置 → 权限与说明中确认字体授权。";application=nil;return};draft=a.draft;dirty=true;application=nil}}};}.navigationTitle("应用模板").task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}}
+    func prepare(_ t:TemplateRevision){let d=draft,rights=model.preferences.fontRights;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0,confirmFont:rights)}}}
+}
+
+struct CaptureTemplateView:View {
+    let model:Workspace;let draft:ProjectDraft
+    var body:some View{List{
+        NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.capture(draft),name:draft.title+" 排版")}label:{MenuRow("保存当前项目配置","square.and.arrow.down","保存完整制作配置")}
+        if draft.format=="epub"{NavigationLink{ExtractStyleView(model:model,draft:draft)}label:{MenuRow("分析原书排版","text.magnifyingglass","选择可复用的 CSS 参数")}}
+    }.navigationTitle("提取与保存模板")}
 }
 
 struct ExtractStyleView:View {

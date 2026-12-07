@@ -98,4 +98,29 @@ final class BookDesignTests:XCTestCase {
         XCTAssertEqual(try store.coverData(txt),png)
     }
 
+    func testExtendedLayoutAndCustomPages()throws {
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt)
+        var t=Typography();t.font = .monospace;t.headingColor="#112233";t.headingWeight=700;t.headingBefore=2;t.marginLeft=3;t.paragraphBefore=0.5;t.widows=3;t.pageSpread="none"
+        var d=BookDesign(),p=CustomBookPage();p.title="自定义";p.text="A & B";d.typography=t;d.reviewPage="原创书评";d.customPages=[p]
+        let result=try BookEngine.parse(BookEngine.export(book,as:.epub,design:d),format:.epub)
+        XCTAssertTrue(result.chapters.contains{$0.text.contains("原创书评")});XCTAssertTrue(result.chapters.contains{$0.text.contains("A & B")})
+        let css=try t.css(embedded:nil);XCTAssertTrue(css.contains("font-family:monospace"));XCTAssertTrue(css.contains("color:#112233"));XCTAssertTrue(css.contains("widows:3"))
+        t.headingColor="red;";XCTAssertThrowsError(try t.css(embedded:nil))
+    }
+    func testAppendChapterPlainTextAndPreservation()throws {
+        let txt=try BookEngine.parse(Data("原书".utf8),format:.txt)
+        var history=EditorHistory();history.operations=[.appendChapter(title:"新章",text:"新内容 & 文本")];history.cursor=1
+        XCTAssertEqual(try ProfessionalEditor.apply(txt,history:history).chapters.count,2)
+        let epub=try BookEngine.parse(BookEngine.export(txt,as:.epub),format:.epub)
+        let result=try ProfessionalEditor.apply(epub,history:history)
+        XCTAssertEqual(result.chapters.count,2);XCTAssertEqual(result.chapters.first,epub.chapters.first)
+        XCTAssertEqual(result.resources[epub.documentPaths[0]],epub.resources[epub.documentPaths[0]])
+        XCTAssertEqual(result.navigation.last?.title,"新章")
+        history.operations.append(.rename(chapter:1,title:"改名"));history.cursor=2
+        let renamed=try ProfessionalEditor.apply(epub,history:history);XCTAssertEqual(renamed.chapters.last?.title,"改名");XCTAssertEqual(renamed.navigation.last?.title,"改名")
+        history.operations.append(.move(chapter:1,to:0));history.cursor=3
+        let moved=try ProfessionalEditor.apply(epub,history:history);XCTAssertEqual(moved.chapters.first?.title,"改名")
+        history.cursor=0;XCTAssertEqual(try ProfessionalEditor.apply(epub,history:history).source,epub.source)
+    }
+
 }
