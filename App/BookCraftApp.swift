@@ -13,6 +13,7 @@ import ImageIO
 
 @MainActor @Observable final class Workspace {
     let store: ProjectStore
+    let projectIO:ProjectIOCoordinator
     let templates: TemplateStore
     let queue: QueueWorkspace
     let assets:LocalAssetStore
@@ -23,16 +24,17 @@ import ImageIO
     var pickerActive=false
     var preferences=AppPreferences.load(){didSet{preferences.save()}}
     var customFontName:String?
-    var projects: [ProjectDraft] = []
+    var projects: [ProjectSummary] = []
     var unreadableProjects:[UUID]=[]
     var unsavedProject:UUID?
-    var busy = false
+    private var activeOperations=0
+    var busy:Bool{activeOperations>0}
     var error: String? {didSet{if let error{log("错误："+error)}}}
     var encoding: TextEncoding? = nil {didSet{UserDefaults.standard.set(encoding?.rawValue,forKey:"BookCraft.importEncoding")}}
     init() {
         let base=FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
         let projectStore=ProjectStore(root:base.appendingPathComponent("BookCraft",isDirectory:true))
-        store=projectStore
+        store=projectStore;projectIO=ProjectIOCoordinator(store:projectStore)
         assets=LocalAssetStore(root:base.appendingPathComponent("BookCraftAssets",isDirectory:true))
         logsURL=base.appendingPathComponent("BookCraftLogs",isDirectory:true).appendingPathComponent("activity.txt")
         queue=QueueWorkspace(engine:AutomationQueue(root:base.appendingPathComponent("BookCraftQueue",isDirectory:true),projects:projectStore))
@@ -46,32 +48,34 @@ import ImageIO
         do{try FileManager.default.createDirectory(at:inboxURL,withIntermediateDirectories:true)}catch{log("本机导入目录创建失败：\((error as NSError).code)")}
 
     }
-    func work<T: Sendable>(_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
-        guard !busy else { error="正在处理其他操作，请稍后重试。";return nil }; busy=true; defer { busy=false }
-        let store=self.store
-        do { return try await Task.detached(priority:.userInitiated) { try operation(store) }.value }
+    func work<T: Sendable>(queueIfBusy:Bool=false,_ operation: @escaping @Sendable (ProjectStore) throws -> T) async -> T? {
+        guard queueIfBusy || !busy else { error="正在处理其他操作，请稍后重试。";return nil };activeOperations+=1;defer{activeOperations-=1}
+        do {return try await projectIO.run(operation)}
+        catch is CancellationError{return nil}
         catch {
-            let raw=String(describing:error);log("技术详情："+raw)
+            let raw=(error as? BookError).map{String(describing:$0)} ?? "\((error as NSError).domain) / \((error as NSError).code)";log("技术详情："+raw)
             if let e=error as? BookError {
                 switch e {
                 case .unsupported(let reason) where reason.contains("XML"):
                     self.error="电子书的 XML 声明或实体暂不支持。\n\(reason)\n原文件没有修改，详细原因可在设置 → 日志查看。"
                 case .invalid(let reason) where reason.contains("XML") || reason.contains("XHTML"):
                     self.error="电子书内部文档格式有误。\n\(reason)\n原文件没有修改。"
-                default:self.error=raw
+                case .limit:self.error="文件或操作超过安全处理限额。原文件未修改；详细信息请查看日志。"
+                case .conflict:self.error="项目版本已经变化，请重新打开项目或重新生成预览。"
+                case .lossyConversion:self.error="该转换会丢失排版或资源，请先确认。"
+                default:self.error="当前文件或编辑操作暂不支持。原文件未修改；详细信息请查看日志。"
                 }
-            }else{self.error=raw}
+            }else{self.error="文件操作未完成（\((error as NSError).code)）。请检查存储空间或文件访问权限，并查看日志。"}
             return nil
         }
     }
-    func refresh() async { if let result=await work({try $0.inventory()}) { projects=result.projects;unreadableProjects=result.unreadable } }
-    func upsert(_ d:ProjectDraft) { projects.removeAll{$0.id==d.id}; projects.insert(d,at:0) }
+    func refresh() async { if let result=await work({try $0.summaryInventory()}) { projects=result.projects;unreadableProjects=result.unreadable } }
+    func upsert(_ d:ProjectDraft) { projects.removeAll{$0.id==d.id}; projects.insert(ProjectSummary(d),at:0) }
     func importFile(_ url:URL) async -> ProjectDraft? {
         let selected=encoding
         log("开始读取 \(url.pathExtension.lowercased()) 文件")
         // Do not silently discard file selection if the startup refresh is still running.
-        for _ in 0..<100 {if !busy{break};try? await Task.sleep(for:.milliseconds(100))}
-        let result=await work { store in try store.importFile(url,encoding:selected) }
+        let result=await work(queueIfBusy:true) { store in try store.importFile(url,encoding:selected) }
         if let result { upsert(result);log("导入成功，\(result.format)，\(result.wordCount ?? 0) 字符") }
         else {log("导入未完成");if error==nil{error="导入未完成，请在设置－日志查看原因。"}}
         return result
@@ -79,7 +83,7 @@ import ImageIO
     var inboxURL:URL{FileManager.default.urls(for:.documentDirectory,in:.userDomainMask)[0].appendingPathComponent("Import",isDirectory:true)}
     var logText:String {journal.joined(separator:"\n")}
     func log(_ message:String) {
-        let clean=String(message.prefix(1000)).replacingOccurrences(of:"\n",with:" ")
+        let clean=String(message.prefix(1000)).replacingOccurrences(of:NSHomeDirectory(),with:"[本地目录]").replacingOccurrences(of:#"(?:file://)?/(?:private/)?(?:var|Users|home|mnt|tmp)/[^\s\"']+"#,with:"[本地路径]",options:.regularExpression).replacingOccurrences(of:"\n",with:" ")
         journal.append("\(Date().formatted(.iso8601)) \(clean)")
         if journal.count>250{journal=Array(journal.suffix(250))}
         UserDefaults.standard.set(journal,forKey:"BookCraft.activityJournal")
@@ -259,10 +263,10 @@ actor LibraryCoverCache {
     private let memory=NSCache<NSString,NSData>()
     private let directory=FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)[0].appendingPathComponent("BookCraftCoverCache-v1",isDirectory:true)
     init(){memory.countLimit=120;memory.totalCostLimit=16*1024*1024}
-    nonisolated static func key(_ d:ProjectDraft)->String {
+    nonisolated static func key(_ d:ProjectSummary)->String {
         d.id.uuidString+"-"+String(d.modified.timeIntervalSinceReferenceDate.bitPattern,radix:16)
     }
-    func thumbnail(_ d:ProjectDraft,store:ProjectStore)->Data? {
+    func thumbnail(_ d:ProjectSummary,store:ProjectStore)->Data? {
         guard !Task.isCancelled else{return nil}
         let key=Self.key(d),ns=key as NSString
         if let cached=memory.object(forKey:ns){let bytes=cached as Data;return bytes.isEmpty ? nil:bytes}
@@ -304,7 +308,7 @@ actor LibraryCoverCache {
     }
 }
 struct LibraryCover:View {
-    let draft:ProjectDraft,store:ProjectStore
+    let draft:ProjectSummary,store:ProjectStore
     let width:CGFloat,height:CGFloat
     @State private var image:UIImage?
     var body:some View {
@@ -322,7 +326,7 @@ struct LibraryCover:View {
     }
 }
 struct LibraryBookRow:View {
-    let draft:ProjectDraft,store:ProjectStore
+    let draft:ProjectSummary,store:ProjectStore
     var compact=false
     var body:some View {
         HStack(spacing:compact ? 8:12){
@@ -349,7 +353,7 @@ struct RootView:View {
     @AppStorage("BookCraft.libraryReverse") private var reverse=false
     @AppStorage("BookCraft.libraryFormatFilter") private var formatFilter="all"
     @AppStorage("BookCraft.libraryStatusFilter") private var statusFilter="all"
-    var filteredProjects:[ProjectDraft] {
+    var filteredProjects:[ProjectSummary] {
         let result=model.projects.filter{d in
             guard formatFilter=="all" || d.format==formatFilter else{return false}
             guard statusFilter=="all" || (d.details?.status ?? "")==statusFilter else{return false}
@@ -373,7 +377,7 @@ struct RootView:View {
     }
     func compare(_ a:Int,_ b:Int)->ComparisonResult{a==b ? .orderedSame:a<b ? .orderedAscending:.orderedDescending}
     func chooseTab(_ next:Int){if model.unsavedProject != nil && next != tab {model.error="请先保存或放弃当前草稿，再切换栏目。"}else{tab=next}}
-    func open(_ d:ProjectDraft){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{tab=1;path=[d.id]}}
+    func open(_ d:ProjectSummary){if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。"}else{tab=1;path=[d.id]}}
     func selectFile(){
         model.log("导入入口点击")
         if model.unsavedProject != nil{model.error="请先保存或放弃当前草稿。";return}
@@ -384,7 +388,7 @@ struct RootView:View {
         guard url.isFileURL,["txt","epub"].contains(url.pathExtension.lowercased()) else{model.error="请选择 TXT 或 EPUB 文件。";return}
         guard model.unsavedProject==nil else{model.error="请先保存当前草稿，再导入。";return}
         let access=url.startAccessingSecurityScopedResource()
-        Task{defer{if access{url.stopAccessingSecurityScopedResource()}};if let d=await model.importFile(url){open(d)}}
+        Task{defer{if access{url.stopAccessingSecurityScopedResource()}};if let d=await model.importFile(url){open(ProjectSummary(d))}}
     }
     var body:some View {
         ZStack {
@@ -406,7 +410,7 @@ struct RootView:View {
                 libraryContent
                 .bookPage("书库").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"书名、作者、标签、系列")
                 .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Button{layout=layout == .list ? .grid:.list}label:{Image(systemName:layout == .list ? "square.grid.2x2":"list.bullet")}.accessibilityLabel(layout == .list ? "切换方格":"切换列表");Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
-                .navigationDestination(for:UUID.self){id in if let d=model.projects.first(where:{$0.id==id}){ProjectView(model:model,initial:d)}else{ContentUnavailableView("项目不存在",systemImage:"book")}}
+                .navigationDestination(for:UUID.self){id in ProjectLoader(model:model,id:id)}
                 
             }.environment(\.bookEditorActive,!path.isEmpty).tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
             NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
@@ -461,4 +465,14 @@ struct ThemePreview:View {
     let theme:PageTheme
     var colors:(Color,Color) {switch theme {case .classic:(Color(red:0.96,green:0.94,blue:0.89),Color(red:0.36,green:0.28,blue:0.20));case .modern:(Color(red:0.15,green:0.20,blue:0.22),.white);case .paper:(Color(red:0.91,green:0.93,blue:0.90),Color(red:0.22,green:0.30,blue:0.24));case .minimal:(.white,.black)}}
     var body:some View { VStack(spacing:22) { Text("私人典藏").font(.caption); Divider(); Text("山海之间").font(.largeTitle.bold()); Text("作者"); Spacer(minLength:20); Text("BOOKCRAFT").font(.caption) }.padding(36).frame(maxWidth:.infinity).foregroundStyle(colors.1).background(colors.0,in:RoundedRectangle(cornerRadius:DesignSystem.corner)).padding().bookPage(theme.label) }
+}
+
+struct ProjectLoader:View{
+    let model:Workspace,id:UUID
+    @State private var draft:ProjectDraft?
+    @State private var failed=false
+    var body:some View{
+        Group{if let draft{ProjectView(model:model,initial:draft)}else if failed{ContentUnavailableView("项目无法打开",systemImage:"exclamationmark.triangle")}else{ProgressView("读取项目")}}
+            .task(id:id){draft=nil;failed=false;if let loaded=await model.work(queueIfBusy:true,{try $0.read(id)}){if !Task.isCancelled{draft=loaded}}else if !Task.isCancelled{failed=true}}
+    }
 }

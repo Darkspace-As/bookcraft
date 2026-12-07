@@ -31,4 +31,36 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.export(d,format:.txt)); XCTAssertEqual(try Data(contentsOf:store.export(d,format:.epub)),epub)
         d.title="不允许"; XCTAssertThrowsError(try store.save(d)); XCTAssertEqual(try store.read(d.id).title,"Untitled")
     }
+    func testCatalogAndPreparedArtifactTransactions()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let input=root.appendingPathComponent("book.txt"),source=Data("甲\n乙".utf8);try source.write(to:input)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"));var d=try store.importFile(input)
+        var details=BookDetails();details.synopsis="私人简介";details.tags="测试";d.details=details;d=try store.save(d)
+        let summary=try store.summary(d.id);XCTAssertEqual(summary.details?.synopsis,"");XCTAssertEqual(summary.details?.tags,"测试")
+        XCTAssertEqual(try store.summaryInventory().projects.first?.id,d.id)
+        let cache=store.root.appendingPathComponent(d.id.uuidString).appendingPathComponent("summary-v1.json")
+        try Data("invalid cache".utf8).write(to:cache)
+        XCTAssertEqual(try store.summary(d.id).title,d.title)
+        var design=BookDesign();design.frontPages=[.illustratedPreset()];d.design=design
+        let artifact=try store.prepareEPUB(d),bytes=try Data(contentsOf:artifact.url)
+        var different=d;different.author="变更";XCTAssertThrowsError(try store.savePrepared(artifact,for:different))
+        let saved=try store.savePrepared(artifact,for:d)
+        XCTAssertEqual(try Data(contentsOf:artifact.url),bytes);XCTAssertEqual(try store.read(saved.id).wordCount,2)
+        XCTAssertEqual(try store.summary(saved.id).modified,saved.modified)
+        XCTAssertThrowsError(try store.savePrepared(artifact,for:d))
+        XCTAssertEqual(try store.save(saved).modified,saved.modified)
+        XCTAssertEqual(try Data(contentsOf:input),source)
+    }
+    func testSelectiveZIPReadChecksCRCOnDemand()throws{
+        let a=Data("first".utf8),b=Data(repeating:65,count:1024)
+        let archive=try ZIP.write([("a.txt",a),("b.txt",b)])
+        let index=try ZIP.index(archive)
+        XCTAssertEqual(try index.resource("a.txt"),a);XCTAssertEqual(try index.resource("b.txt"),b)
+        XCTAssertThrowsError(try index.resource("b.txt",limit:10))
+        var damaged=archive;let entry=try XCTUnwrap(index.entries["b.txt"]);damaged[entry.offset] ^= 0xff
+        let partial=try ZIP.index(damaged);XCTAssertEqual(try partial.resource("a.txt"),a)
+        XCTAssertThrowsError(try partial.resource("b.txt"));XCTAssertThrowsError(try ZIP.read(damaged))
+    }
+
 }

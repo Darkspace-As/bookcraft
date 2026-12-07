@@ -28,6 +28,30 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var modified: Date
 }
 
+/// Lightweight, rebuildable catalog data. No original text, images, fonts, plans or edit history.
+public struct ProjectSummary:Codable,Sendable,Identifiable {
+    public let id:UUID,filename:String,format:String,title:String,author:String
+    public let modified:Date,imported:Date?,wordCount:Int?,details:BookDetails?
+    public let needsDraftForCover:Bool
+    public init(_ d:ProjectDraft){
+        id=d.id;filename=d.filename;format=d.format;title=d.title;author=d.author;modified=d.modified;imported=d.imported;wordCount=d.wordCount
+        var info=d.details;info?.synopsis="";info?.review="";info?.characters="";details=info
+        needsDraftForCover=d.design?.coverImage != nil || (d.editorHistory?.cursor ?? 0)>0
+    }
+}
+public struct SummaryInventory:Sendable{
+    public let projects:[ProjectSummary],unreadable:[UUID]
+}
+/// Serializes interactive project operations and recovery writes off the main actor.
+/// Queue jobs continue to use isolated frozen stores.
+public actor ProjectIOCoordinator{
+    private let store:ProjectStore
+    public init(store:ProjectStore){self.store=store}
+    public func run<T:Sendable>(_ operation:@Sendable (ProjectStore)throws->T)throws->T{
+        try Task.checkCancellation()
+        return try operation(store)
+    }
+}
 public struct PreparedEPUB:Sendable {
     public let snapshot:ProjectDraft,book:Book,url:URL,report:ResourceAuditReport
     let sourceWordCount:Int
@@ -61,6 +85,40 @@ public struct ProjectStore: Sendable {
         }
         return ProjectInventory(projects:valid.sorted{$0.modified>$1.modified},unreadable:invalid.sorted{$0.uuidString<$1.uuidString})
     }
+    private struct SummaryCache:Codable {
+        let fileSize:Int,fileModified:Date,summary:ProjectSummary
+    }
+    private func summaryURL(_ id:UUID)->URL{folder(id).appendingPathComponent("summary-v1.json")}
+    private func stamp(_ id:UUID)throws->(Int,Date){
+        let info=try manifest(id).resourceValues(forKeys:[.fileSizeKey,.contentModificationDateKey])
+        guard let size=info.fileSize,let modified=info.contentModificationDate,size<=96*1024*1024 else{throw BookError.invalid("project manifest")}
+        return (size,modified)
+    }
+    private func cacheSummary(_ d:ProjectDraft)throws{
+        let (size,modified)=try stamp(d.id)
+        let data=try JSONEncoder().encode(SummaryCache(fileSize:size,fileModified:modified,summary:ProjectSummary(d)))
+        guard data.count<=1024*1024 else{throw BookError.limit("project summary")}
+        try data.write(to:summaryURL(d.id),options:.atomic)
+    }
+    public func summary(_ id:UUID)throws->ProjectSummary{
+        let (size,modified)=try stamp(id)
+        if let bytes=try? AutomationQueue.readBounded(summaryURL(id),limit:1024*1024),
+           let cached=try? JSONDecoder().decode(SummaryCache.self,from:bytes),
+           cached.fileSize==size,cached.fileModified==modified,cached.summary.id==id,
+           let format=BookFormat(rawValue:cached.summary.format),
+           fm.fileExists(atPath:folder(id).appendingPathComponent("source."+format.rawValue).path){return cached.summary}
+        let d=try read(id);try? cacheSummary(d);return ProjectSummary(d)
+    }
+    public func summaryInventory()throws->SummaryInventory{
+        try fm.createDirectory(at:root,withIntermediateDirectories:true)
+        var valid=[ProjectSummary](),invalid=[UUID]()
+        for url in try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil){
+            try Task.checkCancellation()
+            guard let id=UUID(uuidString:url.lastPathComponent)else{continue}
+            do{valid.append(try summary(id))}catch{invalid.append(id)}
+        }
+        return SummaryInventory(projects:valid.sorted{$0.modified>$1.modified},unreadable:invalid.sorted{$0.uuidString<$1.uuidString})
+    }
     public func read(_ id: UUID) throws -> ProjectDraft {
         let bytes=try AutomationQueue.readBounded(manifest(id),limit:96*1024*1024)
         let d=try JSONDecoder().decode(ProjectDraft.self,from:bytes)
@@ -79,6 +137,7 @@ public struct ProjectStore: Sendable {
         let data=try JSONEncoder().encode(d)
         guard data.count<=96*1024*1024 else { throw BookError.limit("project draft") }
         try data.write(to:manifest(d.id),options:.atomic)
+        try? cacheSummary(d)
     }
     private func recoveryURL(_ id:UUID) -> URL { folder(id).appendingPathComponent("recovery.json") }
     /// A checkpoint is not a committed project; it may contain temporarily invalid form values.
@@ -86,13 +145,13 @@ public struct ProjectStore: Sendable {
         let current=try read(draft.id)
         guard current.modified==draft.modified,current.filename==draft.filename,current.format==draft.format,current.encoding==draft.encoding else {throw BookError.conflict}
         let data=try JSONEncoder().encode(draft)
-        guard data.count<=32*1024*1024 else {throw BookError.limit("recovery draft")}
+        guard data.count<=96*1024*1024 else {throw BookError.limit("recovery draft")}
         try data.write(to:recoveryURL(draft.id),options:.atomic)
     }
     public func recovery(_ id:UUID) throws -> ProjectDraft? {
         let current=try read(id),url=recoveryURL(id)
         guard fm.fileExists(atPath:url.path) else {return nil}
-        let d=try JSONDecoder().decode(ProjectDraft.self,from:AutomationQueue.readBounded(url,limit:32*1024*1024))
+        let d=try JSONDecoder().decode(ProjectDraft.self,from:AutomationQueue.readBounded(url,limit:96*1024*1024))
         guard d.id==id,d.filename==current.filename,d.format==current.format,d.encoding==current.encoding else {throw BookError.invalid("recovery identity")}
         guard d.modified==current.modified else {return nil}
         return d
@@ -110,6 +169,8 @@ public struct ProjectStore: Sendable {
         }
         guard old.modified==draft.modified else {throw BookError.conflict}
         try draft.details?.validate()
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        if prepared==nil,try encoder.encode(old)==encoder.encode(draft){try? discardRecovery(draft.id);return old}
         let count:Int
         if let prepared {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
@@ -159,7 +220,8 @@ public struct ProjectStore: Sendable {
     public func prepareEPUB(_ draft:ProjectDraft)throws->PreparedEPUB{
         let candidate=try book(draft);try draft.details?.validate()
         let bytes=try BookEngine.export(candidate,as:.epub,design:draft.effectiveDesign)
-        let verified=try BookEngine.parse(bytes,format:.epub),report=try ResourceAudit.inspect(verified)
+        let verified=try BookEngine.parse(bytes,format:.epub)
+        let report=(try? ResourceAudit.inspect(verified)) ?? ResourceAuditReport(totalBytes:verified.resources.values.reduce(0){$0+$1.count},references:0,missing:[],unlisted:[],candidates:[],limitations:["资源报告无法完整生成；请独立检查成品。"])
         let url=try outputURL(draft,format:.epub)
         do{try AtomicOutput.write(to:url){try $0.write(contentsOf:bytes)}}
         catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
@@ -211,38 +273,51 @@ extension ProjectStore {
     public func coverData(_ d:ProjectDraft)throws->Data? {
         if let cover=d.design?.coverImage {return cover.count<=16*1024*1024 ? cover:nil}
         guard d.format=="epub" else{return nil}
-        let files:[String:Data]
-        if let h=d.editorHistory,h.cursor>0 {files=try book(d).resources}
-        else{files=try ZIP.read(AutomationQueue.readBounded(source(d),limit:ZIP.totalLimit))}
-        return try Self.declaredCover(in:files)
+        if let h=d.editorHistory,h.cursor>0{return try Self.declaredCover(in:book(d).resources)}
+        return try indexedCover(source(d))
     }
-    static func declaredCover(in files:[String:Data])throws->Data? {
-        guard let container=files["META-INF/container.xml"],let opf=try XMLReader.parse(container).all("rootfile").first?.attrs["full-path"],ZIP.safe(opf),let raw=files[opf] else{return nil}
+    public func coverData(_ summary:ProjectSummary)throws->Data?{
+        if summary.needsDraftForCover{return try coverData(read(summary.id))}
+        guard summary.format=="epub" else{return nil}
+        return try indexedCover(folder(summary.id).appendingPathComponent("source.epub"))
+    }
+    private func indexedCover(_ url:URL)throws->Data?{
+        let archive=try ZIP.index(file:url)
+        return try Self.declaredCover{path,limit in
+            guard let entry=archive.entries[path],entry.size<=limit else{return nil}
+            return try archive.resource(path,limit:limit)
+        }
+    }
+    static func declaredCover(in files:[String:Data])throws->Data?{
+        try declaredCover{path,limit in guard let data=files[path],data.count<=limit else{return nil};return data}
+    }
+    private static func declaredCover(read:(String,Int)throws->Data?)throws->Data?{
+        guard let container=try read("META-INF/container.xml",2*1024*1024),let opf=try XMLReader.parse(container).all("rootfile").first?.attrs["full-path"],ZIP.safe(opf),let raw=try read(opf,2*1024*1024)else{return nil}
         let package=try XMLReader.parse(raw,file:opf)
         let items=package.children.first(where:{$0.name=="manifest"})?.children.filter{$0.name=="item"} ?? []
         let types:Set<String>=["image/png","image/jpeg","image/gif","image/webp","image/bmp","image/tiff"]
-        func image(_ item:XMLNode)->Data? {
-            guard let media=item.attrs["media-type"],types.contains(media),let href=item.attrs["href"],let path=try? BookEngine.path(href,relativeTo:opf),let data=files[path],!data.isEmpty,data.count<=16*1024*1024 else{return nil}
+        func image(_ item:XMLNode)throws->Data? {
+            guard let media=item.attrs["media-type"],types.contains(media),let href=item.attrs["href"],let path=try? BookEngine.path(href,relativeTo:opf),let data=try read(path,16*1024*1024),!data.isEmpty else{return nil}
             return data
         }
         for item in items where (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("cover-image") {
-            if let data=image(item){return data}
+            if let data=try image(item){return data}
         }
         for meta in package.children.first(where:{$0.name=="metadata"})?.all("meta") ?? [] where meta.attrs["name"]=="cover" {
-            if let id=meta.attrs["content"],let item=items.first(where:{$0.attrs["id"]==id}),let data=image(item){return data}
+            if let id=meta.attrs["content"],let item=items.first(where:{$0.attrs["id"]==id}),let data=try image(item){return data}
         }
         // Older books may point to a cover XHTML document in the OPF guide.
         for reference in package.children.first(where:{$0.name=="guide"})?.children ?? [] where reference.attrs["type"]=="cover" {
             guard let href=reference.attrs["href"],let base=href.components(separatedBy:"#").first,!base.isEmpty,let path=try? BookEngine.path(base,relativeTo:opf) else{continue}
-            func imageAt(_ target:String)->Data? {
+            func imageAt(_ target:String)throws->Data? {
                 for item in items {
-                    if let href=item.attrs["href"],(try? BookEngine.path(href,relativeTo:opf))==target,let data=image(item){return data}
+                    if let href=item.attrs["href"],(try? BookEngine.path(href,relativeTo:opf))==target,let data=try image(item){return data}
                 };return nil
             }
-            if let data=imageAt(path){return data}
-            guard let doc=files[path],doc.count<=2*1024*1024,let root=try? XMLReader.parse(doc,file:path) else{continue}
+            if let data=try imageAt(path){return data}
+            guard let doc=try read(path,2*1024*1024),let root=try? XMLReader.parse(doc,file:path) else{continue}
             let images=root.all("img")+root.all("image")
-            if images.count==1,let node=images.first,let href=node.attrs["src"] ?? node.attrs["xlink:href"] ?? node.attrs["href"],let target=try? BookEngine.path(href,relativeTo:path),let data=imageAt(target){return data}
+            if images.count==1,let node=images.first,let href=node.attrs["src"] ?? node.attrs["xlink:href"] ?? node.attrs["href"],let target=try? BookEngine.path(href,relativeTo:path),let data=try imageAt(target){return data}
         }
         return nil
     }

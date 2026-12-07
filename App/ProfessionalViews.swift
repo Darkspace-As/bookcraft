@@ -48,7 +48,7 @@ struct AddChapterView:View {
         }
         Section("新章节"){TextField("标题",text:$title);TextEditor(text:$text).frame(minHeight:180);Text("追加到全书末尾。跨书复制只复制文字，不迁移图片、脚注、样式或链接。").font(.caption).foregroundStyle(.secondary)}
         Button("添加章节"){let t=title,v=text;Task{if await context.apply(.appendChapter(title:t,text:v)){dismiss()}}}.disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.utf8.count>500_000 || context.model.busy)
-    }.bookPage("新增或导入章节").task(id:selected){chapters=[];index=0;if let id=selected,let d=context.model.projects.first(where:{$0.id==id}),let b=await context.model.work({try $0.book(d)}){chapters=b.chapters}}}
+    }.bookPage("新增或导入章节").task(id:selected){chapters=[];index=0;if let id=selected,let d=context.model.projects.first(where:{$0.id==id}),let b=await context.model.work({store in try store.book(store.read(d.id))}){chapters=b.chapters}}}
 }
 struct ProfessionalChapters:View {
     let context:EditContext;@State private var book:Book?

@@ -44,8 +44,41 @@ struct ZIP {
         }}
         guard status==Z_STREAM_END,stream.total_in==data.count else {throw BookError.invalid("deflate output")};return Data(output.prefix(Int(stream.total_out)))
     }
-    static func read(_ input: Data) throws -> [String: Data] {
-        let data = Data(input) // normalize a sliced Data value to zero-based offsets
+    struct IndexedEntry:Sendable {
+        let offset:Int,compressed:Int,size:Int,method:Int,checksum:UInt32,directory:Bool
+    }
+    /// Validates all headers and resource budgets before any selective decompression.
+    /// Payload CRC is verified when read; full import still validates every payload.
+    struct ArchiveIndex:Sendable {
+        let data:Data,entries:[String:IndexedEntry]
+        func resource(_ path:String,limit:Int=ZIP.entryLimit)throws->Data?{
+            guard let e=entries[path],!e.directory else{return nil}
+            guard e.size<=limit else{throw BookError.limit("ZIP selected resource")}
+            return try decode(e)
+        }
+        func decode(_ e:IndexedEntry)throws->Data{
+            let raw=data.subdata(in:e.offset..<e.offset+e.compressed)
+            let value=e.method==0 ? raw:try ZIP.inflateRaw(raw,size:e.size)
+            guard value.count==e.size,ZIP.crc(value)==e.checksum else{throw BookError.invalid("ZIP CRC/size")}
+            return value
+        }
+    }
+    static func index(file:URL)throws->ArchiveIndex{
+        let info=try file.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+        guard info.isRegularFile==true,let size=info.fileSize,size<=totalLimit else{throw BookError.limit("ZIP file size")}
+        return try index(Data(contentsOf:file,options:.mappedIfSafe))
+    }
+    static func read(_ input:Data)throws->[String:Data]{
+        let archive=try index(input);var result=[String:Data]()
+        for (path,e) in archive.entries {
+            try Task.checkCancellation()
+            let bytes=try archive.decode(e)
+            if !e.directory{result[path]=bytes}
+        }
+        return result
+    }
+    static func index(_ input:Data)throws->ArchiveIndex {
+        let data=input.startIndex==0 ? input:Data(input)
         guard data.count >= 22, data.count <= totalLimit else { throw BookError.limit("ZIP size") }
         func n(_ offset: Int, _ width: Int) throws -> Int {
             guard offset >= 0, width <= data.count, offset <= data.count-width else { throw BookError.invalid("ZIP bounds") }
@@ -61,8 +94,9 @@ struct ZIP {
         guard let e=end, try n(e+4,2)==0, try n(e+6,2)==0, try n(e+8,2)==n(e+10,2) else { throw BookError.unsupported("ZIP directory") }
         let count=try n(e+10,2), length=try n(e+12,4), start=try n(e+16,4)
         guard count <= countLimit, start+length==e else { throw BookError.limit("ZIP directory") }
-        var cursor=start, total=0, result=[String:Data](), seen=Set<String>(), ranges=[Range<Int>]()
+        var cursor=start, total=0, entries=[String:IndexedEntry](), seen=Set<String>(), ranges=[Range<Int>]()
         for _ in 0..<count {
+            try Task.checkCancellation()
             guard cursor+46<=e, try n(cursor,4)==0x02014b50 else { throw BookError.invalid("central header") }
             let flags=try n(cursor+8,2), method=try n(cursor+10,2), checksum=try n(cursor+16,4), compressed=try n(cursor+20,4), size=try n(cursor+24,4)
             let nameLen=try n(cursor+28,2), extra=try n(cursor+30,2), comment=try n(cursor+32,2), local=try n(cursor+42,4), mode=try n(cursor+38,4)>>16
@@ -85,14 +119,14 @@ struct ZIP {
                 else {throw BookError.invalid("ZIP data descriptor")}
             }
             ranges.append(local..<endOfEntry)
-            let raw=try bytes(offset,compressed), value=method==0 ? raw : try inflateRaw(raw,size:size)
-            guard value.count==size, crc(value)==UInt32(checksum) else { throw BookError.invalid("ZIP CRC/size") }
-            if !directory { result[path]=value } else if size != 0 { throw BookError.invalid("directory data") }
+            guard !directory || size==0 else{throw BookError.invalid("directory data")}
+            guard method != 0 || size==compressed else{throw BookError.invalid("ZIP stored size")}
+            entries[path]=IndexedEntry(offset:offset,compressed:compressed,size:size,method:method,checksum:UInt32(checksum),directory:directory)
             total += size
         }
         guard cursor==e else { throw BookError.invalid("central length") }
         ranges.sort { $0.lowerBound<$1.lowerBound }; for (a,b) in zip(ranges,ranges.dropFirst()) where a.overlaps(b) { throw BookError.invalid("overlapping ZIP entries") }
-        return result
+        return ArchiveIndex(data:data,entries:entries)
     }
     // Shared ZIP encoder for memory and disk sinks. Lazy providers retain
     // only one uncompressed entry and its compressed payload at a time.

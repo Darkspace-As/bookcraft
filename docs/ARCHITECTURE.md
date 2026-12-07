@@ -46,3 +46,6 @@ ProjectDraft.editorHistory 是可选 Codable 操作日志，cursor 指向有效�
 ## V0.8 交叉完善
 
 EPUBStructure 通过现有 ProfessionalEditor 操作日志重放，受控地更新 XHTML、OPF spine/manifest、nav 和链接；要求支持的结构及原书链接预检通过，失败不提交。ProjectStore 报告损坏项目并检查过期草稿时间戳；非多写者事务保证。PreviewRenderer 消费真实文档路径与受控结构，允许本地限额图片及同页脚注，不执行原书脚本。ZIP 复用系统 zlib 压缩，保持 mimetype 首项 STORE 并验证描述符；批量归档沿用 ZIP 及成品目录。不另造第二条生产链。所有边界见 V0.8 实际记录。
+
+## V1.1 第一批基础改造（待 CI）
+ArchiveIndex 复用 ZIP32 结构校验，完整导入逐项 CRC，封面只解压选中资源。ProjectSummary 为可重建目录缓存，校验 draft 文件大小/修改时间；不是权威草稿，打开书时重新读。ProjectIOCoordinator 将交互保存/读取/checkpoint 串行化，冻结任务仍用独立项目目录；视图以变更 token 防抖，不再在 body 编码整个草稿。PreparedEPUB 将预览、资源检查与最终分享绑定同一份成品；保存前验证快照及字节。全书按需编辑、资源 CAS、独立项目事务及长书性能基准仍未完成。
