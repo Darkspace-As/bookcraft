@@ -310,13 +310,32 @@ public struct ProjectStore: Sendable {
         catch {try? fm.removeItem(at:folder);throw error}
     }
     public func edit(_ draft:ProjectDraft,operation:EditorOperation) throws -> ProjectDraft {
+        try edit(draft,operations:[operation])
+    }
+    /// Stage a sequence against one immutable base; no partial draft is returned on failure.
+    /// Existing per-operation undo/redo semantics are preserved.
+    public func edit(_ draft:ProjectDraft,operations:[EditorOperation])throws->ProjectDraft{
+        try Task.checkCancellation()
         var d=draft,h=d.editorHistory ?? EditorHistory()
         guard (0...h.operations.count).contains(h.cursor) else{throw BookError.invalid("history cursor")}
+        guard !operations.isEmpty,operations.count<=32-h.cursor else{throw BookError.limit("edit transaction")}
         var ids=h.operationIDs ?? h.operations.map{_ in UUID()}
         guard ids.count==h.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
-        ids=Array(ids.prefix(h.cursor));ids.append(UUID());h.operationIDs=ids
-        h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(operation);h.cursor+=1;d.editorHistory=h
-        return try resolveEdit(d)
+        ids=Array(ids.prefix(h.cursor));ids.append(contentsOf:operations.map{_ in UUID()});h.operationIDs=ids
+        h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(contentsOf:operations);h.cursor=h.operations.count;d.editorHistory=h
+        let resolved=try resolveEdit(d)
+        try Task.checkCancellation()
+        return resolved
+    }
+    /// Validate and commit a sequence under the existing project revision lock.
+    /// Failure leaves the previous manifest/source intact; assets may be reclaimed by explicit cleanup.
+    public func commitEdits(_ draft:ProjectDraft,operations:[EditorOperation])throws->ProjectDraft{
+        try locked(draft.id){
+            let current=try read(draft.id)
+            guard current.modified==draft.modified,current.revision==draft.revision else{throw BookError.conflict}
+            let staged=try edit(draft,operations:operations)
+            return try commit(staged,prepared:nil)
+        }
     }
     public func undoEdit(_ draft:ProjectDraft,redo:Bool=false) throws -> ProjectDraft {
         var d=draft;guard var h=d.editorHistory else {throw BookError.invalid("no history")};let next=h.cursor+(redo ? 1 : -1);guard (0...h.operations.count).contains(next) else {throw BookError.invalid("history boundary")};h.cursor=next;d.editorHistory=h;return try resolveEdit(d)

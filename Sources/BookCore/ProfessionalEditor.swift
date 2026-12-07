@@ -40,6 +40,7 @@ public enum ProfessionalEditor {
         guard !query.isEmpty,query.utf8.count<=256 else {throw BookError.invalid("search query")}
         var result=[EditorHit]()
         for (i,c) in book.chapters.enumerated() {
+            try Task.checkCancellation()
             var start=c.text.startIndex
             while let r=c.text.range(of:query,options:.literal,range:start..<c.text.endIndex) {
                 let a=c.text.index(r.lowerBound,offsetBy:-30,limitedBy:c.text.startIndex) ?? c.text.startIndex
@@ -51,10 +52,15 @@ public enum ProfessionalEditor {
     }
     static func apply(_ book:Book,history:EditorHistory) throws -> Book {
         guard history.operations.count<=32,(0...history.operations.count).contains(history.cursor),try JSONEncoder().encode(history).count<=24*1024*1024 else {throw BookError.limit("edit history")}
+        if let ids=history.operationIDs{
+            guard ids.count==history.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
+        }
+        try Task.checkCancellation()
         if history.cursor==0 {return book}
         if book.format == .epub {
             var result=book, pending=[EditorOperation]()
             for op in history.operations.prefix(history.cursor) {
+                try Task.checkCancellation()
                 switch op {
                 case let .appendChapter(title,text):
                     if !pending.isEmpty {result=try epub(result,pending);pending=[]}
@@ -81,6 +87,7 @@ public enum ProfessionalEditor {
         }
         var chapters=book.chapters
         for op in history.operations.prefix(history.cursor) {
+            try Task.checkCancellation()
             func check(_ i:Int) throws {guard chapters.indices.contains(i) else {throw BookError.invalid("chapter index")}}
             switch op {
             case let .appendChapter(title,text):

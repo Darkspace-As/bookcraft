@@ -32,4 +32,46 @@ final class ProfessionalEditorTests:XCTestCase {
     func testLongTextSearchAndBlock() throws {
         let text=String(repeating:"山海之间长篇小说正文内容。\n",count:100_000),b=try BookEngine.parse(Data(text.utf8),format:.txt);XCTAssertEqual(try ProfessionalEditor.search(b,query:"山海").count,500);var h=EditorHistory();h.operations=[.replaceLines(chapter:0,start:50_000,count:1,text:"新行")];h.cursor=1;let edited=try ProfessionalEditor.apply(b,history:h);XCTAssertTrue(edited.chapters[0].text.contains("新行"));XCTAssertEqual(edited.chapters[0].text.components(separatedBy:"\n").count,100_001)
     }
+
+    func testAtomicEditSequenceAndRevisionConflict()throws{
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("book.txt"),raw=Data("甲\n乙\n丙".utf8)
+        try raw.write(to:url)
+        let store=ProjectStore(root:dir.appendingPathComponent("projects")),base=try store.importFile(url)
+        let manifest=store.root.appendingPathComponent(base.id.uuidString).appendingPathComponent("draft.json")
+        let before=try Data(contentsOf:manifest)
+        XCTAssertThrowsError(try store.commitEdits(base,operations:[.split(chapter:0,line:1,title:"二"),.rename(chapter:99,title:"坏")]))
+        XCTAssertEqual(try Data(contentsOf:manifest),before)
+        XCTAssertEqual(try store.read(base.id).revision,base.revision)
+        let saved=try store.commitEdits(base,operations:[.split(chapter:0,line:1,title:"二"),.replaceLines(chapter:1,start:0,count:1,text:"新乙")])
+        XCTAssertNotEqual(saved.revision,base.revision)
+        XCTAssertEqual(try store.book(saved).chapters.map(\.text),["甲","新乙\n丙"])
+        XCTAssertEqual(saved.editorHistory?.cursor,2)
+        XCTAssertEqual(Set(saved.editorHistory?.operationIDs ?? []).count,2)
+        XCTAssertThrowsError(try store.commitEdits(base,operations:[.rename(chapter:0,title:"过期")]))
+        XCTAssertEqual(try store.read(base.id).revision,saved.revision)
+        let undone=try store.undoEdit(saved)
+        XCTAssertEqual(try store.book(undone).chapters.map(\.text),["甲","乙\n丙"])
+        XCTAssertEqual(try Data(contentsOf:url),raw)
+    }
+    func testEPUBEditSequenceRollbackAndHistoryIdentity()throws{
+        let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:dir)}
+        let url=dir.appendingPathComponent("book.epub"),raw=try fixture()
+        try raw.write(to:url)
+        let store=ProjectStore(root:dir.appendingPathComponent("projects")),base=try store.importFile(url)
+        let path="EPUB/c1.xhtml"
+        XCTAssertThrowsError(try store.commitEdits(base,operations:[.metadata(title:"新书",author:"作者"),.paragraph(path:path,index:999,text:"坏")]))
+        XCTAssertEqual(try store.read(base.id).title,base.title)
+        let saved=try store.commitEdits(base,operations:[.metadata(title:"新书",author:"作者"),.paragraph(path:path,index:0,text:"新正文")])
+        let book=try store.book(saved)
+        XCTAssertEqual(book.title,"新书")
+        XCTAssertEqual(try ProfessionalEditor.paragraphs(book,path:path).map(\.text),["新正文"])
+        XCTAssertTrue(String(decoding:try XCTUnwrap(book.resources[path]),as:UTF8.self).contains("href=\"#n\""))
+        XCTAssertEqual(try Data(contentsOf:url),raw)
+        var corrupt=try XCTUnwrap(saved.editorHistory)
+        let id=UUID();corrupt.operationIDs=[id,id]
+        XCTAssertThrowsError(try ProfessionalEditor.apply(BookEngine.parse(raw,format:.epub),history:corrupt))
+    }
 }

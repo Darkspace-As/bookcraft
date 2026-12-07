@@ -71,7 +71,7 @@ public actor AutomationQueue {
     }
     public func read(_ id:UUID) throws -> AutomationBatch {
         let url=manifest(id)
-        var b=try JSONDecoder().decode(AutomationBatch.self,from:Self.readBounded(url,limit:Self.manifestLimit))
+        var b=try JSONDecoder().decode(AutomationBatch.self,from:Self.readBounded(url,limit:Self.manifestLimit,checkCancellation:false))
         guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") }
         if active==id,let progress,let i=b.jobs.firstIndex(where:{$0.id==progress.job && $0.status == .running}){b.jobs[i].phase=progress.current()};return b
     }
@@ -158,10 +158,10 @@ public actor AutomationQueue {
         return digest
     }
     static func safeName(_ s:String)->Bool { !s.isEmpty && s != "." && s != ".." && !s.contains("/") && !s.contains("\\") && !s.contains("\0") && s.utf8.count<=255 }
-    static func readBounded(_ url:URL,limit:Int) throws -> Data {
+    static func readBounded(_ url:URL,limit:Int,checkCancellation:Bool=true) throws -> Data {
         let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile != false,(info.fileSize ?? 0)<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
         let handle=try FileHandle(forReadingFrom:url);defer {try? handle.close()};var data=Data()
-        while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {try Task.checkCancellation();data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
+        while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {if checkCancellation{try Task.checkCancellation()};data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
         return data
     }
     static func message(_ error:Error)->String { if let e=error as? BookError {return String(describing:e)};return "File or processing error (\((error as NSError).code))" }
@@ -243,22 +243,33 @@ public actor AutomationQueue {
         var name=String(title.prefix(40)).unicodeScalars.map{CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_":String($0)}.joined().trimmingCharacters(in:.whitespacesAndNewlines)
         if name.isEmpty || name=="." || name==".." {name="BookCraft"};while name.utf8.count>220 {name.removeLast()};return name+"."+format.rawValue
     }
+    private func outputRecords(_ id:UUID)throws->[(url:URL,digest:String?)]{
+        let b=try read(id)
+        return try b.jobs.compactMap{j in
+            guard [.completed,.completedWithWarnings].contains(j.status) else{return nil}
+            guard let n=j.outputName,safeOutput(n) else{throw BookError.invalid("output filename")}
+            return (jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n),j.outputDigest)
+        }
+    }
     public func outputs(_ id:UUID) throws -> [URL] {
-        let b=try read(id);return try b.jobs.compactMap { j in
-            guard [.completed,.completedWithWarnings].contains(j.status) else {return nil}
-            guard let n=j.outputName,safeOutput(n) else {throw BookError.invalid("output filename")}
-            let url=jobFolder(id,j.id).appendingPathComponent("output").appendingPathComponent(n)
-            let digest=try Self.digestOutput(url)
-            if let expected=j.outputDigest,expected != digest{throw BookError.invalid("output integrity mismatch")}
+        try outputRecords(id).map{record in
+            let digest=try Self.digestOutput(record.url)
+            if let expected=record.digest,expected != digest{throw BookError.invalid("output integrity mismatch")}
             // Older manifests have no trusted digest; do not silently invent one.
-            return url
+            return record.url
         }
     }
     public func archiveOutputs(_ id:UUID) throws -> URL {
-        let urls=try outputs(id);guard !urls.isEmpty else {throw BookError.invalid("no completed output")}
+        let records=try outputRecords(id);guard !records.isEmpty else{throw BookError.invalid("no completed output")}
         var total=0;let destination=folder(id).appendingPathComponent("BookCraft-"+UUID().uuidString+".zip")
-        try ZIP.writeFile(to:destination,count:urls.count){index in
-            let url=urls[index],data=try Self.readBounded(url,limit:min(ZIP.entryLimit,ZIP.totalLimit-total));total+=data.count
+        try ZIP.writeFile(to:destination,count:records.count){index in
+            let record=records[index],url=record.url
+            let info=try url.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+            guard info.isRegularFile==true,info.isSymbolicLink != true else{throw BookError.invalid("output file")}
+            let data=try Self.readBounded(url,limit:min(ZIP.entryLimit,ZIP.totalLimit-total))
+            // Verify the exact bytes placed in the archive, not an earlier read of the file.
+            if let expected=record.digest,ContentDigest.sha256(data) != expected{throw BookError.invalid("output integrity mismatch")}
+            total+=data.count
             return (String(format:"%03d",index+1)+"/"+url.lastPathComponent,data)
         };return destination
     }
