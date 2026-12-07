@@ -161,10 +161,10 @@ public struct ProjectStore: Sendable {
         if fm.fileExists(atPath:url.path) {try fm.removeItem(at:url)}
     }
     public func save(_ draft: ProjectDraft) throws -> ProjectDraft {try commit(draft,prepared:nil)}
-    private func commit(_ draft:ProjectDraft,prepared:PreparedEPUB?)throws->ProjectDraft {
+    private func commit(_ draft:ProjectDraft,prepared:PreparedEPUB?,restoring:Bool=false)throws->ProjectDraft {
         let old=try read(draft.id)
         guard old.filename==draft.filename, old.format==draft.format, old.encoding==draft.encoding else { throw BookError.invalid("immutable source metadata") }
-        if old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
+        if !restoring,old.editorHistory?.operations.isEmpty == false,draft.editorHistory?.operations.isEmpty == false {
             let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys];guard old.textOverride==draft.textOverride,try encoder.encode(old.plan)==encoder.encode(draft.plan) else {throw BookError.invalid("undo edits before changing base text or plan")}
         }
         guard old.modified==draft.modified else {throw BookError.conflict}
@@ -320,5 +320,56 @@ extension ProjectStore {
             if images.count==1,let node=images.first,let href=node.attrs["src"] ?? node.attrs["xlink:href"] ?? node.attrs["href"],let target=try? BookEngine.path(href,relativeTo:path),let data=try imageAt(target){return data}
         }
         return nil
+    }
+}
+
+
+public struct ProjectVersion:Codable,Sendable,Identifiable{
+    public let id:UUID,projectID:UUID,name:String,created:Date,modified:Date,byteCount:Int
+}
+extension ProjectStore {
+    private func versionsFolder(_ id:UUID)->URL{folder(id).appendingPathComponent("Versions",isDirectory:true)}
+    private func versionFolder(_ id:UUID,_ version:UUID)->URL{versionsFolder(id).appendingPathComponent(version.uuidString,isDirectory:true)}
+    private func versionInfo(_ id:UUID,_ version:UUID)throws->ProjectVersion{
+        let path=versionFolder(id,version).appendingPathComponent("version.json")
+        let v=try JSONDecoder().decode(ProjectVersion.self,from:AutomationQueue.readBounded(path,limit:16384))
+        guard v.id==version,v.projectID==id,(0...96*1024*1024).contains(v.byteCount)else{throw BookError.invalid("version identity")}
+        return v
+    }
+    public func versions(_ id:UUID)throws->[ProjectVersion]{
+        _=try read(id);let root=versionsFolder(id)
+        guard fm.fileExists(atPath:root.path)else{return []}
+        return try fm.contentsOfDirectory(at:root,includingPropertiesForKeys:nil).compactMap{url in
+            guard let version=UUID(uuidString:url.lastPathComponent)else{return nil}
+            return try versionInfo(id,version)
+        }.sorted{$0.created>$1.created}
+    }
+    /// Explicit named snapshots of saved configuration, sharing the immutable source.
+    public func createVersion(_ id:UUID,name:String)throws->ProjectVersion{
+        let name=name.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty,name.utf8.count<=256 else{throw BookError.invalid("version name")}
+        let d=try read(id),existing=try versions(id),data=try JSONEncoder().encode(d)
+        guard existing.count<20,data.count<=96*1024*1024,existing.reduce(0,{$0+$1.byteCount})+data.count<=128*1024*1024 else{throw BookError.limit("project versions")}
+        let v=ProjectVersion(id:UUID(),projectID:id,name:name,created:Date(),modified:d.modified,byteCount:data.count)
+        let temp=versionsFolder(id).appendingPathComponent(v.id.uuidString+".tmp",isDirectory:true)
+        try fm.createDirectory(at:temp,withIntermediateDirectories:true)
+        do{
+            try data.write(to:temp.appendingPathComponent("draft.json"),options:.withoutOverwriting)
+            try JSONEncoder().encode(v).write(to:temp.appendingPathComponent("version.json"),options:.withoutOverwriting)
+            try fm.moveItem(at:temp,to:versionFolder(id,v.id));return v
+        }catch{try? fm.removeItem(at:temp);throw error}
+    }
+    public func restoreVersion(_ id:UUID,version:UUID,expectedModified:Date)throws->ProjectDraft{
+        let current=try read(id);guard current.modified==expectedModified else{throw BookError.conflict}
+        let v=try versionInfo(id,version),data=try AutomationQueue.readBounded(versionFolder(id,version).appendingPathComponent("draft.json"),limit:96*1024*1024)
+        guard data.count==v.byteCount else{throw BookError.invalid("version size")}
+        var draft=try JSONDecoder().decode(ProjectDraft.self,from:data)
+        guard draft.id==id,draft.modified==v.modified else{throw BookError.invalid("version snapshot")}
+        draft.modified=current.modified
+        return try commit(draft,prepared:nil,restoring:true)
+    }
+    public func deleteVersion(_ id:UUID,version:UUID)throws{
+        _=try read(id);_=try versionInfo(id,version)
+        try fm.removeItem(at:versionFolder(id,version))
     }
 }

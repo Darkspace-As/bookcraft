@@ -24,6 +24,7 @@ struct EditHistoryView:View {
         Button("撤销",systemImage:"arrow.uturn.backward"){Task{await context.undo(false)}}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0)==0)
         Button("重做",systemImage:"arrow.uturn.forward"){Task{await context.undo(true)}}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0)>=(context.draft.wrappedValue.editorHistory?.operations.count ?? 0))
         if let history=context.draft.wrappedValue.editorHistory{Section("操作记录"){ForEach(history.operations.indices,id:\.self){i in LabeledContent(history.operations[i].label,value:i<history.cursor ? "已应用":"已撤销")}}}
+        NavigationLink{ProjectVersionsView(context:context)}label:{MenuRow("项目版本","clock.badge.checkmark","命名保存点、恢复和管理")}
         Button("清除未应用历史",role:.destructive){clearing=true}.disabled((context.draft.wrappedValue.editorHistory?.cursor ?? 0) != 0 || context.draft.wrappedValue.editorHistory?.operations.isEmpty != false)
     }.bookPage("编辑历史").confirmationDialog("清除已撤销记录？",isPresented:$clearing){Button("清除",role:.destructive){context.draft.wrappedValue.editorHistory=nil;context.dirty.wrappedValue=true}}}
 }
@@ -228,4 +229,33 @@ struct RawResourceView:View {
         if let data=book.resourceData(at:path),data.count<=256*1024,let text=String(data:data,encoding:.utf8),!text.contains("\0"){Section("内容"){Text(text).font(.system(.caption,design:.monospaced)).textSelection(.enabled)}}
         else{Text("二进制资源或较大文件，仅查看资料。").foregroundStyle(.secondary)}
     }.bookPage("资源详情")}
+}
+
+struct ProjectVersionsView:View{
+    let context:EditContext
+    @State private var versions:[ProjectVersion]=[]
+    @State private var name=""
+    @State private var restoring:ProjectVersion?
+    @State private var removing:ProjectVersion?
+    var body:some View{List{
+        Section("保存已提交版本"){
+            TextField("版本名称",text:$name)
+            Button("创建版本",systemImage:"plus.circle"){let id=context.draft.wrappedValue.id,n=name;Task{if await context.model.work({try $0.createVersion(id,name:n)}) != nil{name="";await refresh()}}}
+                .disabled(context.dirty.wrappedValue || context.model.busy || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            if context.dirty.wrappedValue{Text("先保存当前项目，再创建或恢复版本。").font(.caption).foregroundStyle(.secondary)}
+        }
+        Section("已保存版本"){ForEach(versions){v in
+            Button{restoring=v}label:{MenuRow(v.name,"clock",v.created.formatted(date:.abbreviated,time:.shortened))}.disabled(context.dirty.wrappedValue || context.model.busy)
+                .swipeActions{Button("删除",role:.destructive){removing=v}}
+        }}
+    }.bookPage("项目版本").task{await refresh()}
+    .confirmationDialog("恢复此版本？",isPresented:Binding(get:{restoring != nil},set:{if !$0{restoring=nil}}),titleVisibility:.visible){
+        Button("恢复",role:.destructive){if let v=restoring{let d=context.draft.wrappedValue;Task{if !context.dirty.wrappedValue,let restored=await context.model.work({try $0.restoreVersion(d.id,version:v.id,expectedModified:d.modified)}){context.draft.wrappedValue=restored;context.dirty.wrappedValue=false;context.model.upsert(restored);await refresh()}}};restoring=nil}
+        Button("取消",role:.cancel){restoring=nil}
+    }message:{Text("当前已保存配置将被替换，原书和其他命名版本保留。建议先创建当前版本。")}
+    .confirmationDialog("删除此命名版本？",isPresented:Binding(get:{removing != nil},set:{if !$0{removing=nil}})){
+        Button("删除",role:.destructive){if let v=removing{let id=context.draft.wrappedValue.id;Task{if await context.model.work({try $0.deleteVersion(id,version:v.id);return true})==true{await refresh()}}};removing=nil}
+        Button("取消",role:.cancel){removing=nil}
+    }}
+    func refresh()async{let id=context.draft.wrappedValue.id;if let result=await context.model.work({try $0.versions(id)}){versions=result}}
 }

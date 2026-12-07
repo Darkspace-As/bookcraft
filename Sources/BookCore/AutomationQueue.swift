@@ -42,6 +42,7 @@ public actor AutomationQueue {
     private let root: URL
     private let projects: ProjectStore
     private var active: UUID? = nil
+    private var activeWorker:Task<AutomationJob,Never>?
     private let fm = FileManager.default
     private static let manifestLimit = 96*1024*1024
     public init(root:URL, projects:ProjectStore) { self.root=root; self.projects=projects }
@@ -110,7 +111,7 @@ public actor AutomationQueue {
     static func readBounded(_ url:URL,limit:Int) throws -> Data {
         let info=try url.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey]);guard info.isRegularFile != false,(info.fileSize ?? 0)<=limit,limit>=0 else {throw BookError.limit("input snapshot")}
         let handle=try FileHandle(forReadingFrom:url);defer {try? handle.close()};var data=Data()
-        while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
+        while let part=try handle.read(upToCount:min(1024*1024,limit-data.count+1)),!part.isEmpty {try Task.checkCancellation();data.append(part);guard data.count<=limit else {throw BookError.limit("input snapshot")}}
         return data
     }
     static func message(_ error:Error)->String { if let e=error as? BookError {return String(describing:e)};return "File or processing error (\((error as NSError).code))" }
@@ -119,6 +120,7 @@ public actor AutomationQueue {
     public func cancel(_ id:UUID) throws {
         var b=try read(id);b.paused=true;b.cancelled=true
         for i in b.jobs.indices where [.queued,.needsConfirmation,.failed].contains(b.jobs[i].status) {b.jobs[i].status = .cancelled};try write(b)
+        if active==id{activeWorker?.cancel()}
     }
     public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
         var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
@@ -128,30 +130,40 @@ public actor AutomationQueue {
     public func runNext(_ id:UUID) async throws -> Bool {
         guard active==nil else {throw BookError.conflict}
         var b=try read(id);guard !b.paused,!b.cancelled,let i=b.jobs.firstIndex(where:{$0.status == .queued}) else {return false}
-        b.jobs[i].status = .running;b.jobs[i].attempts+=1;try write(b);active=id;defer{active=nil}
+        b.jobs[i].status = .running;b.jobs[i].attempts+=1;try write(b);active=id;defer{active=nil;activeWorker=nil}
         let job=b.jobs[i],dir=jobFolder(id,job.id),template=b.template,options=b.options
-        let result=await Task.detached(priority:.userInitiated) { Self.process(job,dir:dir,template:template,options:options) }.value
+        let worker=Task.detached(priority:.userInitiated){Self.process(job,dir:dir,template:template,options:options)};activeWorker=worker
+        var result=await withTaskCancellationHandler(operation:{await worker.value},onCancel:{worker.cancel()})
         // Read fresh state: pause or cancel may have arrived during the detached worker.
         var current=try read(id);guard let index=current.jobs.firstIndex(where:{$0.id==job.id}),current.jobs[index].status == .running else {throw BookError.conflict}
+        if current.cancelled || result.status == .cancelled || Task.isCancelled{
+            let output=dir.appendingPathComponent("output",isDirectory:true)
+            if fm.fileExists(atPath:output.path){try fm.removeItem(at:output)}
+            result.status = .cancelled;result.outputName=nil;result.error=nil;current.paused=true
+        }
         current.jobs[index]=result;try write(current);return true
     }
     private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions)->AutomationJob {
         var j=initial;let fm=FileManager.default, work=dir.appendingPathComponent("work",isDirectory:true),out=dir.appendingPathComponent("output",isDirectory:true)
         defer {try? fm.removeItem(at:work)}
         do {
+            try Task.checkCancellation()
             if fm.fileExists(atPath:work.path){try fm.removeItem(at:work)}
             if fm.fileExists(atPath:out.path){try fm.removeItem(at:out)}
             let store:ProjectStore,draft:ProjectDraft
             if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
             else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
+            try Task.checkCancellation()
             var d=draft
             if let template {let applied=try TemplateEngine.prepare(template,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
                 if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
+            try Task.checkCancellation()
             let format=options.output ?? d.preferredOutput ?? .epub
             if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
             if format == .txt && (d.design != nil || d.format == "epub") {j.warnings.append("TXT cannot retain EPUB styling, images or links.")}
             let book=try store.book(d),name=Self.outputName(d.title,format:format)
+            try Task.checkCancellation()
             try fm.createDirectory(at:out,withIntermediateDirectories:true);let destination=out.appendingPathComponent(name)
             if format == .epub {
                 let data=try BookEngine.export(book,as:.epub,design:d.effectiveDesign)
@@ -162,10 +174,13 @@ public actor AutomationQueue {
                     if !audit.unlisted.isEmpty {j.warnings.append("Resource audit: \(audit.unlisted.count) unlisted references")}
                     if audit.coverageLimited {j.warnings.append("Resource audit coverage limited: \(audit.limitations.count) notices")}
                 } catch {j.warnings.append("Resource audit could not complete; review output manually")}
+                try Task.checkCancellation()
                 try AtomicOutput.write(to:destination){try $0.write(contentsOf:data)}
             }else{try BookEngine.writeTXT(book,to:destination,allowLossy:options.allowLossy)}
+            try Task.checkCancellation()
             j.outputName=name;j.error=nil;j.status=j.warnings.isEmpty ? .completed:.completedWithWarnings
-        } catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
+        } catch is CancellationError{try? fm.removeItem(at:out);j.status = .cancelled;j.error=nil;j.outputName=nil}
+        catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil}
         return j
     }
     static func outputName(_ title:String,format:BookFormat)->String {

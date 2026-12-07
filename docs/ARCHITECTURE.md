@@ -49,3 +49,5 @@ EPUBStructure 通过现有 ProfessionalEditor 操作日志重放，受控地更�
 
 ## V1.1 第一批基础改造（待 CI）
 ArchiveIndex 复用 ZIP32 结构校验，完整导入逐项 CRC，封面只解压选中资源。ProjectSummary 为可重建目录缓存，校验 draft 文件大小/修改时间；不是权威草稿，打开书时重新读。ProjectIOCoordinator 将交互保存/读取/checkpoint 串行化，冻结任务仍用独立项目目录；视图以变更 token 防抖，不再在 body 编码整个草稿。PreparedEPUB 将预览、资源检查与最终分享绑定同一份成品；保存前验证快照及字节。全书按需编辑、资源 CAS、独立项目事务及长书性能基准仍未完成。
+
+V1.1 第二批：命名版本仅复制已保存配置、共享不可变源；显式恢复通过既有校验及冲突检查。批量取消通知 worker，在协作停点停止当前书并清理未提交产物，暂停仍以书为边界。

@@ -161,6 +161,7 @@ public enum BookEngine {
         var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0; let metadata=package.children.first(where:{$0.name=="metadata"})
         let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
         for ref in spine.children where ref.name=="itemref" {
+            try Task.checkCancellation()
             guard let id=ref.attrs["idref"], seenSpine.insert(id).inserted, let (p,type)=items[id], let content=files[p] else { throw BookError.invalid("spine reference") }
             guard type=="application/xhtml+xml" else { throw BookError.unsupported("spine media type") }
             let doc=try XMLReader.parse(content,file:p); guard let body=doc.all("body").first else { throw BookError.invalid("\(p): XHTML body") }
@@ -228,6 +229,7 @@ public enum BookEngine {
             manifest += "<item id=\"front\" href=\"front.xhtml\" media-type=\"application/xhtml+xml\"/>"; spine += "<itemref idref=\"front\"/>"
         }
         for (i,c) in book.chapters.enumerated() {
+            try Task.checkCancellation()
             let id="c\(i+1)", name=try escape(c.title)
             let body=try c.text.components(separatedBy:"\n").enumerated().map { index,line in
                 let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==c.title ? "h1" : "p"

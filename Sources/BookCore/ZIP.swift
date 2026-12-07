@@ -146,6 +146,7 @@ struct ZIP {
         func add(_ value:Int,_ width:Int,to target:inout Data) {for i in 0..<width{target.append(UInt8(truncatingIfNeeded:value>>(8*i)))}}
         func send(_ bytes:Data)throws {guard bytes.count<=totalLimit-offset else{throw BookError.limit("ZIP output bytes")};try emit(bytes);offset+=bytes.count}
         for index in 0..<count {
+            try Task.checkCancellation()
             let (name,body)=try entry(index),path=Data(name.utf8),size=body.count,start=offset
             guard safe(name),seen.insert(name).inserted,path.count<=65535,size<=entryLimit,total+size<=totalLimit else{throw BookError.limit("ZIP output")}
             total+=size;let checksum=Int(crc(body)),deflated=name != "mimetype" && size>=128 ? try deflateRaw(body):body

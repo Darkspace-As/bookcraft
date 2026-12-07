@@ -63,4 +63,23 @@ final class ProjectStoreTests: XCTestCase {
         XCTAssertThrowsError(try partial.resource("b.txt"));XCTAssertThrowsError(try ZIP.read(damaged))
     }
 
+    func testNamedVersionsRestoreAndConflict()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let url=root.appendingPathComponent("book.txt"),bytes=Data("甲".utf8);try bytes.write(to:url)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"));var d=try store.importFile(url)
+        let original=try store.createVersion(d.id,name:"原始")
+        d.title="新标题";d.textOverride="乙";d=try store.save(d)
+        let second=try store.createVersion(d.id,name:"修改后")
+        XCTAssertThrowsError(try store.restoreVersion(d.id,version:original.id,expectedModified:original.modified))
+        let restored=try store.restoreVersion(d.id,version:original.id,expectedModified:d.modified)
+        XCTAssertEqual(restored.title,"book");XCTAssertNil(restored.textOverride)
+        XCTAssertEqual(try store.book(restored).chapters.first?.text,"甲")
+        XCTAssertEqual(try store.versions(d.id).count,2)
+        let again=try store.restoreVersion(d.id,version:second.id,expectedModified:restored.modified)
+        XCTAssertEqual(again.title,"新标题");XCTAssertEqual(try store.book(again).chapters.first?.text,"乙")
+        try store.deleteVersion(d.id,version:original.id);XCTAssertEqual(try store.versions(d.id).count,1)
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+    }
+
 }
