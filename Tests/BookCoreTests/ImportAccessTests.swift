@@ -17,4 +17,20 @@ final class ImportAccessTests:XCTestCase {
         XCTAssertTrue(try BookEngine.load(target).chapters.contains{$0.text.contains("本机导入自检")})
         XCTAssertEqual(try Data(contentsOf:url),data)
     }
+
+    func testStreamingCopyLimitAndNoOverwrite()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true);defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("large.txt"),target=root.appendingPathComponent("copy.txt")
+        let data=Data(String(repeating:"书籍正文📚\n",count:150_000).utf8)
+        try data.write(to:source)
+        XCTAssertThrowsError(try ImportFileAccess.copy(source,to:target,limit:data.count-1))
+        XCTAssertFalse(FileManager.default.fileExists(atPath:target.path))
+        XCTAssertEqual(try ImportFileAccess.copy(source,to:target,limit:data.count),data.count)
+        XCTAssertEqual(try Data(contentsOf:target),data)
+        XCTAssertThrowsError(try ImportFileAccess.copy(source,to:target,limit:data.count))
+        XCTAssertEqual(try Data(contentsOf:target),data)
+        XCTAssertEqual(try Data(contentsOf:source),data)
+        XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath:root.path)),Set(["large.txt","copy.txt"]))
+    }
 }

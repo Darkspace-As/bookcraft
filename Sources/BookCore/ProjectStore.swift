@@ -134,16 +134,17 @@ public struct ProjectStore: Sendable {
     }
     public func importFile(_ url: URL, encoding: TextEncoding? = nil) throws -> ProjectDraft {
         guard let format=BookFormat(rawValue:url.pathExtension.lowercased())else{throw BookError.unsupported("extension")}
-        let data=try ImportFileAccess.read(url,limit:ZIP.totalLimit),fallback=url.deletingPathExtension().lastPathComponent
+        let fallback=url.deletingPathExtension().lastPathComponent
         var d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:format.rawValue,title:fallback,author:"",encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
         try fm.createDirectory(at:folder(d.id),withIntermediateDirectories:true)
         do{
-            try data.write(to:source(d),options:.withoutOverwriting)
+            let snapshot=try source(d)
+            try ImportFileAccess.copy(url,to:snapshot,limit:format == .txt ? ZIP.entryLimit:ZIP.totalLimit)
             if format == .epub{
                 let p=try IndexedPublication.build(ZIP.index(file:source(d)),title:fallback,verifyAll:true)
                 d.title=p.title;d.author=p.author;d.wordCount=p.wordCount;d.details=p.details
             }else{
-                let b=try BookEngine.parse(data,format:.txt,title:fallback,encoding:encoding)
+                let b=try BookEngine.parse(AutomationQueue.readBounded(snapshot,limit:ZIP.entryLimit),format:.txt,title:fallback,encoding:encoding)
                 d.title=b.title;d.author=b.author;d.wordCount=b.wordCount;d.details=b.details
             }
             d.imported=d.modified;d.revision=UUID();try write(d);return d
@@ -325,12 +326,15 @@ public struct ProjectStore: Sendable {
     func freeze(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int)throws->Int{try locked(draft.id){try freezeUnlocked(draft,into:destination,limit:limit)}}
     private func freezeUnlocked(_ draft:ProjectDraft,into destination:ProjectStore,limit:Int) throws -> Int {
         let current=try read(draft.id);guard current.modified==draft.modified,current.revision==draft.revision else{throw BookError.conflict}
-        let sourceURL=try source(draft),data=try AutomationQueue.readBounded(sourceURL,limit:min(ZIP.totalLimit,limit))
+        let sourceURL=try source(draft)
         let manifestData=try JSONEncoder().encode(draft)
-        guard data.count+manifestData.count<=limit,manifestData.count<=96*1024*1024 else {throw BookError.limit("project snapshot")}
+        guard manifestData.count<=limit,manifestData.count<=96*1024*1024 else {throw BookError.limit("project snapshot")}
         let folder=destination.folder(draft.id);guard !fm.fileExists(atPath:folder.path) else {throw BookError.conflict}
         try fm.createDirectory(at:folder,withIntermediateDirectories:true)
-        do {try data.write(to:destination.source(draft),options:.withoutOverwriting);try destination.write(draft);return data.count+manifestData.count}
+        do {
+            let bytes=try ImportFileAccess.copyLocal(sourceURL,to:destination.source(draft),limit:min(ZIP.totalLimit,limit-manifestData.count))
+            try destination.write(draft);return bytes+manifestData.count
+        }
         catch {try? fm.removeItem(at:folder);throw error}
     }
     public func edit(_ draft:ProjectDraft,operation:EditorOperation) throws -> ProjectDraft {

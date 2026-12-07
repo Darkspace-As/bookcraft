@@ -119,12 +119,9 @@ public actor AutomationQueue {
                     case .file(let url,let encoding):
                         let name=url.lastPathComponent
                         guard Self.safeName(name),BookFormat(rawValue:url.pathExtension.lowercased()) != nil else { throw BookError.unsupported("input extension/name") }
-                        #if os(iOS) || os(macOS)
-                        let access=url.startAccessingSecurityScopedResource();defer {if access {url.stopAccessingSecurityScopedResource()}}
-                        #endif
-                        let data=try ImportFileAccess.read(url,limit:min(ZIP.totalLimit,512*1024*1024-total));total+=data.count
                         let inputDir=dir.appendingPathComponent("input",isDirectory:true);try fm.createDirectory(at:inputDir,withIntermediateDirectories:true)
-                        try data.write(to:inputDir.appendingPathComponent(name),options:.withoutOverwriting);job.encoding=encoding
+                        let bytes=try ImportFileAccess.copy(url,to:inputDir.appendingPathComponent(name),limit:min(ZIP.totalLimit,512*1024*1024-total))
+                        total+=bytes;job.encoding=encoding
                     case .project(let projectID):
                         let d=try projects.read(projectID), store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true))
                         let bytes=try projects.freeze(d,into:store,limit:512*1024*1024-total);total+=bytes

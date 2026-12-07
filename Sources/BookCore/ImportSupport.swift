@@ -1,6 +1,45 @@
 import Foundation
 
 public enum ImportFileAccess {
+    /// Copy provider files into private storage without retaining the whole source in memory.
+    /// The destination must not exist; failure never publishes a partial input snapshot.
+    @discardableResult public static func copy(_ source:URL,to destination:URL,limit:Int=128*1024*1024)throws->Int{
+        #if os(iOS)
+        if source.resolvingSymlinksInPath().standardizedFileURL.path.hasPrefix(URL(fileURLWithPath:NSHomeDirectory()).resolvingSymlinksInPath().standardizedFileURL.path+"/"){
+            return try copyLocal(source,to:destination,limit:limit)
+        }
+        #endif
+        #if os(iOS) || os(macOS)
+        let scoped=source.startAccessingSecurityScopedResource()
+        defer{if scoped{source.stopAccessingSecurityScopedResource()}}
+        var failure:NSError?,result:Result<Int,Error>?
+        NSFileCoordinator(filePresenter:nil).coordinate(readingItemAt:source,options:[],error:&failure){resolved in
+            result=Result{try copyLocal(resolved,to:destination,limit:limit)}
+        }
+        if let result{return try result.get()}
+        if let failure{throw failure}
+        throw BookError.invalid("file provider did not return a readable file")
+        #else
+        return try copyLocal(source,to:destination,limit:limit)
+        #endif
+    }
+    static func copyLocal(_ source:URL,to destination:URL,limit:Int)throws->Int{
+        try Task.checkCancellation()
+        let info=try source.resourceValues(forKeys:[.isRegularFileKey,.fileSizeKey])
+        guard limit>=0,info.isRegularFile==true,let size=info.fileSize,size>=0,size<=limit else{throw BookError.limit("input snapshot")}
+        let input=try FileHandle(forReadingFrom:source);defer{try? input.close()}
+        var total=0
+        try AtomicOutput.write(to:destination){output in
+            while let bytes=try input.read(upToCount:min(1024*1024,limit-total+1)),!bytes.isEmpty{
+                try Task.checkCancellation()
+                guard bytes.count<=limit-total else{throw BookError.limit("input snapshot")}
+                try output.write(contentsOf:bytes);total+=bytes.count
+            }
+            guard total==size else{throw BookError.invalid("input size changed during copy")}
+            try Task.checkCancellation()
+        }
+        return total
+    }
     public static func read(_ url:URL,limit:Int=128*1024*1024)throws->Data {
         #if os(iOS)
         // Copies from UIDocumentPicker(asCopy: true) and our own inbox are already local.
