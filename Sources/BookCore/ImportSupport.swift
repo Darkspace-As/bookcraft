@@ -69,7 +69,23 @@ public struct BookDetails:Codable,Sendable,Equatable {
     public var rating=0
     public init(){}
     public var rows:[(String,String)] {
-        [("书籍 ID",bookID ?? ""),("评价人数",ratingCount ?? ""),("评价记录数",reviewCount ?? ""),("好评率",approvalRate ?? ""),("类型",category ?? ""),("上架日期",listedDate ?? ""),("连载状态",serialStatus ?? ""),("来源",sourceName ?? ""),("标签",tags),("角色",characters),("简介",synopsis),("书评",review),("译者",translator),("出版社",publisher),("出版时间",published),("系列",series),("阅读状态",status),("语言",language),("评分",rating==0 ? "":"\(rating)/5")].filter{!$0.1.isEmpty}
+        let source:[(String,String)] = [
+            ("书籍 ID",bookID ?? ""),
+            ("评价人数",ratingCount ?? ""),
+            ("评价记录数",reviewCount ?? ""),
+            ("好评率",approvalRate ?? ""),
+            ("类型",category ?? ""),
+            ("上架日期",listedDate ?? ""),
+            ("连载状态",serialStatus ?? ""),
+            ("来源",sourceName ?? "")
+        ]
+        let descriptive:[(String,String)] = [
+            ("标签",tags),("角色",characters),("简介",synopsis),("书评",review),
+            ("译者",translator),("出版社",publisher),("出版时间",published),
+            ("系列",series),("阅读状态",status),("语言",language),
+            ("评分",rating==0 ? "":"\(rating)/5")
+        ]
+        return (source + descriptive).filter{!$0.1.isEmpty}
     }
     func validate()throws {
         guard (0...5).contains(rating),rows.allSatisfy({$0.1.utf8.count<=65536}) else{throw BookError.limit("book details")}
