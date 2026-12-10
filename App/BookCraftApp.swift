@@ -167,7 +167,7 @@ struct BookPageStyle:ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduced
     @Environment(\.bookEditorActive) private var editorActive
     @ViewBuilder func body(content:Content)->some View {
-        let base=content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(root && !editorActive ? .automatic:.hidden,for:.tabBar)
+        let base=content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(root && !editorActive ? .automatic:.hidden,for:.tabBar).background{if root{NativeTabBehaviorSync(minimize:model.preferences.minimizeTabsOnScroll==true).frame(width:0,height:0).allowsHitTesting(false)}}
         if reduced || model.preferences.blurWorkbenchHeader==false {
             base.toolbarBackground(Color(uiColor:.systemBackground),for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
         }else{
@@ -179,6 +179,26 @@ struct BookPageStyle:ViewModifier {
             }
             #else
             base.toolbarBackground(.regularMaterial,for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
+            #endif
+        }
+    }
+}
+/// Keep the actual native controller in sync when the preference changes.
+private struct NativeTabBehaviorSync:UIViewControllerRepresentable{
+    let minimize:Bool
+    func makeUIViewController(context:Context)->Controller{let controller=Controller();controller.minimize=minimize;return controller}
+    func updateUIViewController(_ controller:Controller,context:Context){controller.minimize=minimize;controller.apply()}
+    final class Controller:UIViewController{
+        var minimize=false
+        override func loadView(){let v=UIView();v.isUserInteractionEnabled=false;v.backgroundColor = .clear;view=v}
+        override func viewDidAppear(_ animated:Bool){super.viewDidAppear(animated);apply()}
+        override func didMove(toParent parent:UIViewController?){super.didMove(toParent:parent);apply()}
+        func apply(){
+            #if compiler(>=6.2)
+            if #available(iOS 26.0,*),let tab=tabBarController{
+                let value:UITabBarController.MinimizeBehavior=minimize ? .onScrollDown:.never
+                if tab.tabBarMinimizeBehavior != value{tab.tabBarMinimizeBehavior=value}
+            }
             #endif
         }
     }
@@ -396,7 +416,6 @@ struct RootView:View {
         Task{defer{if access{url.stopAccessingSecurityScopedResource()}};if let d=await model.importFile(url){open(ProjectSummary(d))}}
     }
     var body:some View {
-        ZStack {
         TabView(selection:Binding(get:{tab},set:chooseTab)) {
             NavigationStack {
                 List {
@@ -423,7 +442,7 @@ struct RootView:View {
             NavigationStack{TemplateHome(model:model)}.tabItem{Label("模板",systemImage:"rectangle.on.rectangle")}.tag(2)
             NavigationStack{SettingsHome(model:model)}.tabItem{Label("设置",systemImage:"gearshape")}.tag(3)
         }.bookTabBehavior(minimize:model.preferences.minimizeTabsOnScroll==true)
-        }.task {
+        .task {
             await model.refresh();await model.queue.initialize()
             if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {
                 let passed=await model.diagnosticImport()
