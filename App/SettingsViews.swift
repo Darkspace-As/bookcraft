@@ -38,7 +38,7 @@ struct SettingsHome:View {
         Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
         Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","英文断词和默认排版")}}
         Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{UsageGuideView()}label:{MenuRow("使用说明","book")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
-    }.bookPage("设置")}
+    }.bookPage("设置",root:true)}
 }
 struct AppearanceSettings:View {
     @Bindable var model:Workspace
