@@ -185,8 +185,9 @@ struct FrontBlockCodeEditor:View{
                 TextEditor(text:$code).font(.system(.caption,design:.monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight:240)
                 Text("修改文字字段、字体、颜色、布局、图片 Base64 或组件类型。仅解析数据，不执行 JavaScript。").font(.caption).foregroundStyle(.secondary)
                 if let error{Text(error).foregroundStyle(.red).font(.caption)}
+                if initialized && candidate==nil{Text("代码暂时无效，预览保留已应用的组件。").foregroundStyle(.secondary).font(.caption)}
                 Button("还原当前组件代码"){load()}
-                Button("应用代码"){apply()}
+                Button("应用代码"){apply()}.disabled(candidate==nil)
             }
         }
     }.bookPage("代码自定义").task{if !initialized{load();initialized=true}}}
