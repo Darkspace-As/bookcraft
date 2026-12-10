@@ -104,7 +104,7 @@ struct ParagraphEditor:View {
 }
 struct CSSResourceEditor:View {
     let context:EditContext;let book:Book;let path:String;@State private var css="";@State private var originalCSS="";@State private var loaded=false;@Environment(\.dismiss) private var dismiss
-    var body:some View {VStack(alignment:.leading){;TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").guardUnapplied(loaded && css != originalCSS).toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;originalCSS=value;loaded=true}} }
+    var body:some View {VStack(alignment:.leading){TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").guardUnapplied(loaded && css != originalCSS).toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;originalCSS=value;loaded=true}} }
 }
 struct ImageResourceEditor:View {
     let context:EditContext;let path:String;@State private var importing=false;@Environment(\.dismiss) private var dismiss

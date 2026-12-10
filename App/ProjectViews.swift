@@ -152,7 +152,7 @@ struct TextEditorPage:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var text:String?;@State private var edited="";@State private var resetPlan=false
     var body:some View {
-        Group {if let text {if text.utf8.count>500_000 {ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请在内容管理中使用章节分块编辑。"))}else{VStack(alignment:.leading){;TextEditor(text:$edited).padding(8)}.toolbar{Button("应用"){if draft.plan != nil{resetPlan=true}else{apply()}}.disabled(edited==text || edited.utf8.count>500_000)}}}else{ContentUnavailableView("正文尚未载入",systemImage:"doc.text")}}
+        Group {if let text {if text.utf8.count>500_000 {ContentUnavailableView("文本较长",systemImage:"doc.text",description:Text("请在内容管理中使用章节分块编辑。"))}else{VStack(alignment:.leading){TextEditor(text:$edited).padding(8)}.toolbar{Button("应用"){if draft.plan != nil{resetPlan=true}else{apply()}}.disabled(edited==text || edited.utf8.count>500_000)}}}else{ContentUnavailableView("正文尚未载入",systemImage:"doc.text")}}
         .bookPage("原始正文编辑").guardUnapplied(text.map{$0 != edited} ?? false).task{if text==nil {let d=draft;if let value=await model.work({try $0.editableText(d)}){text=value;edited=value}}}
         .confirmationDialog("修改原始正文将清除已确认的整理方案，需重新生成变更预览。",isPresented:$resetPlan,titleVisibility:.visible){Button("应用并清除整理方案",role:.destructive){apply()};Button("取消",role:.cancel){}}
     }
