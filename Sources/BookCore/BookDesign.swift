@@ -140,6 +140,9 @@ public struct FrontPage: Codable, Sendable {
     public var pageID:UUID? = nil
     public var blocks:[FrontBlock]? = nil
     public var horizontalPadding:Double? = nil
+    public var paddingTop:Double? = nil,paddingBottom:Double? = nil,paddingLeft:Double? = nil,paddingRight:Double? = nil
+    public var backgroundImage:Data? = nil
+    public var backgroundFit:FrontImageFit? = nil
     public var components: [FrontComponent]? = nil
     public var verticalPadding: Double? = nil
     public var componentSpacing: Double? = nil
