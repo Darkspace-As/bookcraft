@@ -19,6 +19,8 @@ public struct AutomationOptions: Codable, Sendable {
     public var confirmChanges = false
     public var allowLossy = false
     public var confirmFont = false
+    public var preserveBookCover:Bool? = nil
+    public var matchedCovers:[String:Data]? = nil
     public init() {}
 }
 public struct AutomationJob: Codable, Sendable, Identifiable {
@@ -107,6 +109,9 @@ public actor AutomationQueue {
     public func enqueue(_ inputs:[JobInput], template:TemplateRevision?=nil, options:AutomationOptions=AutomationOptions()) throws -> AutomationBatch {
         guard !inputs.isEmpty,inputs.count<=50,template?.kind == .complete || template==nil else { throw BookError.invalid("batch input/template") }
         if let recipe=template?.recipe { try TemplateEngine.validate(recipe) }
+        if let covers=options.matchedCovers{
+            guard covers.count<=50,covers.values.reduce(0,{$0+$1.count})<=16*1024*1024,covers.values.allSatisfy(FrontPageRenderer.acceptsImage) else{throw BookError.limit("matched covers")}
+        }
         if template?.recipe.design?.fontData != nil && !options.confirmFont { throw BookError.invalid("confirm font rights") }
         let id=UUID(), base=folder(id);try fm.createDirectory(at:base,withIntermediateDirectories:true)
         var b=AutomationBatch(id:id,created:Date(),template:template,options:options,jobs:[]); var total=0
@@ -210,6 +215,17 @@ public actor AutomationQueue {
             if let template {let applied=try TemplateEngine.prepare(template,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
                 if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
+            // Preserve each book's own cover rather than copying a template's unrelated cover.
+            if options.preserveBookCover==true{
+                d.design?.coverImage=draft.design?.coverImage
+                if try store.coverData(draft)==nil{
+                    let keys=[Self.coverKey(draft.title),Self.coverKey((draft.filename as NSString).deletingPathExtension)]
+                    let matches=keys.compactMap{options.matchedCovers?[$0]}
+                    if let cover=matches.first, matches.allSatisfy({$0==cover}){
+                        var design=d.design ?? BookDesign();design.coverImage=cover;d.design=design
+                    }else if !matches.isEmpty{j.warnings.append("Multiple different matching cover images; no replacement applied.")}
+                }
+            }
             try Task.checkCancellation()
             let format=options.output ?? d.preferredOutput ?? .epub
             if format == .txt && d.format == "epub" && !options.allowLossy {throw BookError.lossyConversion}
@@ -235,6 +251,9 @@ public actor AutomationQueue {
         } catch is CancellationError{try? fm.removeItem(at:out);j.status = .cancelled;j.error=nil;j.outputName=nil;j.outputDigest=nil}
         catch {try? fm.removeItem(at:out);j.status = .failed;j.error=message(error);j.outputName=nil;j.outputDigest=nil}
         return j
+    }
+    public static func coverKey(_ name:String)->String{
+        name.trimmingCharacters(in:.whitespacesAndNewlines).precomposedStringWithCanonicalMapping.lowercased()
     }
     static func outputName(_ title:String,format:BookFormat)->String {
         var name=String(title.prefix(40)).unicodeScalars.map{CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_":String($0)}.joined().trimmingCharacters(in:.whitespacesAndNewlines)
