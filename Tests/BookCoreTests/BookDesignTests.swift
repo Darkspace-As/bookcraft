@@ -185,4 +185,47 @@ final class BookDesignTests:XCTestCase {
         }
     }
 
+    func testTwoEditableTitlePagePresets()throws{
+        var details=BookDetails();details.category="轻小说";details.listedDate="2026.01.07";details.serialStatus="连载"
+        let context=FrontPageContext(title:"测试 & 书",author:"作者甲",details:details,wordCount:320000,cover:png)
+        for (page,brand) in [(FrontPage.qidianPreset(),"起点读书"),(.qimaoPreset(),"七猫小说")]{
+            let html=try FrontPageRenderer.preview(page,context:context)
+            XCTAssertTrue(html.contains(brand))
+            XCTAssertTrue(html.contains("测试 &amp; 书"))
+            XCTAssertTrue(html.contains("作者甲"))
+            XCTAssertTrue(html.contains("轻小说"))
+            XCTAssertTrue(html.contains("2026.01.07"))
+            XCTAssertTrue(html.contains("32.0"))
+            XCTAssertTrue(html.contains("data:image/png;base64,"))
+            let decoded=try JSONDecoder().decode(FrontPage.self,from:JSONEncoder().encode(page))
+            XCTAssertEqual(decoded.blocks?.map(\.id),page.blocks?.map(\.id))
+        }
+    }
+    func testComponentCodeAndStyleValidation()throws{
+        let original=FrontBlock(.text,value:FrontValue(.title))
+        var block=original;block.id=UUID();block.color="#123456";block.padding=1;block.placement = .left
+        block.lineHeight=2;block.letterSpacing=0.2;block.fontFamily="PingFang SC"
+        let code=try FrontPageRenderer.componentCode(block)
+        let restored=try FrontPageRenderer.component(from:code,replacing:original)
+        XCTAssertEqual(restored.id,original.id);XCTAssertEqual(restored.color,"#123456")
+        XCTAssertEqual(restored.lineHeight,2)
+        block.fontFamily="x;display:none";XCTAssertThrowsError(try FrontPageRenderer.component(from:FrontPageRenderer.componentCode(block),replacing:original))
+        block.fontFamily=nil;block.ruleThickness=100;XCTAssertThrowsError(try FrontPageRenderer.component(from:FrontPageRenderer.componentCode(block),replacing:original))
+    }
+    func testBackgroundCoverAndCustomRuleExport()throws{
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"自定义")
+        var p=FrontPage.qidianPreset(),d=BookDesign()
+        p.backgroundImage=png;p.backgroundFit = .contain;p.paddingTop=3;p.paddingLeft=7
+        var cover=FrontBlock.make(.cover);cover.image=png
+        var line=FrontBlock.make(.divider);line.rule = .double;line.ruleThickness=4
+        p.blocks=[cover,line];d.frontPages=[p]
+        let preview=try FrontPageRenderer.preview(p,context:FrontPageContext(title:"自定义",author:""))
+        XCTAssertTrue(preview.contains("background-image:url('data:image/png;base64,"))
+        XCTAssertTrue(preview.contains("4.0px double"))
+        let parsed=try BookEngine.parse(BookEngine.export(book,as:.epub,design:d),format:.epub)
+        let html=String(decoding:try XCTUnwrap(parsed.resources.first{$0.key.hasSuffix("/front-1.xhtml")}?.value),as:UTF8.self)
+        XCTAssertTrue(html.contains("background-image:url('front-image-"))
+        XCTAssertEqual(parsed.resourcePaths.filter{$0.contains("/front-image-")}.count,1)
+        p.backgroundImage=Data([0,1,2]);XCTAssertThrowsError(try FrontPageRenderer.preview(p,context:FrontPageContext(title:"书",author:"")))
+    }
 }
