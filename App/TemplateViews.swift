@@ -11,13 +11,13 @@ struct TemplateHome:View {
     @State private var catalog=TemplateCatalog()
     var body:some View {List {
         Section{
-            NavigationLink{DefaultTemplateView(model:model)}label:{PrimaryMenuRow("默认模板","checkmark.seal","选择常用制作模板")}
-            NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack","创建和管理完整制作模板")}
+            NavigationLink{DefaultTemplateView(model:model)}label:{PrimaryMenuRow("默认模板","checkmark.seal")}
+            NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack")}
             NavigationLink{List{ForEach(TemplateKind.selectableChildren,id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.bookPage("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack")}
-            NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down","从文件导入模板包")}
+            NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down")}
 
         }
-        Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder","集中管理图片、字体和 CSS")}}
+        Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder")}}
     }.bookPage("模板")}
 
 }
@@ -116,10 +116,11 @@ struct SubtemplateSelection:View{
             Button{
                 var next=TemplateEngine.merge(recipe,entry.recipe,kind:kind)
                 var names=recipe.componentNames ?? [:];names[kind.rawValue]=entry.name;next.componentNames=names
+                var ids=recipe.componentIDs ?? [:];ids[kind.rawValue]=entry.id;next.componentIDs=ids
                 recipe=next;dismiss()
-            }label:{HStack{Text(entry.name).foregroundStyle(.primary);Spacer();if recipe.componentNames?[kind.rawValue]==entry.name{Image(systemName:"checkmark").foregroundStyle(.tint)}}.contentShape(Rectangle())}.buttonStyle(.borderless)
+            }label:{HStack{Text(entry.name).foregroundStyle(.primary);Spacer();if recipe.componentIDs?[kind.rawValue]==entry.id{Image(systemName:"checkmark").foregroundStyle(.tint)}}.contentShape(Rectangle())}.buttonStyle(.borderless)
         }
-        Button("取消组合（保留当前配置）"){var names=recipe.componentNames ?? [:];names[kind.rawValue]=nil;recipe.componentNames=names;dismiss()}.disabled(recipe.componentNames?[kind.rawValue]==nil)
+        Button("取消组合（保留当前配置）"){var names=recipe.componentNames ?? [:];names[kind.rawValue]=nil;recipe.componentNames=names;recipe.componentIDs?[kind.rawValue]=nil;dismiss()}.disabled(recipe.componentNames?[kind.rawValue]==nil)
     }.bookPage(kind.label).onAppear{Task{await reload()}}}
     func reload()async{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){entries=c.latest.filter{$0.kind==kind};loaded=true}}
 }
