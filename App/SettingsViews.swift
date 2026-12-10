@@ -37,7 +37,7 @@ struct SettingsHome:View {
     var body:some View{List {
         Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
         Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","英文断词和默认排版")}}
-        Section{NavigationLink{PermissionsSettings(model:model)}label:{PrimaryMenuRow("权限与说明","lock.shield","文件访问、字体授权与隐私")};NavigationLink{AboutSettings()}label:{PrimaryMenuRow("关于书匠","info.circle","版本、帮助与项目资料")};NavigationLink{List{NavigationLink{ActivityLogView(model:model)}label:{MenuRow("故障诊断与日志","doc.text.magnifyingglass")};Text("仅在遇到无法解决的故障时使用。").font(.caption).foregroundStyle(.secondary)}.bookPage("高级支持")}label:{MenuRow("高级支持","questionmark.circle")}}
+        Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{UsageGuideView()}label:{MenuRow("使用说明","book")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
     }.bookPage("设置")}
 }
 struct AppearanceSettings:View {
@@ -152,16 +152,42 @@ struct CustomIconView:View {
     }
 }
 struct AboutSettings:View {
-    var body:some View{List{LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.6");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "106");Link("使用说明",destination:URL(string:"https://github.com/Darkspace-As/bookcraft/blob/main/docs/USER_GUIDE.md")!);Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.bookPage("关于书匠")}
+    let model:Workspace
+    var body:some View{List{NavigationLink{ActivityLogView(model:model)}label:{MenuRow("日志","doc.text.magnifyingglass")};LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.6");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "106");NavigationLink("使用说明"){UsageGuideView()};Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.bookPage("关于书匠")}
+}
+struct UsageGuideView:View{
+    var body:some View{List{
+        NavigationLink("组件代码自定义"){ScrollView{
+            VStack(alignment:.leading,spacing:14){
+                Text("进入扉页 → 自定义组件 → 选择组件 → 高级 → 代码自定义。").font(.body)
+                Text("编辑器提供完整 JSON；仅修改需要的字段，保留其他字段，点击应用代码。修改后实时预览。").font(.body)
+                Text("字段示例").font(.headline)
+                Text("name：组件名称\nkind：text / cover / image / grid / divider / spacer / keyValue / seal\nvalue.field：title、author、category、listedDate、wordCount、custom 等\nvalue.text：自定义文字\nsize：字号（em）\nfontFamily：阅读器可用字体名\nweight：100–900\ncolor / fill：#RRGGBB\nalignment / placement：left / center / right\nwidth：百分比\n top / bottom / left / right / padding：em\nlineHeight / letterSpacing：行高和字距\nrule：solid / dashed / dotted / double / wave\nruleThickness：线宽\nimage：PNG/JPEG Base64").font(.system(.caption,design:.monospaced)).textSelection(.enabled)
+                Text("例如将 size 改为 1.5、color 改为 #252525。图片也可以直接通过界面导入，不必手写 Base64。代码为数据定义，不执行脚本。")
+                Text("字体可用性与分页取决于阅读器；不保证像素一致。").foregroundStyle(.secondary)
+            }.padding()
+        }.bookPage("组件代码自定义")}
+        NavigationLink("模板与组合"){ScrollView{Text("完整模板可以组合子模板，也可以直接修改配置。选择子模板后复制该版本的配置，后续子模板更新不会改动已经保存的完整模板。\n\n正文排版可选择仅覆盖已设置字段或整组替换。完整模板应用到项目时会替换相应设计和整理配置。子模板只修改对应类别。\n\n旧版文字变量：{{title}}、{{author}}、{{wordCount}}、{{edition}}。组件式扉页请优先使用字段绑定。\n\n流式 EPUB 的分页与页眉页脚由阅读器控制。").padding()}.bookPage("模板与组合")}
+        NavigationLink("文件与封面"){ScrollView{Text("通过系统文件选择器导入模板 JSON、图片、字体和其他文件。封面可以从相册、文件、资源库或书库提取；批量任务按每本书保留原封面或匹配本地同名图片。原书不会被覆盖。").padding()}.bookPage("文件与封面")}
+    }.bookPage("使用说明")}
 }
 struct AssetLibraryView:View {
     let model:Workspace
     @State private var assets:[LocalAsset]=[]
-    @State private var importing=false
+    @State private var status=""
     var body:some View{List{
-        Section{Button("导入文件",systemImage:"plus"){importing=true}}
+        Section{Button("导入文件",systemImage:"plus"){model.chooseFiles(types:[.data,.item],multiple:true,origin:"资源库"){importFiles($0)}}.disabled(model.pickerActive)}
+        if !status.isEmpty{Text(status).font(.caption).foregroundStyle(.secondary)}
         Section{ForEach(LocalAssetKind.allCases,id:\.self){kind in NavigationLink{AssetCategoryView(model:model,kind:kind)}label:{MenuRow(kind.label,kind == .image ? "photo":kind == .font ? "textformat":kind == .css ? "curlybraces":"folder", "\(assets.filter{$0.kind==kind}.count) 个")}}}
-    }.bookPage("导入文件管理").onAppear{refresh()}.fileImporter(isPresented:$importing,allowedContentTypes:[.item],allowsMultipleSelection:true){result in do{let urls=try result.get();let scopes=urls.map{$0.startAccessingSecurityScopedResource()};Task{defer{for (i,url) in urls.enumerated() where scopes[i]{url.stopAccessingSecurityScopedResource()}};let store=model.assets;for url in urls.prefix(50){_ = await model.work{_ in try store.add(url)}};refresh()}}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}}
+    }.bookPage("导入文件管理").onAppear{refresh()}}
+    func importFiles(_ urls:[URL]){
+        let scopes=urls.map{$0.startAccessingSecurityScopedResource()},store=model.assets
+        Task{defer{for (i,url) in urls.enumerated() where scopes[i]{url.stopAccessingSecurityScopedResource()}}
+            var count=0
+            for url in urls.prefix(50){if await model.work(queueIfBusy:true,{_ in try store.add(url)}) != nil{count+=1}}
+            refresh();status="已导入 \(count) / \(min(50,urls.count)) 个文件"
+        }
+    }
     func refresh(){do{assets=try model.assets.list()}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}
 }
 struct AssetCategoryView:View {
