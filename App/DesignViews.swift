@@ -25,7 +25,7 @@ struct FrontPagesView:View {
             if validIDs{
                 ForEach(pages,id:\.pageID){p in
                     if let id=p.pageID{
-                        NavigationLink{FrontPageForm(page:Binding(get:{pages.first{$0.pageID==id} ?? p},set:{v in var a=pages;if let index=a.firstIndex(where:{$0.pageID==id}){a[index]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "经典布局")}
+                        NavigationLink{FrontPageForm(page:Binding(get:{pages.first{$0.pageID==id} ?? p},set:{v in var a=pages;if let index=a.firstIndex(where:{$0.pageID==id}){a[index]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "旧版扉页 · 打开后转为组件")}
                     }
                 }.onDelete{var a=pages;a.remove(atOffsets:$0);design.frontPages=a}.onMove{var a=pages;a.move(fromOffsets:$0,toOffset:$1);design.frontPages=a}
             }else{ProgressView("迁移页面标识")}
@@ -115,7 +115,18 @@ struct FrontBlockList:View {
                 Button("复制组件"){guard blocks.count<32,let i=blocks.firstIndex(where:{$0.id==b.id})else{return};var a=blocks,c=b;c.id=UUID();a.insert(c,at:i+1);page.blocks=a}.disabled(blocks.count>=32)
             }}.onDelete{var a=blocks;a.remove(atOffsets:$0);page.blocks=a}.onMove{var a=blocks;a.move(fromOffsets:$0,toOffset:$1);page.blocks=a}
         }
-        NavigationLink{List(FrontBlockKind.allCases,id:\.self){k in Button{guard blocks.count<32 else{return};page.blocks=blocks+[.make(k)]}label:{MenuRow(k.label,"plus")}.disabled(blocks.count>=32)}.bookPage("添加组件")}label:{MenuRow("添加组件","plus","文字、图片、网格及分隔线")}.disabled(blocks.count>=32)
+        NavigationLink{List{
+            Section("书籍资料组件"){
+                ForEach(FrontField.allCases.filter{$0 != .custom},id:\.self){field in
+                    Button{guard blocks.count<32 else{return};var item=FrontBlock(.text,name:field.label,value:FrontValue(field));if field == .title{item.size=1.5;item.weight=700};page.blocks=blocks+[item]}label:{MenuRow(field.label,"plus")}.disabled(blocks.count>=32)
+                }
+            }
+            Section("通用组件"){
+                ForEach(FrontBlockKind.allCases,id:\.self){k in
+                    Button{guard blocks.count<32 else{return};page.blocks=blocks+[.make(k)]}label:{MenuRow(k.label,"plus")}.disabled(blocks.count>=32)
+                }
+            }
+        }.bookPage("添加组件")}label:{MenuRow("添加组件","plus","书名、作者、字数、文字、图片及分割线")}.disabled(blocks.count>=32)
     }}.bookPage("组件管理").toolbar{EditButton()}}
 }
 struct FrontBlockEditor:View {
@@ -128,12 +139,12 @@ struct FrontBlockEditor:View {
     var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);Form{
         Section("组件"){TextField("名称",text:$block.name);Toggle("显示组件",isOn:$block.enabled)}
         switch block.kind{
-        case .text,.keyValue,.seal:NavigationLink{FrontValueForm(value:$block.value)}label:{MenuRow("内容绑定","text.cursor",block.value.field.label)};if block.kind == .keyValue{NavigationLink("附加文字"){FrontValueForm(value:$block.secondary)}}
+        case .text,.keyValue,.seal:NavigationLink{FrontValueForm(value:$block.value,page:$page,context:context)}label:{MenuRow("内容绑定","text.cursor",block.value.field.label)};if [.text,.keyValue,.seal].contains(block.kind){NavigationLink("附加文字"){FrontValueForm(value:$block.secondary,page:$page,context:context)}}
         case .cover,.image:
             Section("图片"){
                 if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){importing=true};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)
                 if block.kind == .cover{Text("不指定图片时使用当前书籍的封面。").font(.caption).foregroundStyle(.secondary)}
-                NavigationLink("图片替代文字"){FrontValueForm(value:$block.value)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow);NumberSetting(title:"固定高度 (em)",value:$block.imageHeight,fallback:10,range:1...40,step:0.5);Button("使用原图比例"){block.imageHeight=nil};Picker("图片适配",selection:Binding(get:{block.imageFit ?? .contain},set:{block.imageFit=$0})){ForEach(FrontImageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}}
+                NavigationLink("图片替代文字"){FrontValueForm(value:$block.value,page:$page,context:context)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow);NumberSetting(title:"固定高度 (em)",value:$block.imageHeight,fallback:10,range:1...40,step:0.5);Button("使用原图比例"){block.imageHeight=nil};Picker("图片适配",selection:Binding(get:{block.imageFit ?? .contain},set:{block.imageFit=$0})){ForEach(FrontImageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}}
             }
         case .grid:Stepper("列数：\(block.columns)",value:$block.columns,in:2...4);NavigationLink{FrontGridItemsView(items:$block.items,page:$page,context:context)}label:{MenuRow("网格项目","square.grid.2x2","\(block.items.count) 项")};number("副标题字号",$block.secondarySize,0.5...2,0.05);FrontColorSetting(title:"副标题颜色",value:$block.secondaryColor,fallback:"#666666")
         case .divider:Picker("线条",selection:$block.rule){Text("实线").tag(FrontRule.solid);Text("虚线").tag(FrontRule.dashed);Text("点线").tag(FrontRule.dotted);Text("双线").tag(FrontRule.double);Text("波浪线").tag(FrontRule.wave)};NumberSetting(title:"线条粗细",value:$block.ruleThickness,fallback:1,range:0.5...12,step:0.5)
@@ -191,7 +202,17 @@ struct FrontBlockCodeEditor:View{
 }
 struct FrontValueForm:View {
     @Binding var value:FrontValue
-    var body:some View{Form{Picker("数据来源",selection:$value.field){ForEach(FrontField.allCases,id:\.self){Text($0.label).tag($0)}};if value.field == .custom{TextEditor(text:$value.text).frame(minHeight:120)}else{TextField("字段为空时显示",text:$value.fallback)};TextField("前缀",text:$value.prefix);TextField("后缀",text:$value.suffix)}.bookPage("内容绑定")}
+    @Binding var page:FrontPage
+    var context:FrontPageContext?
+    var body:some View{VStack(spacing:0){
+        FrontLivePreview(page:page,context:context)
+        Form{
+            Picker("数据来源",selection:$value.field){ForEach(FrontField.allCases,id:\.self){Text($0.label).tag($0)}}
+            if value.field == .custom{TextEditor(text:$value.text).frame(minHeight:120)}
+            else{TextField("字段为空时显示",text:$value.fallback)}
+            TextField("前缀",text:$value.prefix);TextField("后缀",text:$value.suffix)
+        }
+    }.bookPage("内容绑定")}
 }
 struct FrontGridItemsView:View {
     @Binding var items:[FrontGridItem]
@@ -208,8 +229,8 @@ struct FrontGridItemEditor:View{
     @Binding var page:FrontPage
     var context:FrontPageContext?
     var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);Form{
-        NavigationLink("主值"){FrontValueForm(value:$item.value)}
-        NavigationLink("副标题"){FrontValueForm(value:$item.caption)}
+        NavigationLink("主值"){FrontValueForm(value:$item.value,page:$page,context:context)}
+        NavigationLink("副标题"){FrontValueForm(value:$item.caption,page:$page,context:context)}
         NumberSetting(title:"主值字号",value:$item.size,fallback:1,range:0.5...3,step:0.05)
         NumberSetting(title:"副标题字号",value:$item.captionSize,fallback:0.75,range:0.5...2,step:0.05)
         NumberSetting(title:"主副标题间距",value:$item.gap,fallback:0,range:0...4,step:0.1)
