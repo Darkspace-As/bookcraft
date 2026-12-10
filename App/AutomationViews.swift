@@ -3,7 +3,6 @@ import UIKit
 import PhotosUI
 import UniformTypeIdentifiers
 import Observation
-import UniformTypeIdentifiers
 import BookCore
 
 @MainActor @Observable final class QueueWorkspace {
@@ -34,45 +33,86 @@ import BookCore
     func reportURL(_ id:UUID) async -> URL? {do{return try await engine.reportFile(id)}catch{self.error=UserFacingError.message(error);return nil}}
 }
 
-struct AutomationHome:View {
+struct AutomationHome:View{
     let model:Workspace
-    var body:some View { List {
-        Section("新建任务") {NavigationLink {AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack","多选文件或书库项目")};NavigationLink {AutomationSetup(model:model,single:true)}label:{MenuRow("一键排版","wand.and.stars","使用默认或指定模板")};NavigationLink {AutomationSchemesView(model:model)}label:{MenuRow("自动化方案","slider.horizontal.3","保存常用模板与格式")}}
-        Section("历史任务") {if model.queue.batches.isEmpty {Text("还没有任务").foregroundStyle(.secondary)};ForEach(model.queue.batches){b in NavigationLink {BatchDetail(model:model,id:b.id)}label:{MenuRow(b.template?.name ?? "原配置转换","tray.full","\(b.completed)/\(b.jobs.count) 成品 · \(b.created.formatted(date:.abbreviated,time:.shortened))")}}}
-    }.bookPage("批量任务").task{await model.queue.initialize();await model.queue.refresh()} }
+    var body:some View{List{
+        NavigationLink{AutomationSetup(model:model,single:true)}label:{MenuRow("单本转换","book")}
+        NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack")}
+        NavigationLink{TaskHistoryView(model:model)}label:{MenuRow("历史任务","clock.arrow.circlepath")}
+    }.bookPage("转换")}
 }
-struct AutomationSchemesView:View {
+struct AutomationSetup:View{
     let model:Workspace
-    var body:some View {List{Section{NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("新建方案","plus","选择模板和输出格式后保存")}};Section("我的方案"){ForEach(model.queue.schemes){scheme in NavigationLink{AutomationSetup(model:model,single:false,scheme:scheme)}label:{MenuRow(scheme.name,"slider.horizontal.3",scheme.output?.rawValue.uppercased() ?? "按模板输出")}.swipeActions{Button("删除",role:.destructive){Task{await model.queue.removeScheme(scheme.id)}}}}}}.bookPage("自动化方案").task{await model.queue.initialize();await model.queue.refresh()}}
-}
-struct AutomationSetup:View {
-    let model:Workspace;let single:Bool;var scheme:AutomationScheme?=nil
-    @State private var stagingDirectory:URL?;@State private var files:[URL]=[];@State private var projects=Set<UUID>();@State private var templates:[TemplateRevision]=[];@State private var selection:UUID?=nil
-    @State private var options=AutomationOptions();@State private var encoding:TextEncoding?=nil;@State private var initialized=false;@State private var staging=false;@State private var createdID:UUID?=nil;@State private var showBatch=false;@State private var schemeName=""
-    var count:Int{files.count+projects.count}
-    var body:some View {Form{
-        Section("输入") {Button("选择文件",systemImage:"folder"){model.chooseBooks(multiple:!single,origin:single ? "一键排版":"批量转换"){receiveFiles($0)}};NavigationLink{List{ForEach(model.projects){d in Button{toggle(d.id)}label:{HStack{Text(d.title);Spacer();if projects.contains(d.id){Image(systemName:"checkmark.circle.fill")}}}}}.bookPage("选择书库项目")}label:{MenuRow("书库项目","books.vertical","已选 \(projects.count) 本")};if !files.isEmpty {ForEach(Array(files.enumerated()),id:\.offset){_,url in Text(url.lastPathComponent).font(.caption)};Button("清空文件"){files=[]}};LabeledContent("总数",value:"\(count)")}
-        Section("处理方案"){Picker("完整模板",selection:$selection){Text("保留项目配置 / 无模板").tag(nil as UUID?);ForEach(templates){t in Text(t.name).tag(Optional(t.id))}};NavigationLink{Form{Picker("输出格式",selection:$options.output){Text("按模板 / 默认 EPUB").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))};Picker("TXT 编码",selection:$encoding){Text("自动识别").tag(nil as TextEncoding?);ForEach(TextEncoding.allCases,id:\.rawValue){Text($0.rawValue).tag(Optional($0))}}}.bookPage("格式与编码")}label:{MenuRow("输出与编码","doc.badge.gearshape",options.output?.rawValue.uppercased() ?? "自动")};NavigationLink{Form{Toggle("预先确认模板的文本修改",isOn:$options.confirmChanges);Toggle("允许 EPUB 转 TXT 丢失样式资源",isOn:$options.allowLossy);Toggle("确认字体嵌入授权",isOn:$options.confirmFont);Text("默认不预先同意。需要确认的文本任务将暂停等待审阅；不支持的操作记录为失败。") .font(.caption)}.bookPage("安全与确认")}label:{MenuRow("处理权限","checkmark.shield")}}
+    let single:Bool
+    @State private var projects=Set<UUID>()
+    @State private var templates:[TemplateRevision]=[]
+    @State private var selection:UUID?=nil
+    @State private var options=AutomationOptions()
+    @State private var initialized=false
+    @State private var staging=false
+    @State private var createdID:UUID?
+    @State private var showBatch=false
+    var count:Int{projects.count}
+    var body:some View{Form{
+        Section("输入"){
+            NavigationLink{ConversionProjectPicker(model:model,single:single,projects:$projects)}label:{
+                HStack{MenuRow("输入项目","books.vertical");Text("\(count) 本").foregroundStyle(.secondary).monospacedDigit()}
+            }
+        }
+        Section{
+            NavigationLink{ConversionTemplatePicker(templates:templates,selection:$selection)}label:{
+                HStack{MenuRow("完整模板","rectangle.stack");Text(templates.first{$0.id==selection}?.name ?? "不使用").foregroundStyle(.secondary).lineLimit(1)}
+            }
+        }
+        Section("处理方案"){
+            NavigationLink{Form{
+                Picker("输出格式",selection:$options.output){Text("按模板 / 默认 EPUB").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}
+            }.bookPage("输出格式")}label:{HStack{MenuRow("输出格式","doc.badge.gearshape");Text(options.output?.rawValue.uppercased() ?? "自动").foregroundStyle(.secondary)}}
+            NavigationLink{Form{
+                Toggle("预先确认模板的文本修改",isOn:$options.confirmChanges)
+                Toggle("允许 EPUB 转 TXT 丢失样式资源",isOn:$options.allowLossy)
+                Toggle("确认字体嵌入授权",isOn:$options.confirmFont)
+            }.bookPage("安全与确认")}label:{MenuRow("处理权限","checkmark.shield")}
+        }
         Section("封面"){
             Toggle("保留每本书原封面",isOn:Binding(get:{options.preserveBookCover ?? true},set:{options.preserveBookCover=$0}))
-            NavigationLink{BatchCoverLibrary(model:model,covers:Binding(get:{options.matchedCovers ?? [:]},set:{options.matchedCovers=$0;options.preserveBookCover=true}))}label:{MenuRow("封面自动匹配","photo", "\(options.matchedCovers?.count ?? 0) 张")}
+            NavigationLink{BatchCoverLibrary(model:model,covers:Binding(get:{options.matchedCovers ?? [:]},set:{options.matchedCovers=$0;options.preserveBookCover=true}))}label:{HStack{MenuRow("封面自动匹配","photo");Text("\(options.matchedCovers?.count ?? 0) 张").foregroundStyle(.secondary)}}
         }
-        Section("保存常用方案"){TextField("方案名称",text:$schemeName);Button("保存方案"){let n=schemeName,id=selection,f=options.output;Task{await model.queue.saveScheme(n,template:id,output:f);schemeName=""}}.disabled(schemeName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
-        Section{Button(single ? "开始一键排版":"创建并开始批量任务",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized);Text("任务建立时复制输入并冻结模板；暂停、取消在当前书处理完毕后生效。原文件不修改。") .font(.caption).foregroundStyle(.secondary)}
-    }.bookPage(single ? "一键排版":"批量配置").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
-    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};if let scheme{if let id=scheme.templateID,!templates.contains(where:{$0.id==id}){model.queue.error="方案引用的模板已删除，请重新选择。"};selection=templates.contains(where:{$0.id==scheme.templateID}) ? scheme.templateID:nil;options.output=scheme.output}else{selection=c.defaultID};encoding=model.encoding;options.preserveBookCover=true;initialized=true}catch{model.queue.error=String(describing:error)}}
-    .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}} }
-    func receiveFiles(_ urls:[URL]){
-        guard urls.allSatisfy({["txt","epub"].contains($0.pathExtension.lowercased())}) else{model.error="请选择 TXT 或 EPUB 文件";return}
-        guard (single ? urls.count : files.count+projects.count+urls.count)<=50 else{model.error="每批最多 50 本";return}
-        let scopes=urls.map{$0.startAccessingSecurityScopedResource()};staging=true
-        let dir=stagingDirectory ?? FileManager.default.temporaryDirectory.appendingPathComponent("BookCraft-Import-"+UUID().uuidString,isDirectory:true);stagingDirectory=dir
-        Task{defer{staging=false;for (i,url) in urls.enumerated() where scopes[i]{url.stopAccessingSecurityScopedResource()}}
-            if let copies=await model.work({_ in var total=0;var output=[URL]();do{for url in urls{let data=try ImportFileAccess.read(url,limit:min(128*1024*1024,512*1024*1024-total));total+=data.count;let folder=dir.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);let target=folder.appendingPathComponent(url.lastPathComponent);try data.write(to:target,options:.withoutOverwriting);output.append(target)};return output}catch{for target in output{try? FileManager.default.removeItem(at:target.deletingLastPathComponent())};throw error}}){if single{projects=[];files=Array(copies.prefix(1))}else{files+=copies};model.log("自动化输入快照完成：\(copies.count) 个") }}
+        Section{
+            Button(single ? "开始转换":"开始批量转换",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized)
+        }
+    }.bookPage(single ? "单本转换":"批量转换").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
+    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=c.defaultID;options.preserveBookCover=true;initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
+    .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}}}
+    func create(){
+        staging=true
+        let inputs=model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
+        Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;model.queue.start(b.id)}}
     }
-    func toggle(_ id:UUID){if projects.contains(id){projects.remove(id)}else{if single{files=[];projects=[]};if count<50{projects.insert(id)}else{model.queue.error="每批最多 50 本。"}}}
-    func create(){staging=true;let inputs=files.map{JobInput.file($0,encoding)}+model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
-        Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;if let dir=stagingDirectory{try? FileManager.default.removeItem(at:dir);stagingDirectory=nil;files=[]};model.queue.start(b.id)}}}
+}
+struct ConversionProjectPicker:View{
+    let model:Workspace
+    let single:Bool
+    @Binding var projects:Set<UUID>
+    @State private var query=""
+    var entries:[ProjectSummary]{model.projects.filter{query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) || $0.author.localizedCaseInsensitiveContains(query)}}
+    var body:some View{List{
+        if entries.isEmpty{ContentUnavailableView("暂无书籍",systemImage:"books.vertical")}
+        ForEach(entries){book in
+            Button{if projects.contains(book.id){projects.remove(book.id)}else if single{projects=[book.id]}else if projects.count<50{projects.insert(book.id)}else{model.error="每批最多 50 本。"}}label:{
+                HStack{LibraryBookRow(draft:book,store:model.store);Image(systemName:projects.contains(book.id) ? "checkmark.circle.fill":"circle").foregroundStyle(projects.contains(book.id) ? Color.accentColor:Color.secondary)}
+            }.buttonStyle(.plain)
+        }
+    }.bookPage("选择项目").searchable(text:$query).toolbar{if !single{Menu{Button("全选当前结果"){for entry in entries where projects.count<50{projects.insert(entry.id)}};Button("清空选择"){projects=[]}}label:{Image(systemName:"ellipsis.circle")}}}}
+}
+struct ConversionTemplatePicker:View{
+    let templates:[TemplateRevision]
+    @Binding var selection:UUID?
+    @Environment(\.dismiss) private var dismiss
+    var body:some View{List{
+        Button{selection=nil;dismiss()}label:{HStack{Text("不使用模板");Spacer();if selection==nil{Image(systemName:"checkmark")}}}
+        ForEach(templates){template in Button{selection=template.id;dismiss()}label:{HStack{Text(template.name);Spacer();if selection==template.id{Image(systemName:"checkmark")}}}}
+    }.bookPage("完整模板")}
 }
 struct BatchCoverLibrary:View{
     let model:Workspace
