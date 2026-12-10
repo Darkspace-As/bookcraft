@@ -228,4 +228,38 @@ final class BookDesignTests:XCTestCase {
         XCTAssertEqual(parsed.resourcePaths.filter{$0.contains("/front-image-")}.count,1)
         p.backgroundImage=Data([0,1,2]);XCTAssertThrowsError(try FrontPageRenderer.preview(p,context:FrontPageContext(title:"书",author:"")))
     }
+    func testSelectableInfoFieldsAndCustomText()throws{
+        let book=try BookEngine.parse(Data("正文".utf8),format:.txt,title:"甲书")
+        var page=InfoPage.editable(),design=BookDesign(),details=BookDetails()
+        details.bookID="B-123";details.ratingCount="50";details.approvalRate="98%";details.category="轻小说"
+        var custom=InfoItem(.custom);custom.label="自定义";custom.overrideText="A & B"
+        page.items=[InfoItem(.title),InfoItem(.bookID),InfoItem(.ratingCount),InfoItem(.approvalRate),custom]
+        design.frontDetails=details;design.infoPage=page
+        let parsed=try BookEngine.parse(BookEngine.export(book,as:.epub,design:design),format:.epub)
+        let html=String(decoding:try XCTUnwrap(parsed.resources.first{$0.key.hasSuffix("/info.xhtml")}?.value),as:UTF8.self)
+        XCTAssertTrue(html.contains("书名：甲书"));XCTAssertTrue(html.contains("书籍 ID：B-123"))
+        XCTAssertTrue(html.contains("评价人数：50"));XCTAssertTrue(html.contains("好评率：98%"))
+        XCTAssertTrue(html.contains("自定义：A &amp; B"));XCTAssertFalse(html.contains("类型："))
+        XCTAssertEqual(try JSONDecoder().decode(InfoPage.self,from:JSONEncoder().encode(page)).items?.count,5)
+    }
+    func testCompleteTemplateCompositionRetainsOtherCategories()throws{
+        var base=TemplateRecipe(),part=TemplateRecipe(),design=BookDesign(),incoming=BookDesign()
+        design.infoPage = .editable();base.design=design;base.output = .epub
+        incoming.frontPages=[.qidianPreset()];part.design=incoming
+        let merged=TemplateEngine.merge(base,part,kind:.frontPages)
+        XCTAssertEqual(merged.design?.frontPages?.count,1)
+        XCTAssertNotNil(merged.design?.infoPage?.items)
+        XCTAssertEqual(merged.output,.epub)
+        var frozen=merged;let id=UUID();frozen.componentNames=["frontPages":"起点"];frozen.componentIDs=["frontPages":id]
+        let decoded=try JSONDecoder().decode(TemplateRecipe.self,from:JSONEncoder().encode(frozen))
+        XCTAssertEqual(decoded.componentIDs?["frontPages"],id)
+    }
+    func testBatchCoverMatchingKeyAndLegacyOptions()throws{
+        XCTAssertEqual(AutomationQueue.coverKey("  Book  "),"book")
+        let old=try JSONDecoder().decode(AutomationOptions.self,from:Data("{\"confirmChanges\":false,\"allowLossy\":false,\"confirmFont\":false}".utf8))
+        XCTAssertNil(old.preserveBookCover);XCTAssertNil(old.matchedCovers)
+        var options=AutomationOptions();options.preserveBookCover=true;options.matchedCovers=["book":png]
+        let decoded=try JSONDecoder().decode(AutomationOptions.self,from:JSONEncoder().encode(options))
+        XCTAssertEqual(decoded.matchedCovers?["book"],png)
+    }
 }
