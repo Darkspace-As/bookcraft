@@ -30,7 +30,11 @@ struct FrontPagesView:View {
                 }.onDelete{var a=pages;a.remove(atOffsets:$0);design.frontPages=a}.onMove{var a=pages;a.move(fromOffsets:$0,toOffset:$1);design.frontPages=a}
             }else{ProgressView("迁移页面标识")}
         }
-        Section("添加"){Button("添加组件化扉页",systemImage:"plus"){var p=FrontPage();p.enableBlocks();design.frontPages=pages+[p]}.disabled(pages.count>=12);Button("添加图文信息扉页",systemImage:"photo.on.rectangle"){design.frontPages=pages+[.illustratedPreset()]}.disabled(pages.count>=12);Button("添加空白扉页",systemImage:"doc"){var p=FrontPage();p.blocks=[];design.frontPages=pages+[p]}.disabled(pages.count>=12)}
+        Section("初始模板"){
+            Button("起点式扉页",systemImage:"doc.richtext"){design.frontPages=pages+[.qidianPreset()]}.disabled(pages.count>=12)
+            Button("七猫式扉页",systemImage:"doc.richtext"){design.frontPages=pages+[.qimaoPreset()]}.disabled(pages.count>=12)
+        }
+        Section{Button("添加空白扉页",systemImage:"plus"){var p=FrontPage();p.theme = .minimal;p.blocks=[];design.frontPages=pages+[p]}.disabled(pages.count>=12)}
     }.bookPage("扉页设计").toolbar{EditButton()}.task{if !validIDs{var seen=Set<UUID>(),a=pages;for i in a.indices{if let id=a[i].pageID,seen.insert(id).inserted{continue};let id=UUID();a[i].pageID=id;seen.insert(id)};design.frontPages=a}}}
     var validIDs:Bool{let ids=pages.compactMap(\.pageID);return ids.count==pages.count && Set(ids).count==ids.count}
 }
@@ -39,63 +43,151 @@ struct FrontPageForm:View {
     @Binding var page:FrontPage
     var draft:ProjectDraft?=nil
     var cover:Data?=nil
-    var body:some View{List{
-        if page.blocks != nil{
-            NavigationLink{FrontBlockList(page:$page)}label:{MenuRow("组件管理","square.stack.3d.up","添加、排序、复制与编辑")}
-            NavigationLink{FrontPageStyleForm(page:$page)}label:{MenuRow("页面样式","paintpalette","主题、配色与留白")}
-            NavigationLink{FrontComponentPreview(page:page,draft:draft,cover:cover)}label:{MenuRow("排版预览","eye","实际资料与组件样式")}
-        }else{
-            Section("经典布局"){Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}};Toggle("显示作者",isOn:Binding(get:{page.showAuthor ?? true},set:{page.showAuthor=$0}));Toggle("分隔线",isOn:Binding(get:{page.divider ?? true},set:{page.divider=$0}));TextField("副标题",text:Binding(get:{page.subtitle ?? ""},set:{page.subtitle=$0}));TextField("收藏文字",text:Binding(get:{page.imprint ?? ""},set:{page.imprint=$0}));NavigationLink("组件布局"){FrontLayoutView(page:$page)};NavigationLink("配色与印章"){FrontAppearanceView(page:$page)};NavigationLink("主题示意"){ThemePreview(theme:page.theme ?? .classic)};Button("升级为可编辑组件"){page.enableBlocks()}}
+    @Environment(Workspace.self) private var model
+    @State private var context:FrontPageContext?
+    var body:some View{VStack(spacing:0){
+        FrontLivePreview(page:page,context:context)
+        List{
+            NavigationLink{FrontBlockList(page:$page,context:context)}label:{MenuRow("自定义组件","square.stack.3d.up","添加、排序、复制、隐藏及代码编辑")}
+            NavigationLink{FrontPageStyleForm(page:$page,context:context)}label:{MenuRow("背景设置","photo.on.rectangle","颜色、背景图片、四边留白")}
         }
-    }.bookPage("扉页设置")}
+    }.bookPage("扉页编辑").task{
+        if page.blocks==nil{page.enableBlocks()}
+        let d=draft,c=cover
+        if let d{context=await model.work{store in try FrontPageContext.from(store.book(d),details:d.details,cover:c)}}
+        else{var details=BookDetails();details.category="奇幻";details.listedDate="未知";details.serialStatus="完结";context=FrontPageContext(title:"山海之间",author:"示例作者",details:details,wordCount:2313000,cover:c)}
+    }}
+}
+struct FrontLivePreview:View{
+    let page:FrontPage
+    let context:FrontPageContext?
+    @State private var expanded=false
+    var html:String?{
+        guard page.blocks != nil,let context else{return nil}
+        return try? FrontPageRenderer.preview(page,context:context)
+    }
+    var body:some View{
+        VStack(spacing:4){
+            HStack{Text("实时扉页").font(.caption).foregroundStyle(.secondary);Spacer();Button{expanded=true}label:{Image(systemName:"arrow.up.left.and.arrow.down.right").accessibilityLabel("全屏预览")}.disabled(html==nil)}
+            if let html{SafePreview(html:html,navigate:{_ in}).id(html).frame(height:220).clipShape(RoundedRectangle(cornerRadius:8))}
+            else{Text(context==nil ? "正在读取书籍资料…" : "当前设置无法预览，请检查组件").font(.caption).foregroundStyle(.secondary).frame(height:120)}
+        }.padding(.horizontal).padding(.vertical,6).sheet(isPresented:$expanded){
+            NavigationStack{if let html{SafePreview(html:html,navigate:{_ in}).id(html).navigationTitle("扉页预览").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){expanded=false}}}}}
+        }
+    }
 }
 struct FrontPageStyleForm:View {
     @Binding var page:FrontPage
-    var body:some View{Form{
-        Picker("主题",selection:Binding(get:{page.theme ?? .classic},set:{page.theme=$0})){ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){Text($0.label).tag($0)}}
-        NumberSetting(title:"上下留白 (%)",value:$page.verticalPadding,fallback:10,range:0...40,step:1)
-        NumberSetting(title:"左右留白 (%)",value:$page.horizontalPadding,fallback:10,range:0...25,step:1)
-        FrontColorSetting(title:"文字颜色",value:$page.foreground,fallback:"#252525");FrontColorSetting(title:"背景颜色",value:$page.background,fallback:"#FFFFFF")
-    }.bookPage("页面样式")}
+    var context:FrontPageContext?=nil
+    @Environment(Workspace.self) private var model
+    @State private var importing=false
+    @State private var error:String?
+    var body:some View{VStack(spacing:0){
+        FrontLivePreview(page:page,context:context)
+        Form{
+            Section("背景"){
+                FrontColorSetting(title:"背景颜色",value:$page.background,fallback:"#FFFFFF")
+                if let data=page.backgroundImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:90)}
+                Button("选择背景图片",systemImage:"photo"){importing=true}
+                NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")}
+                Button("移除背景图片",role:.destructive){page.backgroundImage=nil}.disabled(page.backgroundImage==nil)
+                Picker("图片适配",selection:Binding(get:{page.backgroundFit ?? .cover},set:{page.backgroundFit=$0})){Text("完整显示").tag(FrontImageFit.contain);Text("填满裁切").tag(FrontImageFit.cover);Text("拉伸").tag(FrontImageFit.fill)}
+            }
+            Section("独立页边距 (%)"){
+                NumberSetting(title:"上",value:$page.paddingTop,fallback:page.verticalPadding ?? 10,range:0...40,step:1)
+                NumberSetting(title:"下",value:$page.paddingBottom,fallback:page.verticalPadding ?? 10,range:0...40,step:1)
+                NumberSetting(title:"左",value:$page.paddingLeft,fallback:page.horizontalPadding ?? 10,range:0...40,step:1)
+                NumberSetting(title:"右",value:$page.paddingRight,fallback:page.horizontalPadding ?? 10,range:0...40,step:1)
+            }
+        }
+    }.bookPage("背景设置").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do{let url=try result.get(),access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=String(describing:error)}}.assetError($error)}
+    func select(_ data:Data){guard FrontPageRenderer.acceptsImage(data) else{error="请选择不超过 4 MiB 的有效 PNG/JPEG。";return};page.backgroundImage=data}
 }
 struct FrontBlockList:View {
     @Binding var page:FrontPage
+    var context:FrontPageContext?=nil
     var blocks:[FrontBlock]{page.blocks ?? []}
     func binding(_ id:UUID)->Binding<FrontBlock>{Binding(get:{blocks.first{$0.id==id} ?? FrontBlock(.text)},set:{v in var a=blocks;if let i=a.firstIndex(where:{$0.id==id}){a[i]=v;page.blocks=a}})}
-    var body:some View{List{
+    var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);List{
         Section("组件 · \(blocks.count)/32"){
-            ForEach(blocks){b in NavigationLink{FrontBlockEditor(block:binding(b.id))}label:{MenuRow(b.name,b.enabled ? "square.stack":"eye.slash",b.kind.label)}.contextMenu{
+            ForEach(blocks){b in NavigationLink{FrontBlockEditor(block:binding(b.id),page:$page,context:context)}label:{MenuRow(b.name,b.enabled ? "square.stack":"eye.slash",b.kind.label)}.contextMenu{
                 Button(b.enabled ? "隐藏":"显示"){var v=b;v.enabled.toggle();binding(b.id).wrappedValue=v}
                 Button("复制组件"){guard blocks.count<32,let i=blocks.firstIndex(where:{$0.id==b.id})else{return};var a=blocks,c=b;c.id=UUID();a.insert(c,at:i+1);page.blocks=a}.disabled(blocks.count>=32)
             }}.onDelete{var a=blocks;a.remove(atOffsets:$0);page.blocks=a}.onMove{var a=blocks;a.move(fromOffsets:$0,toOffset:$1);page.blocks=a}
         }
         NavigationLink{List(FrontBlockKind.allCases,id:\.self){k in Button{guard blocks.count<32 else{return};page.blocks=blocks+[.make(k)]}label:{MenuRow(k.label,"plus")}.disabled(blocks.count>=32)}.bookPage("添加组件")}label:{MenuRow("添加组件","plus","文字、图片、网格及分隔线")}.disabled(blocks.count>=32)
-    }.bookPage("组件管理").toolbar{EditButton()}}
+    }}.bookPage("组件管理").toolbar{EditButton()}}
 }
 struct FrontBlockEditor:View {
     @Binding var block:FrontBlock
+    @Binding var page:FrontPage
+    var context:FrontPageContext?=nil
     @Environment(Workspace.self) private var model
     @State private var importing=false
     @State private var error:String?
-    var body:some View{Form{
+    var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);Form{
         Section("组件"){TextField("名称",text:$block.name);Toggle("显示组件",isOn:$block.enabled)}
         switch block.kind{
         case .text,.keyValue,.seal:NavigationLink{FrontValueForm(value:$block.value)}label:{MenuRow("内容绑定","text.cursor",block.value.field.label)};if block.kind == .keyValue{NavigationLink("附加文字"){FrontValueForm(value:$block.secondary)}}
         case .cover,.image:
             Section("图片"){
-                if block.kind == .image{if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){importing=true};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)}
-                else{Text("使用当前书籍的项目封面或原书封面。").font(.caption).foregroundStyle(.secondary)}
-                NavigationLink("图片替代文字"){FrontValueForm(value:$block.value)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow)
+                if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){importing=true};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)
+                if block.kind == .cover{Text("不指定图片时使用当前书籍的封面。").font(.caption).foregroundStyle(.secondary)}
+                NavigationLink("图片替代文字"){FrontValueForm(value:$block.value)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow);NumberSetting(title:"固定高度 (em)",value:$block.imageHeight,fallback:10,range:1...40,step:0.5);Button("使用原图比例"){block.imageHeight=nil};Picker("图片适配",selection:Binding(get:{block.imageFit ?? .contain},set:{block.imageFit=$0})){ForEach(FrontImageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}}
             }
-        case .grid:Stepper("列数：\(block.columns)",value:$block.columns,in:2...4);NavigationLink{FrontGridItemsView(items:$block.items)}label:{MenuRow("网格项目","square.grid.2x2","\(block.items.count) 项")};number("副标题字号",$block.secondarySize,0.5...2,0.05);FrontColorSetting(title:"副标题颜色",value:$block.secondaryColor,fallback:"#666666")
-        case .divider:Picker("线条",selection:$block.rule){Text("实线").tag(FrontRule.solid);Text("虚线").tag(FrontRule.dashed);Text("点线").tag(FrontRule.dotted)}
+        case .grid:Stepper("列数：\(block.columns)",value:$block.columns,in:2...4);NavigationLink{FrontGridItemsView(items:$block.items,page:$page,context:context)}label:{MenuRow("网格项目","square.grid.2x2","\(block.items.count) 项")};number("副标题字号",$block.secondarySize,0.5...2,0.05);FrontColorSetting(title:"副标题颜色",value:$block.secondaryColor,fallback:"#666666")
+        case .divider:Picker("线条",selection:$block.rule){Text("实线").tag(FrontRule.solid);Text("虚线").tag(FrontRule.dashed);Text("点线").tag(FrontRule.dotted);Text("双线").tag(FrontRule.double);Text("波浪线").tag(FrontRule.wave)};NumberSetting(title:"线条粗细",value:$block.ruleThickness,fallback:1,range:0.5...12,step:0.5)
         case .spacer:number("留白高度 (em)",$block.height,0...12,0.25)
         }
-        if [.text,.grid,.keyValue,.seal].contains(block.kind){Section("文字样式"){Picker("字体族",selection:$block.font){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("系统").tag(BodyFont.system);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy)};number("字号 (em)",$block.size,0.5...3,0.05);Picker("字重",selection:$block.weight){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text(String($0)).tag($0)}}}}
-        Section("布局"){Picker("对齐",selection:$block.alignment){Text("左").tag(BookCore.TextAlignment.left);Text("中").tag(BookCore.TextAlignment.center);Text("右").tag(BookCore.TextAlignment.right)};number("宽度 (%)",$block.width,10...100,1);number("上间距 (em)",$block.top,0...12,0.1);number("下间距 (em)",$block.bottom,0...12,0.1);FrontColorSetting(title:"组件颜色",value:$block.color,fallback:"#252525")}
-    }.bookPage(block.name).fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do{let url=try result.get(),access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=String(describing:error)}}.assetError($error)}
+        if [.text,.grid,.keyValue,.seal].contains(block.kind){Section("文字样式"){Picker("字体族",selection:$block.font){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("系统").tag(BodyFont.system);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy)};number("字号 (em)",$block.size,0.5...3,0.05);Picker("字重",selection:$block.weight){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text(String($0)).tag($0)}};TextField("自定义字体名称",text:Binding(get:{block.fontFamily ?? ""},set:{block.fontFamily=$0.isEmpty ? nil:$0}));NumberSetting(title:"行高",value:$block.lineHeight,fallback:1.4,range:0.8...4,step:0.1);NumberSetting(title:"字距 (em)",value:$block.letterSpacing,fallback:0,range:-0.1...1,step:0.05)}}
+        Section("布局"){Picker("对齐",selection:$block.alignment){Text("左").tag(BookCore.TextAlignment.left);Text("中").tag(BookCore.TextAlignment.center);Text("右").tag(BookCore.TextAlignment.right)};number("宽度 (%)",$block.width,10...100,1);number("上间距 (em)",$block.top,0...12,0.1);number("下间距 (em)",$block.bottom,0...12,0.1);FrontColorSetting(title:"组件颜色",value:$block.color,fallback:"#252525")
+            Picker("组件位置",selection:Binding(get:{block.placement ?? block.alignment},set:{block.placement=$0})){Text("左").tag(BookCore.TextAlignment.left);Text("中").tag(BookCore.TextAlignment.center);Text("右").tag(BookCore.TextAlignment.right)}
+            NumberSetting(title:"左外距 (em)",value:$block.left,fallback:0,range:0...8,step:0.1)
+            NumberSetting(title:"右外距 (em)",value:$block.right,fallback:0,range:0...8,step:0.1)
+            Button("恢复自动水平定位"){block.left=nil;block.right=nil}
+            NumberSetting(title:"内边距 (em)",value:$block.padding,fallback:0,range:0...4,step:0.1)
+            FrontColorSetting(title:"组件背景",value:$block.fill,fallback:"#FFFFFF")
+            number("背景圆角 (px)",$block.radius,0...30,1)
+        }
+        Section("高级"){NavigationLink{FrontBlockCodeEditor(block:$block,page:$page,context:context)}label:{MenuRow("代码自定义","chevron.left.forwardslash.chevron.right","JSON 定义 · 可视化设置双向同步")}}
+    }}.bookPage(block.name).fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do{let url=try result.get(),access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=String(describing:error)}}.assetError($error)}
     func select(_ data:Data){guard FrontPageRenderer.acceptsImage(data) else{error="请选择不超过 4 MiB、1600 万像素的 PNG/JPEG。";return};block.image=data}
     func number(_ title:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View{NumberSetting(title:title,value:Binding(get:{Optional(value.wrappedValue)},set:{if let v=$0{value.wrappedValue=v}}),fallback:range.lowerBound,range:range,step:step)}
+}
+struct FrontBlockCodeEditor:View{
+    @Binding var block:FrontBlock
+    @Binding var page:FrontPage
+    var context:FrontPageContext?=nil
+    @State private var code=""
+    @State private var error:String?
+    @State private var initialized=false
+    var candidate:FrontBlock?{try? FrontPageRenderer.component(from:code,replacing:block)}
+    var previewPage:FrontPage{
+        var p=page
+        if let candidate,let i=p.blocks?.firstIndex(where:{$0.id==block.id}){p.blocks?[i]=candidate}
+        return p
+    }
+    var body:some View{VStack(spacing:0){
+        FrontLivePreview(page:previewPage,context:context)
+        Form{
+            Section("组件代码 (JSON)"){
+                TextEditor(text:$code).font(.system(.caption,design:.monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight:240)
+                Text("修改文字字段、字体、颜色、布局、图片 Base64 或组件类型。仅解析数据，不执行 JavaScript。").font(.caption).foregroundStyle(.secondary)
+                if let error{Text(error).foregroundStyle(.red).font(.caption)}
+                Button("还原当前组件代码"){load()}
+                Button("应用代码"){apply()}
+            }
+        }
+    }.bookPage("代码自定义").task{if !initialized{load();initialized=true}}}
+    func load(){do{code=try FrontPageRenderer.componentCode(block);error=nil}catch{self.error=String(describing:error)}}
+    func apply(){do{
+        let next=try FrontPageRenderer.component(from:code,replacing:block)
+        var p=page
+        guard let i=p.blocks?.firstIndex(where:{$0.id==block.id})else{return}
+        p.blocks?[i]=next
+        _=try FrontPageRenderer.preview(p,context:context ?? FrontPageContext(title:"书名",author:"作者"))
+        block=next;load()
+    }catch{self.error="代码未应用："+String(describing:error)}}
 }
 struct FrontValueForm:View {
     @Binding var value:FrontValue
@@ -103,30 +195,36 @@ struct FrontValueForm:View {
 }
 struct FrontGridItemsView:View {
     @Binding var items:[FrontGridItem]
+    @Binding var page:FrontPage
+    var context:FrontPageContext?=nil
     func binding(_ id:UUID)->Binding<FrontGridItem>{Binding(get:{items.first{$0.id==id} ?? FrontGridItem()},set:{v in if let i=items.firstIndex(where:{$0.id==id}){items[i]=v}})}
-    var body:some View{List{
-        ForEach(items){e in NavigationLink{Form{NavigationLink("主值"){FrontValueForm(value:binding(e.id).value)};NavigationLink("副标题"){FrontValueForm(value:binding(e.id).caption)}}.bookPage("信息项")}label:{MenuRow(e.value.field == .custom ? (e.value.text.isEmpty ? "自定义项目":e.value.text):e.value.field.label,"square",e.caption.field == .custom ? e.caption.text:e.caption.field.label)}}.onDelete{items.remove(atOffsets:$0)}.onMove{items.move(fromOffsets:$0,toOffset:$1)}
+    var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);List{
+        ForEach(items){e in NavigationLink{FrontGridItemEditor(item:binding(e.id),page:$page,context:context)}label:{MenuRow(e.value.field == .custom ? (e.value.text.isEmpty ? "自定义项目":e.value.text):e.value.field.label,"square",e.caption.field == .custom ? e.caption.text:e.caption.field.label)}}.onDelete{items.remove(atOffsets:$0)}.onMove{items.move(fromOffsets:$0,toOffset:$1)}
         Button("添加信息项",systemImage:"plus"){items.append(FrontGridItem())}.disabled(items.count>=12)
-    }.bookPage("信息网格").toolbar{EditButton()}}
+    }}.bookPage("信息网格").toolbar{EditButton()}}
+}
+struct FrontGridItemEditor:View{
+    @Binding var item:FrontGridItem
+    @Binding var page:FrontPage
+    var context:FrontPageContext?
+    var body:some View{VStack(spacing:0){FrontLivePreview(page:page,context:context);Form{
+        NavigationLink("主值"){FrontValueForm(value:$item.value)}
+        NavigationLink("副标题"){FrontValueForm(value:$item.caption)}
+        NumberSetting(title:"主值字号",value:$item.size,fallback:1,range:0.5...3,step:0.05)
+        NumberSetting(title:"副标题字号",value:$item.captionSize,fallback:0.75,range:0.5...2,step:0.05)
+        NumberSetting(title:"主副标题间距",value:$item.gap,fallback:0,range:0...4,step:0.1)
+        FrontColorSetting(title:"主值颜色",value:$item.color,fallback:"#252525")
+        FrontColorSetting(title:"副标题颜色",value:$item.captionColor,fallback:"#777777")
+        Picker("对齐",selection:Binding(get:{item.alignment ?? .center},set:{item.alignment=$0})){Text("左").tag(BookCore.TextAlignment.left);Text("中").tag(BookCore.TextAlignment.center);Text("右").tag(BookCore.TextAlignment.right)}
+        Picker("字重",selection:Binding(get:{item.weight ?? 400},set:{item.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text(String($0)).tag($0)}}
+        Picker("字体",selection:Binding(get:{item.font ?? .sansSerif},set:{item.font=$0})){Text("无衬线").tag(BodyFont.sansSerif);Text("衬线").tag(BodyFont.serif);Text("系统").tag(BodyFont.system);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive)}
+    }}.bookPage("信息项")}
 }
 struct FrontColorSetting:View{
     let title:String
     @Binding var value:String?
     let fallback:String
     var body:some View{ColorPicker(title,selection:Binding(get:{let n=UInt32((value ?? fallback).dropFirst(),radix:16) ?? 0x252525;return Color(red:Double((n>>16)&255)/255,green:Double((n>>8)&255)/255,blue:Double(n&255)/255)},set:{c in var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0;if UIColor(c).getRed(&r,green:&g,blue:&b,alpha:&a){value=String(format:"#%02X%02X%02X",Int(r*255),Int(g*255),Int(b*255))}}),supportsOpacity:false);if value != nil{Button("恢复"+title){value=nil}}}
-}
-struct FrontComponentPreview:View{
-    @Environment(Workspace.self) private var model
-    let page:FrontPage,draft:ProjectDraft?,cover:Data?
-    @State private var html:String?
-    @State private var revision=0
-    var body:some View{Group{if let html{SafePreview(html:html,navigate:{_ in}).id(revision)}else if model.busy{ProgressView("生成预览")}else{ContentUnavailableView("暂无预览",systemImage:"doc.richtext")}}.bookPage(draft==nil ? "示例扉页预览":"扉页预览").toolbar{Button("刷新"){Task{await refresh()}}.disabled(model.busy)}.task{await refresh()}}
-    func refresh()async{let p=page,d=draft,c=cover;if let rendered=await model.work({store in
-        let context:FrontPageContext
-        if let d{context=try FrontPageContext.from(store.book(d),details:d.details,cover:c)}
-        else{var details=BookDetails();details.category="奇幻";details.listedDate="未知";details.serialStatus="完结";details.sourceName="私人典藏";context=FrontPageContext(title:"山海之间",author:"示例作者",details:details,wordCount:2313000,cover:c)}
-        return try FrontPageRenderer.preview(p,context:context)
-    }){html=rendered;revision+=1}}
 }
 struct CoverView:View {
     @Environment(Workspace.self) private var model
@@ -337,28 +435,3 @@ struct CustomPageForm:View {
 private enum AssetRead { static func read(_ url:URL)throws->Data {let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=16*1024*1024 else {throw BookError.limit("asset size")};let data=try Data(contentsOf:url);guard data.count<=16*1024*1024 else {throw BookError.limit("asset size")};return data} }
 private extension View {func assetError(_ error:Binding<String?>)->some View{alert("无法读取资源",isPresented:Binding(get:{error.wrappedValue != nil},set:{if !$0{error.wrappedValue=nil}})){Button("好",role:.cancel){error.wrappedValue=nil}}message:{Text(error.wrappedValue ?? "")}}}
 
-struct FrontLayoutView:View {
-    @Binding var page:FrontPage
-    var components:[FrontComponent] {page.components ?? FrontComponent.allCases}
-    var body:some View {List {
-        Section("组件顺序"){ForEach(components,id:\.self){component in Text(label(component))}.onMove{from,to in var order=components;order.move(fromOffsets:from,toOffset:to);page.components=order};Button("恢复默认顺序"){page.components=nil}}
-        Section("布局"){NumberSetting(title:"组件间距 (em)",value:$page.componentSpacing,fallback:0.6,range:0...4,step:0.1);NumberSetting(title:"顶部及底部留白 (%)",value:$page.verticalPadding,fallback:12,range:0...40,step:1);NumberSetting(title:"书名字号 (em)",value:$page.titleSize,fallback:1.2,range:0.7...3,step:0.1);Picker("文字对齐",selection:Binding(get:{page.textAlignment ?? .center},set:{page.textAlignment=$0})){Text("左对齐").tag(BookCore.TextAlignment.left);Text("居中").tag(BookCore.TextAlignment.center);Text("右对齐").tag(BookCore.TextAlignment.right)};Text("应用到实际导出扉页；主题示意不是自定义布局的完整预览。 ").font(.caption)}
-    }.bookPage("组件布局").toolbar{EditButton()}}
-    func label(_ item:FrontComponent)->String{switch item{case .title:"书名";case .divider:"分隔线";case .subtitle:"副标题";case .author:"作者";case .imprint:"收藏文字";case .seal:"印章"}}
-}
-
-struct FrontAppearanceView:View {
-    @Binding var page:FrontPage
-    var body:some View {Form {
-        Section("配色（#RRGGBB）") {
-            TextField("文字颜色（留空使用主题）",text:Binding(get:{page.foreground ?? ""},set:{page.foreground=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
-            TextField("背景颜色（留空使用主题）",text:Binding(get:{page.background ?? ""},set:{page.background=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Button("恢复主题配色"){page.foreground=nil;page.background=nil}
-        }
-        Section("文字印章") {
-            TextField("印章文字（留空关闭）",text:Binding(get:{page.sealText ?? ""},set:{value in page.sealText=value.isEmpty ? nil:value;if !value.isEmpty,var order=page.components,!order.contains(.seal){order.append(.seal);page.components=order}}))
-            TextField("印章颜色",text:Binding(get:{page.sealColor ?? "#A44236"},set:{page.sealColor=$0.isEmpty ? nil:$0})).textInputAutocapitalization(.never).autocorrectionDisabled()
-            Text("印章随组件顺序排版，支持模板变量。颜色必须为六位十六进制色值；实际成品可在预览与导出检查。 ").font(.caption).foregroundStyle(.secondary)
-        }
-    }.bookPage("配色与印章")}
-}
