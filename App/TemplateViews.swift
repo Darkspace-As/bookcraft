@@ -81,7 +81,7 @@ struct CompleteTemplateConfig:View{
     var body:some View{List{
         Section("配置与组合"){
             ForEach(TemplateKind.selectableChildren,id:\.self){kind in
-                NavigationLink{CompleteCategoryConfig(model:model,kind:kind,recipe:$recipe)}label:{MenuRow(kind.label,"square.stack",recipe.componentNames?[kind.rawValue] ?? "")}
+                NavigationLink{CompleteCategoryConfig(model:model,kind:kind,recipe:$recipe)}label:{HStack{MenuRow(kind.label,"square.stack");if let name=recipe.componentNames?[kind.rawValue]{Text(name).foregroundStyle(.secondary).lineLimit(1)}}}
             }
             NavigationLink{InfoPageView(design:design)}label:{MenuRow("信息页","info.circle",recipe.design?.infoPage==nil ? "关闭":"启用")}
         }
@@ -93,7 +93,7 @@ struct CompleteCategoryConfig:View{
     @Binding var recipe:TemplateRecipe
     var design:Binding<BookDesign>{Binding(get:{recipe.design ?? BookDesign()},set:{recipe.design=$0})}
     var body:some View{List{
-        NavigationLink{SubtemplateSelection(model:model,kind:kind,recipe:$recipe)}label:{MenuRow("选择子模板","square.stack",recipe.componentNames?[kind.rawValue] ?? "未选择")}
+        NavigationLink{SubtemplateSelection(model:model,kind:kind,recipe:$recipe)}label:{HStack{MenuRow("选择子模板","square.stack");Text(recipe.componentNames?[kind.rawValue] ?? "未选择").foregroundStyle(.secondary).lineLimit(1)}}
         Section("当前配置"){
             if kind == .frontPages{NavigationLink{FrontPagesView(design:design)}label:{MenuRow("自定义扉页","doc.richtext")}}
             if kind == .typography{NavigationLink{TemplateTypographyStudio(recipe:$recipe)}label:{MenuRow("调整正文排版","textformat")}}
