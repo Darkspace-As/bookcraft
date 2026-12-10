@@ -7,6 +7,7 @@ public struct TemplateRecipe: Codable, Sendable {
     public var output: BookFormat? = nil
     /// For typography components only: nil fields preserve the receiving configuration.
     public var overlayTypography: Bool? = nil
+    public var componentNames:[String:String]? = nil
     public init() {}
 }
 public struct TemplateRevision: Codable, Sendable, Identifiable {
