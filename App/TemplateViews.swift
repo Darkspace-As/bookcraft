@@ -77,22 +77,30 @@ struct TemplateEditor:View {
 struct CompleteTemplateConfig:View{
     let model:Workspace
     @Binding var recipe:TemplateRecipe
-    @State private var catalog=TemplateCatalog()
     var design:Binding<BookDesign>{Binding(get:{recipe.design ?? BookDesign()},set:{recipe.design=$0})}
     var body:some View{List{
-        Section("组合子模板"){
+        Section("配置与组合"){
             ForEach(TemplateKind.selectableChildren,id:\.self){kind in
-                NavigationLink{SubtemplateSelection(model:model,kind:kind,recipe:$recipe)}label:{MenuRow(kind.label,"square.stack",recipe.componentNames?[kind.rawValue] ?? "未选择")}
+                NavigationLink{CompleteCategoryConfig(model:model,kind:kind,recipe:$recipe)}label:{MenuRow(kind.label,"square.stack",recipe.componentNames?[kind.rawValue] ?? "")}
             }
-        }
-        Section("调整当前配置"){
-            NavigationLink{FrontPagesView(design:design)}label:{MenuRow("扉页","doc.richtext")}
-            NavigationLink{TemplateTypographyStudio(recipe:$recipe)}label:{MenuRow("正文排版","textformat")}
             NavigationLink{InfoPageView(design:design)}label:{MenuRow("信息页","info.circle",recipe.design?.infoPage==nil ? "关闭":"启用")}
-            NavigationLink{TemplateCleanup(recipe:$recipe)}label:{MenuRow("文本整理","wand.and.stars",recipe.plan==nil ? "关闭":"启用")}
-            Picker("输出格式",selection:$recipe.output){Text("不指定").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}
         }
     }.bookPage("完整模板配置")}
+}
+struct CompleteCategoryConfig:View{
+    let model:Workspace
+    let kind:TemplateKind
+    @Binding var recipe:TemplateRecipe
+    var design:Binding<BookDesign>{Binding(get:{recipe.design ?? BookDesign()},set:{recipe.design=$0})}
+    var body:some View{List{
+        NavigationLink{SubtemplateSelection(model:model,kind:kind,recipe:$recipe)}label:{MenuRow("选择子模板","square.stack",recipe.componentNames?[kind.rawValue] ?? "未选择")}
+        Section("当前配置"){
+            if kind == .frontPages{NavigationLink{FrontPagesView(design:design)}label:{MenuRow("自定义扉页","doc.richtext")}}
+            if kind == .typography{NavigationLink{TemplateTypographyStudio(recipe:$recipe)}label:{MenuRow("调整正文排版","textformat")}}
+            if kind == .cleanup{NavigationLink{TemplateCleanup(recipe:$recipe)}label:{MenuRow("文本整理","wand.and.stars")}}
+            if kind == .output{Picker("输出格式",selection:$recipe.output){Text("不指定").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}}
+        }
+    }.bookPage(kind.label)}
 }
 struct SubtemplateSelection:View{
     let model:Workspace
@@ -112,7 +120,7 @@ struct SubtemplateSelection:View{
             }label:{HStack{Text(entry.name).foregroundStyle(.primary);Spacer();if recipe.componentNames?[kind.rawValue]==entry.name{Image(systemName:"checkmark").foregroundStyle(.tint)}}.contentShape(Rectangle())}.buttonStyle(.borderless)
         }
         Button("取消组合（保留当前配置）"){var names=recipe.componentNames ?? [:];names[kind.rawValue]=nil;recipe.componentNames=names;dismiss()}.disabled(recipe.componentNames?[kind.rawValue]==nil)
-    }.bookPage(kind.label).task{await reload()}.onAppear{Task{await reload()}}}
+    }.bookPage(kind.label).onAppear{Task{await reload()}}}
     func reload()async{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){entries=c.latest.filter{$0.kind==kind};loaded=true}}
 }
 struct TemplateTypographyStudio:View{
@@ -123,9 +131,9 @@ struct TemplateTypographyStudio:View{
         TypographyLiveSample(style:style.wrappedValue,design:design.wrappedValue)
         List{
             NavigationLink{FontView(style:style,design:design)}label:{MenuRow("正文字体","textformat")}
-            NavigationLink{ParagraphView(style:style)}label:{MenuRow("段落样式","text.alignleft")}
-            NavigationLink{HeadingView(style:style)}label:{MenuRow("章节标题","textformat.alt")}
-            NavigationLink{LayoutView(style:style)}label:{MenuRow("页面布局","rectangle.inset.filled")}
+            NavigationLink{ParagraphView(style:style,design:design.wrappedValue)}label:{MenuRow("段落样式","text.alignleft")}
+            NavigationLink{HeadingView(style:style,design:design.wrappedValue)}label:{MenuRow("章节标题","textformat.alt")}
+            NavigationLink{LayoutView(style:style,design:design.wrappedValue)}label:{MenuRow("页面布局","rectangle.inset.filled")}
             Toggle("仅覆盖已设置的字段",isOn:Binding(get:{recipe.overlayTypography==true},set:{recipe.overlayTypography=$0}))
         }
     }.bookPage("正文排版")}
