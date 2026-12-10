@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import ImageIO
 import UniformTypeIdentifiers
 import BookCore
 
@@ -250,12 +252,73 @@ struct FrontColorSetting:View{
 }
 struct CoverView:View {
     @Environment(Workspace.self) private var model
-    @Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
-    var body:some View { Form { if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:260)};Button("选择 PNG / JPEG",systemImage:"photo"){importing=true};NavigationLink{AssetChoice(model:model,kind:.image){_,data in if UIImage(data:data) != nil{design.coverImage=data}else{error="请选择 PNG 或 JPEG。"}}}label:{MenuRow("从资源库选择","folder")};Button("移除新增封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil);Text("已有官方封面的 EPUB 支持唯一同格式封面替换；其他情况会拒绝。 ").foregroundStyle(.secondary) }.bookPage("封面设计").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do { let asset=try model.assets.add(result.get());design.coverImage=try model.assets.bytes(asset) } catch {self.error=String(describing:error)} }.assetError($error) }
+    @Binding var design:BookDesign
+    @State private var photo:PhotosPickerItem?
+    var body:some View{List{
+        if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)}
+        Section{
+            PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo.on.rectangle")}
+            Button("从文件导入",systemImage:"folder"){model.chooseFiles(types:[.image],multiple:false,origin:"封面"){urls in
+                guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}}
+                do{try select(ImportFileAccess.read(url,limit:16*1024*1024))}catch{model.error=UserFacingError.message(error)}
+            }}
+            NavigationLink{AssetChoice(model:model,kind:.image){_,data in do{try select(data)}catch{model.error=UserFacingError.message(error)}}}label:{MenuRow("从资源库选择","folder")}
+            NavigationLink{List(model.projects){book in Button{Task{
+                if let data=await model.work(queueIfBusy:true,{store in guard let data=try store.coverData(book) else{throw BookError.invalid("该书没有封面")};return data}){do{try select(data)}catch{model.error=UserFacingError.message(error)}}
+            }}label:{LibraryBookRow(draft:book,store:model.store)}}.bookPage("提取书籍封面")}label:{MenuRow("从书库提取封面","books.vertical")}
+            Button("使用原书封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil)
+        }
+    }.bookPage("封面设计").onChange(of:photo){_,item in guard let item else{return};Task{defer{photo=nil};do{guard let data=try await item.loadTransferable(type:Data.self) else{throw BookError.invalid("image")};try select(data)}catch{model.error=UserFacingError.message(error)}}}}
+    func select(_ data:Data)throws{design.coverImage=try CoverImageImport.normalized(data)}
+}
+enum CoverImageImport{
+    static func normalized(_ data:Data)throws->Data{
+        guard data.count<=32*1024*1024,let source=CGImageSourceCreateWithData(data as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],let w=props[kCGImagePropertyPixelWidth] as? NSNumber,let h=props[kCGImagePropertyPixelHeight] as? NSNumber,w.doubleValue>0,h.doubleValue>0,w.doubleValue*h.doubleValue<=80_000_000 else{throw BookError.invalid("cover image")}
+        if FrontPageRenderer.acceptsImage(data){return data}
+        guard let image=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1800] as CFDictionary),let result=UIImage(cgImage:image).jpegData(compressionQuality:0.82),FrontPageRenderer.acceptsImage(result) else{throw BookError.invalid("cover image")}
+        return result
+    }
 }
 struct InfoPageView:View {
     @Binding var design:BookDesign
-    var body:some View { Form { Toggle("生成信息页",isOn:Binding(get:{design.infoPage != nil},set:{design.infoPage=$0 ? InfoPage():nil})); if design.infoPage != nil { Section("信息") { TextField("版本",text:Binding(get:{design.infoPage?.edition ?? ""},set:{design.infoPage?.edition=$0}));TextField("简介",text:Binding(get:{design.infoPage?.synopsis ?? ""},set:{design.infoPage?.synopsis=$0}),axis:.vertical);Toggle("显示文档数",isOn:Binding(get:{design.infoPage?.showChapterCount ?? true},set:{design.infoPage?.showChapterCount=$0}));Toggle("显示字数",isOn:Binding(get:{design.infoPage?.showWordCount ?? false},set:{design.infoPage?.showWordCount=$0})) } } }.bookPage("书籍信息页") }
+    var items:[InfoItem]{design.infoPage?.items ?? []}
+    func binding(_ id:UUID)->Binding<InfoItem>{Binding(get:{items.first{$0.id==id} ?? InfoItem(.custom)},set:{v in if let i=items.firstIndex(where:{$0.id==id}){design.infoPage?.items?[i]=v}})}
+    var body:some View{List{
+        Toggle("生成信息页",isOn:Binding(get:{design.infoPage != nil},set:{design.infoPage=$0 ? .editable():nil}))
+        if design.infoPage != nil{
+            Section("显示项目"){
+                ForEach(items){item in NavigationLink{InfoItemEditor(item:binding(item.id))}label:{MenuRow(item.label,"text.alignleft")}}
+                .onDelete{var a=items;a.remove(atOffsets:$0);design.infoPage?.items=a}
+                .onMove{var a=items;a.move(fromOffsets:$0,toOffset:$1);design.infoPage?.items=a}
+            }
+            NavigationLink{List(InfoField.allCases,id:\.self){field in Button{design.infoPage?.items=items+[InfoItem(field)]}label:{MenuRow(field.label,"plus")}.disabled(items.count>=64)}.bookPage("添加信息")}label:{MenuRow("添加信息","plus")}
+        }
+    }.bookPage("书籍信息页").toolbar{EditButton()}.task{if design.infoPage?.items==nil{design.infoPage?.enableItems()}}}
+}
+struct InfoItemEditor:View{
+    @Binding var item:InfoItem
+    var body:some View{Form{
+        Picker("数据来源",selection:$item.field){ForEach(InfoField.allCases,id:\.self){Text($0.label).tag($0)}}
+        TextField("显示名称",text:$item.label)
+        Toggle("自定义内容",isOn:Binding(get:{item.overrideText != nil || item.field == .custom},set:{item.overrideText=$0 ? (item.overrideText ?? ""):nil})).disabled(item.field == .custom)
+        if item.overrideText != nil || item.field == .custom{TextEditor(text:Binding(get:{item.overrideText ?? ""},set:{item.overrideText=$0})).frame(minHeight:120)}
+        else{TextField("缺少资料时显示",text:$item.fallback)}
+    }.bookPage("信息编辑")}
+}
+struct TypographyLiveSample:View{
+    let style:Typography
+    var design:BookDesign=BookDesign()
+    @State private var expanded=false
+    private var sample:String?{
+        var d=design;d.typography=style
+        let text=Array(repeating:"清晨的光穿过窗帘，落在书桌上。翻开书页，远方的故事随文字缓缓展开。风吹过街道，行人渐渐多了起来。每一段文字都有自己的节奏，留白让阅读更从容。\n",count:16).joined(separator:"\n")
+        return try? PreviewRenderer.typographySample(title:"第一章 · 晨光",text:text,design:d)
+    }
+    var body:some View{VStack(spacing:4){
+        if let sample{SafePreview(html:sample,navigate:{_ in}).id(sample).frame(height:165).clipShape(RoundedRectangle(cornerRadius:8))}
+        else{Text("当前样式暂时无法预览").font(.caption).foregroundStyle(.secondary)}
+        Button("全屏阅读预览",systemImage:"iphone"){expanded=true}.font(.caption).disabled(sample==nil)
+    }.padding(.horizontal).padding(.vertical,5).sheet(isPresented:$expanded){NavigationStack{if let sample{SafePreview(html:sample,navigate:{_ in}).navigationTitle("手机阅读预览").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){expanded=false}}}}}}}
 }
 struct TypographyView:View {
     @Environment(Workspace.self) private var model
@@ -372,15 +435,16 @@ struct NumberSetting:View {
 struct FontView:View {
     @Environment(Workspace.self) private var model
     @Binding var style:Typography;@Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
-    var body:some View { Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy);Text("系统").tag(BodyFont.system);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){importing=true}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif;if style.headingFont == .embedded{style.headingFont=nil}}} } }.bookPage("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(result.get());design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
+    var body:some View { VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy);Text("系统").tag(BodyFont.system);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){model.chooseFiles(types:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data],multiple:false,origin:"嵌入字体"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(url);design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{model.error=UserFacingError.message(error)}}}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif;if style.headingFont == .embedded{style.headingFont=nil}}} } }}.bookPage("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(result.get());design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
 }
 struct ParagraphView:View {
     @Binding var style:Typography
-    var body:some View {Form{
+    var design:BookDesign=BookDesign()
+    var body:some View {VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form{
         Section("段落"){NumberSetting(title:"首行缩进 (em)",value:$style.indent,fallback:2,range:0...8,step:0.25);NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1);NumberSetting(title:"段前 (em)",value:$style.paragraphBefore,fallback:0,range:0...8,step:0.1);NumberSetting(title:"段后 (em)",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1);NumberSetting(title:"段左 (em)",value:$style.paragraphLeft,fallback:0,range:0...8,step:0.1);NumberSetting(title:"段右 (em)",value:$style.paragraphRight,fallback:0,range:0...8,step:0.1);AlignmentPicker(title:"正文对齐",value:$style.alignment,fallback:.justify)}
         Section("英文排版"){Toggle("连字符断词",isOn:Binding(get:{style.hyphenation ?? false},set:{style.hyphenation=$0}));Toggle("长单词换行",isOn:Binding(get:{style.wrapLongWords ?? false},set:{style.wrapLongWords=$0}))}
         Button("恢复默认段落参数"){style.indent=nil;style.lineHeight=nil;style.paragraphBefore=nil;style.paragraphSpacing=nil;style.paragraphLeft=nil;style.paragraphRight=nil;style.alignment=nil;style.hyphenation=nil;style.wrapLongWords=nil}
-    }.bookPage("段落样式")}
+    }}.bookPage("段落样式")}
 }
 struct AlignmentPicker:View {
     let title:String;@Binding var value:BookCore.TextAlignment?;let fallback:BookCore.TextAlignment
@@ -388,7 +452,8 @@ struct AlignmentPicker:View {
 }
 struct HeadingView:View {
     @Binding var style:Typography
-    var body:some View{Form{
+    var design:BookDesign=BookDesign()
+    var body:some View{VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form{
         Section("字体与颜色"){
             Picker("标题字体",selection:$style.headingFont){Text("跟随正文").tag(nil as BodyFont?);Text("衬线").tag(Optional(BodyFont.serif));Text("无衬线").tag(Optional(BodyFont.sansSerif));Text("等宽").tag(Optional(BodyFont.monospace));Text("手写").tag(Optional(BodyFont.cursive));Text("装饰").tag(Optional(BodyFont.fantasy));Text("系统").tag(Optional(BodyFont.system));Text("使用已嵌入字体").tag(Optional(BodyFont.embedded))}
             NumberSetting(title:"标题字号 (em)",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.05)
@@ -398,11 +463,12 @@ struct HeadingView:View {
         }
         Section("布局"){AlignmentPicker(title:"标题对齐",value:$style.headingAlignment,fallback:.center);NumberSetting(title:"标题行距",value:$style.headingLineHeight,fallback:1.2,range:1...3,step:0.1);NumberSetting(title:"标题上间距 (em)",value:$style.headingBefore,fallback:1,range:0...8,step:0.1);NumberSetting(title:"标题下间距 (em)",value:$style.headingAfter,fallback:1,range:0...8,step:0.1);Toggle("尽量与下一段同页",isOn:Binding(get:{style.headingKeepNext ?? false},set:{style.headingKeepNext=$0}))}
         Button("恢复标题默认"){style.headingFont=nil;style.headingSizeEm=nil;style.headingWeight=nil;style.headingColor=nil;style.headingAlignment=nil;style.headingBefore=nil;style.headingAfter=nil;style.headingLetterSpacing=nil;style.headingLineHeight=nil;style.headingKeepNext=nil}
-    }.bookPage("章节标题")}
+    }}.bookPage("章节标题")}
 }
 struct LayoutView:View {
     @Binding var style:Typography
-    var body:some View{Form{
+    var design:BookDesign=BookDesign()
+    var body:some View{VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form{
         Section("正文安全边距 (em)"){NumberSetting(title:"统一边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25);NumberSetting(title:"上边距",value:$style.marginTop,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"下边距",value:$style.marginBottom,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"左边距",value:$style.marginLeft,fallback:style.marginEm ?? 1,range:0...8,step:0.1);NumberSetting(title:"右边距",value:$style.marginRight,fallback:style.marginEm ?? 1,range:0...8,step:0.1)}
         Section("分页偏好"){Picker("单页 / 双页",selection:$style.pageSpread){Text("保留原书").tag(nil as String?);Text("自动").tag(Optional("auto"));Text("单页").tag(Optional("none"));Text("双页").tag(Optional("both"))}
             Stepper("页顶至少 \(style.widows ?? 2) 行",value:Binding(get:{style.widows ?? 2},set:{style.widows=$0}),in:1...5)
@@ -417,7 +483,7 @@ struct LayoutView:View {
         NavigationLink{TypographyColors(style:$style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
         Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}
         Button("恢复页面默认"){style.marginEm=nil;style.marginTop=nil;style.marginBottom=nil;style.marginLeft=nil;style.marginRight=nil;style.pageSpread=nil;style.widows=nil;style.orphans=nil}
-    }.bookPage("页面布局")}
+    }}.bookPage("页面布局")}
 }
 struct FurnitureEditor:View {
     let title:String
