@@ -214,7 +214,7 @@ struct MenuRow:View {
 }
 struct PrimaryMenuRow:View {
     let title:String,icon:String,subtitle:String,showsChevron:Bool,expanded:Bool
-    init(_ title:String,_ icon:String,_ subtitle:String,showsChevron:Bool=false,expanded:Bool=false){self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron;self.expanded=expanded}
+    init(_ title:String,_ icon:String,_ subtitle:String="",showsChevron:Bool=false,expanded:Bool=false){self.title=title;self.icon=icon;self.subtitle=subtitle;self.showsChevron=showsChevron;self.expanded=expanded}
     var body:some View{BookMenuLabel(title:title,icon:icon,detail:subtitle,primary:true,expanded:expanded,showsChevron:showsChevron)}
 }
 private struct BookMenuLabel:View {
@@ -330,6 +330,19 @@ struct LibraryBookRow:View {
         .accessibilityElement(children:.combine)
     }
 }
+struct LibraryGridTile:View{
+    let draft:ProjectSummary,store:ProjectStore
+    let small:Bool
+    var body:some View{HStack(alignment:.top,spacing:small ? 5:8){
+        LibraryCover(draft:draft,store:store,width:small ? 33:54,height:small ? 48:77)
+        VStack(alignment:.leading,spacing:4){
+            Text(draft.title).font(small ? .caption.weight(.semibold):.subheadline.weight(.semibold)).foregroundStyle(.primary).lineLimit(3)
+            if !draft.author.isEmpty{Text(draft.author).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+            Text(draft.format.uppercased()).font(.system(size:9,weight:.medium)).foregroundStyle(.tertiary)
+        }
+        Spacer(minLength:0)
+    }.padding(small ? 6:10).frame(maxWidth:.infinity,minHeight:small ? 76:102,alignment:.topLeading).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:10)).contentShape(Rectangle())}
+}
 enum LibrarySort:String,CaseIterable {case modified="最近编辑",imported="导入时间",title="书名 A–Z",author="作者 A–Z",filename="文件名 A–Z",words="字数",rating="评分"}
 struct RootView:View {
     @Bindable var model:Workspace
@@ -337,6 +350,8 @@ struct RootView:View {
     @State private var path:[UUID]=[]
     @State private var query=""
     @AppStorage("BookCraft.libraryLayout") private var layout=LibraryLayout.list
+    @AppStorage("BookCraft.libraryColumns") private var gridColumns=2
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicSize
     @AppStorage("BookCraft.librarySort") private var sort=LibrarySort.modified
     @AppStorage("BookCraft.libraryReverse") private var reverse=false
@@ -384,7 +399,6 @@ struct RootView:View {
         TabView(selection:Binding(get:{tab},set:chooseTab)) {
             NavigationStack {
                 List {
-                    Section {Button(action:selectFile){PrimaryMenuRow("导入电子书","plus.circle.fill","导入 TXT 或 EPUB，创建制作项目",showsChevron:true)}.accessibilityIdentifier("import-book").contextMenu{NavigationLink{LocalInboxView(model:model)}label:{Label("本机导入目录",systemImage:"folder")}}}
                     Section("快捷入口") {
                         NavigationLink{AutomationSetup(model:model,single:false)}label:{PrimaryMenuRow("批量转换","square.stack","一次处理多本电子书")}
                         NavigationLink{AutomationSetup(model:model,single:true)}label:{PrimaryMenuRow("一键排版","wand.and.stars","使用模板快速生成成品")}
@@ -398,7 +412,11 @@ struct RootView:View {
             NavigationStack(path:$path) {
                 libraryContent
                 .bookPage("书库").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"书名、作者、标签、系列")
-                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Button{layout=layout == .list ? .grid:.list}label:{Image(systemName:layout == .list ? "square.grid.2x2":"list.bullet")}.accessibilityLabel(layout == .list ? "切换方格":"切换列表");Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
+                .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{
+                    Button{changeLayout(.list,columns:2)}label:{Label("列表",systemImage:layout == .list ? "checkmark":"list.bullet")}
+                    Button{changeLayout(.grid,columns:2)}label:{Label("两列方格",systemImage:layout == .grid && gridColumns==2 ? "checkmark":"square.grid.2x2")}
+                    Button{changeLayout(.grid,columns:3)}label:{Label("三列方格",systemImage:layout == .grid && gridColumns==3 ? "checkmark":"square.grid.3x3")}
+                }label:{Image(systemName:layout == .list ? "list.bullet":gridColumns==3 ? "square.grid.3x3":"square.grid.2x2")}.accessibilityLabel("书库布局");Menu{Picker("排序",selection:$sort){ForEach(LibrarySort.allCases,id:\.self){Text($0.rawValue).tag($0)}};Toggle("逆序",isOn:$reverse);Divider();Picker("文件格式",selection:$formatFilter){Text("全部格式").tag("all");Text("EPUB").tag("epub");Text("TXT").tag("txt")};Picker("阅读状态",selection:$statusFilter){Text("全部状态").tag("all");Text("未设置").tag("");ForEach(["未读","阅读中","已读","搁置"],id:\.self){Text($0).tag($0)}};Button("清除筛选"){formatFilter="all";statusFilter="all"}}label:{Image(systemName:formatFilter=="all" && statusFilter=="all" ? "arrow.up.arrow.down":"line.3.horizontal.decrease.circle.fill")}.accessibilityLabel("排序");Button("导入",systemImage:"plus",action:selectFile).accessibilityIdentifier("library-import")}}
                 .navigationDestination(for:UUID.self){id in ProjectLoader(model:model,id:id)}
                 
             }.environment(\.bookEditorActive,!path.isEmpty).tabItem{Label("书库",systemImage:"books.vertical")}.tag(1)
@@ -418,6 +436,7 @@ struct RootView:View {
         .alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
         .overlay(alignment:.top){if model.busy{BookBusyIndicator().padding(.top,48)}}
     }
+    func changeLayout(_ next:LibraryLayout,columns:Int){withAnimation(reduceMotion ? nil:.easeInOut(duration:0.25)){layout=next;gridColumns=columns}}
     @ViewBuilder var libraryContent:some View {
         let entries=filteredProjects
         Group {
@@ -428,16 +447,16 @@ struct RootView:View {
                 }
             }else{
                 ScrollView{
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:dynamicSize.isAccessibilitySize ? 260:154),spacing:10)],alignment:.leading,spacing:10){
+                    LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:10),count:dynamicSize.isAccessibilitySize ? 1:(gridColumns==3 ? 3:2)),alignment:.leading,spacing:10){
                         ForEach(entries){d in
-                            NavigationLink(value:d.id){LibraryBookRow(draft:d,store:model.store,compact:true).padding(10).frame(minHeight:84).background(Color(uiColor:.secondarySystemGroupedBackground),in:RoundedRectangle(cornerRadius:12))}
+                            NavigationLink(value:d.id){LibraryGridTile(draft:d,store:model.store,small:gridColumns==3)}
                             .buttonStyle(.plain)
                         }
                     }.padding(12)
                     if !model.unreadableProjects.isEmpty{unreadableLink.padding()}
                 }.background(Color(uiColor:.systemGroupedBackground))
             }
-        }.overlay{if entries.isEmpty && model.unreadableProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
+        }.animation(reduceMotion ? nil:.easeInOut(duration:0.25),value:layout).animation(reduceMotion ? nil:.easeInOut(duration:0.25),value:gridColumns).overlay{if entries.isEmpty && model.unreadableProjects.isEmpty{ContentUnavailableView(model.projects.isEmpty ? "暂无书籍":"没有匹配书籍",systemImage:"books.vertical").allowsHitTesting(false)}}
     }
     var unreadableLink:some View {
         NavigationLink("有 \(model.unreadableProjects.count) 个项目暂时无法打开"){List{
