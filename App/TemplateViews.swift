@@ -14,10 +14,14 @@ struct TemplateHome:View {
             NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack","创建和管理完整制作模板")}
             NavigationLink{List{ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.bookPage("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack","分别管理扉页、正文和封面")}
             NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down","从文件导入模板包")}
-            NavigationLink{List{ForEach([PageTheme.classic,.modern,.paper,.minimal],id:\.rawValue){theme in NavigationLink{TemplateEditor(model:model,initial:TemplateEngine.preset(theme),name:theme.label)}label:{MenuRow(theme.label,"doc.richtext")}}}.bookPage("预设模板")}label:{PrimaryMenuRow("预设模板","swatchpalette","浏览内置排版风格")}
+            NavigationLink{List{
+                NavigationLink{TemplateEditor(model:model,initial:frontPreset(.qidianPreset()),name:"起点式扉页",kind:.frontPages)}label:{MenuRow("起点式扉页","doc.richtext","红色标识 · 波浪分隔线")}
+                NavigationLink{TemplateEditor(model:model,initial:frontPreset(.qimaoPreset()),name:"七猫式扉页",kind:.frontPages)}label:{MenuRow("七猫式扉页","doc.richtext","白底 · 三列资料")}
+            }.bookPage("初始扉页模板")}label:{PrimaryMenuRow("预设模板","swatchpalette","两种可完全自定义的扉页")}
         }
         Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder","集中管理图片、字体和 CSS")}}
     }.bookPage("模板")}
+    private func frontPreset(_ page:FrontPage)->TemplateRecipe{var recipe=TemplateRecipe(),design=BookDesign();design.frontPages=[page];recipe.design=design;return recipe}
 }
 struct TemplateImportView:View {
     let model:Workspace
