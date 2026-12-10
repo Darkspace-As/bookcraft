@@ -90,7 +90,7 @@ struct FrontPageStyleForm:View {
             Section("背景"){
                 FrontColorSetting(title:"背景颜色",value:$page.background,fallback:"#FFFFFF")
                 if let data=page.backgroundImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:90)}
-                Button("选择背景图片",systemImage:"photo"){importing=true}
+                Button("选择背景图片",systemImage:"photo"){model.chooseFiles(types:[.png,.jpeg],multiple:false,origin:"扉页背景"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=UserFacingError.message(error)}}}
                 NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")}
                 Button("移除背景图片",role:.destructive){page.backgroundImage=nil}.disabled(page.backgroundImage==nil)
                 Picker("图片适配",selection:Binding(get:{page.backgroundFit ?? .cover},set:{page.backgroundFit=$0})){Text("完整显示").tag(FrontImageFit.contain);Text("填满裁切").tag(FrontImageFit.cover);Text("拉伸").tag(FrontImageFit.fill)}
@@ -102,7 +102,7 @@ struct FrontPageStyleForm:View {
                 NumberSetting(title:"右",value:$page.paddingRight,fallback:page.horizontalPadding ?? 10,range:0...40,step:1)
             }
         }
-    }.bookPage("背景设置").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do{let url=try result.get(),access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=String(describing:error)}}.assetError($error)}
+    }.bookPage("背景设置").assetError($error)}
     func select(_ data:Data){guard FrontPageRenderer.acceptsImage(data) else{error="请选择不超过 4 MiB 的有效 PNG/JPEG。";return};page.backgroundImage=data}
 }
 struct FrontBlockList:View {
@@ -144,7 +144,7 @@ struct FrontBlockEditor:View {
         case .text,.keyValue,.seal:NavigationLink{FrontValueForm(value:$block.value,page:$page,context:context)}label:{MenuRow("内容绑定","text.cursor",block.value.field.label)};if [.text,.keyValue,.seal].contains(block.kind){NavigationLink("附加文字"){FrontValueForm(value:$block.secondary,page:$page,context:context)}}
         case .cover,.image:
             Section("图片"){
-                if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){importing=true};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)
+                if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){model.chooseFiles(types:[.png,.jpeg],multiple:false,origin:"扉页组件图片"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=UserFacingError.message(error)}}};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)
                 if block.kind == .cover{Text("不指定图片时使用当前书籍的封面。").font(.caption).foregroundStyle(.secondary)}
                 NavigationLink("图片替代文字"){FrontValueForm(value:$block.value,page:$page,context:context)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow);NumberSetting(title:"固定高度 (em)",value:$block.imageHeight,fallback:10,range:1...40,step:0.5);Button("使用原图比例"){block.imageHeight=nil};Picker("图片适配",selection:Binding(get:{block.imageFit ?? .contain},set:{block.imageFit=$0})){ForEach(FrontImageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}}
             }
@@ -163,7 +163,7 @@ struct FrontBlockEditor:View {
             number("背景圆角 (px)",$block.radius,0...30,1)
         }
         Section("高级"){NavigationLink{FrontBlockCodeEditor(block:$block,page:$page,context:context)}label:{MenuRow("代码自定义","chevron.left.forwardslash.chevron.right","JSON 定义 · 可视化设置双向同步")}}
-    }}.bookPage(block.name).fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in do{let url=try result.get(),access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=String(describing:error)}}.assetError($error)}
+    }}.bookPage(block.name).assetError($error)}
     func select(_ data:Data){guard FrontPageRenderer.acceptsImage(data) else{error="请选择不超过 4 MiB、1600 万像素的 PNG/JPEG。";return};block.image=data}
     func number(_ title:String,_ value:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View{NumberSetting(title:title,value:Binding(get:{Optional(value.wrappedValue)},set:{if let v=$0{value.wrappedValue=v}}),fallback:range.lowerBound,range:range,step:step)}
 }
@@ -328,9 +328,9 @@ struct TypographyView:View {
     var body:some View { List {
         Section{NavigationLink{QuickTypographyStudio(draft:$draft,dirty:$dirty,initial:style.wrappedValue)}label:{PrimaryMenuRow("可视化排版","textformat.size","边看正文边调整字号、行距、段距和配色",expanded:true)}}
         NavigationLink { FontView(style:style,design:design) } label:{MenuRow("正文字体","textformat.size","字体、字号、字重、字距")}
-        NavigationLink { ParagraphView(style:style) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
-        NavigationLink { HeadingView(style:style) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
-        NavigationLink { LayoutView(style:style) } label:{MenuRow("页面布局","rectangle.inset.filled","边距、颜色、脚注")}
+        NavigationLink { ParagraphView(style:style,design:design.wrappedValue) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
+        NavigationLink { HeadingView(style:style,design:design.wrappedValue) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
+        NavigationLink { LayoutView(style:style,design:design.wrappedValue) } label:{MenuRow("页面布局","rectangle.inset.filled","边距、颜色、脚注")}
         Section { Text("已有 EPUB 的原内联样式可能覆盖新增 CSS。实际显示取决于阅读器。 ").font(.caption).foregroundStyle(.secondary) }
     }.bookPage("排版设计") }
 }
@@ -435,7 +435,7 @@ struct NumberSetting:View {
 struct FontView:View {
     @Environment(Workspace.self) private var model
     @Binding var style:Typography;@Binding var design:BookDesign;@State private var importing=false;@State private var error:String?
-    var body:some View { VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy);Text("系统").tag(BodyFont.system);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){model.chooseFiles(types:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data],multiple:false,origin:"嵌入字体"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(url);design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{model.error=UserFacingError.message(error)}}}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif;if style.headingFont == .embedded{style.headingFont=nil}}} } }}.bookPage("正文字体").fileImporter(isPresented:$importing,allowedContentTypes:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data]){result in do {guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(result.get());design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{self.error=String(describing:error)}}.assetError($error) }
+    var body:some View { VStack(spacing:0){TypographyLiveSample(style:style,design:design);Form { Section("字体") { Picker("字体族",selection:Binding(get:{style.font ?? .serif},set:{style.font=$0})){Text("衬线").tag(BodyFont.serif);Text("无衬线").tag(BodyFont.sansSerif);Text("等宽").tag(BodyFont.monospace);Text("手写").tag(BodyFont.cursive);Text("装饰").tag(BodyFont.fantasy);Text("系统").tag(BodyFont.system);if design.fontData != nil {Text("嵌入字体").tag(BodyFont.embedded)}};NumberSetting(title:"字号 (em)",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05);Picker("字重",selection:Binding(get:{style.weight ?? 400},set:{style.weight=$0})){ForEach(Array(stride(from:100,through:900,by:100)),id:\.self){Text("\($0)").tag($0)}};NumberSetting(title:"字距 (em)",value:$style.letterSpacingEm,fallback:0,range:-0.1...0.5,step:0.01) };Section("嵌入字体") { Button("导入 TTF / OTF / WOFF2"){model.chooseFiles(types:["ttf","otf","woff2"].compactMap{UTType(filenameExtension:$0)} + [.data],multiple:false,origin:"嵌入字体"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{guard model.preferences.fontRights else{throw BookError.invalid("font rights")};let asset=try model.assets.add(url);design.fontData=try model.assets.bytes(asset);design.fontEmbeddingAuthorized=true;style.font = .embedded}catch{model.error=UserFacingError.message(error)}}}.disabled(!model.preferences.fontRights);NavigationLink{AssetChoice(model:model,kind:.font){_,data in design.fontData=data;design.fontEmbeddingAuthorized=true;style.font = .embedded}}label:{MenuRow("从资源库选择","folder")}.disabled(!model.preferences.fontRights);if design.fontData != nil {Button("移除字体",role:.destructive){design.fontData=nil;style.font = .serif;if style.headingFont == .embedded{style.headingFont=nil}}} } }}.bookPage("正文字体").assetError($error) }
 }
 struct ParagraphView:View {
     @Binding var style:Typography
@@ -473,7 +473,7 @@ struct LayoutView:View {
         Section("分页偏好"){Picker("单页 / 双页",selection:$style.pageSpread){Text("保留原书").tag(nil as String?);Text("自动").tag(Optional("auto"));Text("单页").tag(Optional("none"));Text("双页").tag(Optional("both"))}
             Stepper("页顶至少 \(style.widows ?? 2) 行",value:Binding(get:{style.widows ?? 2},set:{style.widows=$0}),in:1...5)
             Stepper("页底至少 \(style.orphans ?? 2) 行",value:Binding(get:{style.orphans ?? 2},set:{style.orphans=$0}),in:1...5)
-            Text("流式 EPUB 的分页、底端对齐及页眉页脚由阅读器控制，双页和孤行设置属于输出偏好，不保证所有阅读器执行。").font(.caption).foregroundStyle(.secondary)
+
         }
         Section("书匠预览页眉与页脚"){
             NavigationLink{FurnitureEditor(title:"页眉",config:$style.previewHeader)}label:{MenuRow("页眉","rectangle.topthird.inset.filled","左右及居中内容、字体与间距")}
