@@ -162,11 +162,12 @@ extension EnvironmentValues {
 }
 struct BookPageStyle:ViewModifier {
     let title:String
+    var root:Bool=false
     @Environment(Workspace.self) private var model
     @Environment(\.accessibilityReduceTransparency) private var reduced
     @Environment(\.bookEditorActive) private var editorActive
     @ViewBuilder func body(content:Content)->some View {
-        let base=content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(editorActive ? .hidden:.automatic,for:.tabBar)
+        let base=content.navigationTitle(title).navigationBarTitleDisplayMode(.inline).toolbar(root && !editorActive ? .automatic:.hidden,for:.tabBar)
         if reduced || model.preferences.blurWorkbenchHeader==false {
             base.toolbarBackground(Color(uiColor:.systemBackground),for:.navigationBar).toolbarBackground(.visible,for:.navigationBar)
         }else{
@@ -183,10 +184,10 @@ struct BookPageStyle:ViewModifier {
     }
 }
 extension View {
-    func bookPage(_ title:String)->some View {modifier(BookPageStyle(title:title))}
+    func bookPage(_ title:String,root:Bool=false)->some View {modifier(BookPageStyle(title:title,root:root))}
     @ViewBuilder func bookTabBehavior(minimize:Bool)->some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0,*) {self.tabBarMinimizeBehavior(minimize ? .onScrollDown:.never)}else{self}
+        if #available(iOS 26.0,*) {self.tabBarMinimizeBehavior(minimize ? .onScrollDown : .never)}else{self}
         #else
         self
         #endif
@@ -228,11 +229,11 @@ private struct BookMenuLabel:View {
             Image(systemName:icon).font(primary ? .title3:.body).foregroundStyle(.tint).frame(width:iconWidth+(expanded ? 4:0)).accessibilityHidden(true)
             VStack(alignment:.leading,spacing:3){
                 Text(title).font(titleFont).foregroundStyle(.primary).fixedSize(horizontal:false,vertical:true)
-                if !detail.isEmpty{Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)}
+                
             }
             Spacer(minLength:4)
             if showsChevron{Image(systemName:"chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)}
-        }.frame(maxWidth:.infinity,minHeight:primary ? (expanded ? 58:48):DesignSystem.rowHeight,alignment:.leading)
+        }.frame(maxWidth:.infinity,minHeight:DesignSystem.rowHeight,alignment:.leading)
         .padding(.vertical,primary ? 2:0).contentShape(Rectangle()).accessibilityElement(children:.combine)
     }
     var titleFont:Font {
@@ -399,19 +400,18 @@ struct RootView:View {
         TabView(selection:Binding(get:{tab},set:chooseTab)) {
             NavigationStack {
                 List {
-                    Section("快捷入口") {
-                        NavigationLink{AutomationSetup(model:model,single:false)}label:{PrimaryMenuRow("批量转换","square.stack","一次处理多本电子书")}
-                        NavigationLink{AutomationSetup(model:model,single:true)}label:{PrimaryMenuRow("一键排版","wand.and.stars","使用模板快速生成成品")}
-                        NavigationLink{AutomationSchemesView(model:model)}label:{PrimaryMenuRow("自动化方案","slider.horizontal.3","保存并复用常用制作流程")}
-                        NavigationLink{TaskHistoryView(model:model)}label:{PrimaryMenuRow("历史任务","clock.arrow.circlepath","查看转换结果和任务记录")}
+                    Section("快捷入口"){
+                        NavigationLink{AutomationSetup(model:model,single:true)}label:{PrimaryMenuRow("单本转换","book")}
+                        NavigationLink{AutomationSetup(model:model,single:false)}label:{PrimaryMenuRow("批量转换","square.stack")}
+                        NavigationLink{TaskHistoryView(model:model)}label:{PrimaryMenuRow("历史任务","clock.arrow.circlepath")}
+                        NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.bookPage("最近项目")}label:{PrimaryMenuRow("最近项目","clock")}
                     }
-                    Section{NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.bookPage("最近项目")}label:{PrimaryMenuRow("最近项目","clock","继续编辑最近处理的书籍")}}
-                }.bookPage("工作台")
+                }.bookPage("工作台",root:true)
                     
             }.tabItem{Label("工作台",systemImage:"house")}.tag(0)
             NavigationStack(path:$path) {
                 libraryContent
-                .bookPage("书库").searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"书名、作者、标签、系列")
+                .bookPage("书库",root:true).searchable(text:$query,placement:.navigationBarDrawer(displayMode:.always),prompt:"书名、作者、标签、系列")
                 .toolbar{ToolbarItemGroup(placement:.topBarTrailing){Menu{
                     Button{changeLayout(.list,columns:2)}label:{Label("列表",systemImage:layout == .list ? "checkmark":"list.bullet")}
                     Button{changeLayout(.grid,columns:2)}label:{Label("两列方格",systemImage:layout == .grid && gridColumns==2 ? "checkmark":"square.grid.2x2")}
@@ -430,7 +430,7 @@ struct RootView:View {
                 let marker=model.logsURL.deletingLastPathComponent().appendingPathComponent("import-smoke.txt")
                 try? Data((passed ? "PASS":"FAIL").utf8).write(to:marker,options:.atomic)
             }
-            if ProcessInfo.processInfo.arguments.contains("--bookcraft-picker-smoke"){try? await Task.sleep(for:.milliseconds(700));selectFile()}
+            if ProcessInfo.processInfo.arguments.contains("--bookcraft-picker-smoke"){tab=1;try? await Task.sleep(for:.milliseconds(700));selectFile()}
         }
         .onOpenURL{url in model.log("从其他应用接收文件");receive(url)}
         .alert("操作未完成",isPresented:Binding(get:{model.error != nil || model.queue.error != nil},set:{if !$0{model.error=nil;model.queue.error=nil}})){Button("好",role:.cancel){model.error=nil;model.queue.error=nil}}message:{Text(model.error ?? model.queue.error ?? "")}
