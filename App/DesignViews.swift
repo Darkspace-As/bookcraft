@@ -15,7 +15,7 @@ struct PageDesignView:View {
         NavigationLink { InfoPageView(design:design) } label:{ MenuRow("书籍信息页","info.circle",draft.design?.infoPage == nil ? "关闭" : "启用") }
         NavigationLink{ReviewPageView(design:design,defaultText:draft.details?.review ?? "")}label:{MenuRow("书评页","text.bubble","独立书评与收藏评论")}
         NavigationLink{CustomPagesView(design:design)}label:{MenuRow("自定义页面","plus.rectangle","添加、排序和编辑独立文字页")}
-        Section { Button("恢复原书设计",role:.destructive){resetDesign=true}; Text("恢复原书设计会清除本项目新增的扉页、封面、字体及排版配置，不会修改源文件。 ").font(.caption).foregroundStyle(.secondary) }
+        Section { Button("恢复原书设计",role:.destructive){resetDesign=true} }
     }.bookPage("页面设计").confirmationDialog("清除本项目新增设计？",isPresented:$resetDesign,titleVisibility:.visible){Button("确认清除",role:.destructive){draft.design=nil;dirty=true};Button("取消",role:.cancel){}} }
 }
 struct FrontPagesView:View {
@@ -145,7 +145,7 @@ struct FrontBlockEditor:View {
         case .cover,.image:
             Section("图片"){
                 if let data=block.image{LabeledContent("图片大小",value:ByteCountFormatter.string(fromByteCount:Int64(data.count),countStyle:.file))};Button("导入 PNG / JPEG"){model.chooseFiles(types:[.png,.jpeg],multiple:false,origin:"扉页组件图片"){urls in guard let url=urls.first else{return};let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{select(try ImportFileAccess.read(url,limit:4*1024*1024))}catch{self.error=UserFacingError.message(error)}}};NavigationLink{AssetChoice(model:model,kind:.image){_,data in select(data)}}label:{MenuRow("从资源库选择","folder")};Button("移除图片",role:.destructive){block.image=nil}.disabled(block.image==nil)
-                if block.kind == .cover{Text("不指定图片时使用当前书籍的封面。").font(.caption).foregroundStyle(.secondary)}
+                
                 NavigationLink("图片替代文字"){FrontValueForm(value:$block.value,page:$page,context:context)};number("圆角 (px)",$block.radius,0...30,1);Toggle("边框",isOn:$block.border);Toggle("阴影",isOn:$block.shadow);NumberSetting(title:"固定高度 (em)",value:$block.imageHeight,fallback:10,range:1...40,step:0.5);Button("使用原图比例"){block.imageHeight=nil};Picker("图片适配",selection:Binding(get:{block.imageFit ?? .contain},set:{block.imageFit=$0})){ForEach(FrontImageFit.allCases,id:\.self){Text($0.rawValue).tag($0)}}
             }
         case .grid:Stepper("列数：\(block.columns)",value:$block.columns,in:2...4);NavigationLink{FrontGridItemsView(items:$block.items,page:$page,context:context)}label:{MenuRow("网格项目","square.grid.2x2","\(block.items.count) 项")};number("副标题字号",$block.secondarySize,0.5...2,0.05);FrontColorSetting(title:"副标题颜色",value:$block.secondaryColor,fallback:"#666666")
@@ -185,7 +185,6 @@ struct FrontBlockCodeEditor:View{
         Form{
             Section("组件代码 (JSON)"){
                 TextEditor(text:$code).font(.system(.caption,design:.monospaced)).textInputAutocapitalization(.never).autocorrectionDisabled().frame(minHeight:240)
-                Text("修改文字字段、字体、颜色、布局、图片 Base64 或组件类型。仅解析数据，不执行 JavaScript。").font(.caption).foregroundStyle(.secondary)
                 if let error{Text(error).foregroundStyle(.red).font(.caption)}
                 if initialized && candidate==nil{Text("代码暂时无效，预览保留已应用的组件。").foregroundStyle(.secondary).font(.caption)}
                 Button("还原当前组件代码"){load()}
@@ -331,7 +330,6 @@ struct TypographyView:View {
         NavigationLink { ParagraphView(style:style,design:design.wrappedValue) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
         NavigationLink { HeadingView(style:style,design:design.wrappedValue) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
         NavigationLink { LayoutView(style:style,design:design.wrappedValue) } label:{MenuRow("页面布局","rectangle.inset.filled","边距、颜色、脚注")}
-        Section { Text("已有 EPUB 的原内联样式可能覆盖新增 CSS。实际显示取决于阅读器。 ").font(.caption).foregroundStyle(.secondary) }
     }.bookPage("排版设计") }
 }
 
@@ -478,7 +476,7 @@ struct LayoutView:View {
         Section("书匠预览页眉与页脚"){
             NavigationLink{FurnitureEditor(title:"页眉",config:$style.previewHeader)}label:{MenuRow("页眉","rectangle.topthird.inset.filled","左右及居中内容、字体与间距")}
             NavigationLink{FurnitureEditor(title:"页脚",config:$style.previewFooter)}label:{MenuRow("页脚","rectangle.bottomthird.inset.filled","左右及居中内容、字体与间距")}
-            Text("只作用于书匠成品预览，不向 EPUB 正文插入重复页眉页脚。").font(.caption).foregroundStyle(.secondary)
+            
         }
         NavigationLink{TypographyColors(style:$style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
         Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}
