@@ -212,12 +212,19 @@ public actor AutomationQueue {
             else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
             try Task.checkCancellation()
             progress.set(.template);var d=draft
-            if let template {let applied=try TemplateEngine.prepare(template,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
+            if let template {
+                var selected=template
+                if options.preserveBookCover==true{
+                    var recipe=template.recipe
+                    recipe.design?.coverImage=draft.design?.coverImage
+                    selected=TemplateRevision(id:template.id,revision:template.revision,name:template.name,kind:template.kind,recipe:recipe,created:template.created)
+                }
+                let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
                 if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
             // Preserve each book's own cover rather than copying a template's unrelated cover.
             if options.preserveBookCover==true{
-                d.design?.coverImage=draft.design?.coverImage
+                if let own=draft.design?.coverImage{var design=d.design ?? BookDesign();design.coverImage=own;d.design=design}else{d.design?.coverImage=nil}
                 if try store.coverData(draft)==nil{
                     let keys=[Self.coverKey(draft.title),Self.coverKey((draft.filename as NSString).deletingPathExtension)]
                     let matches=keys.compactMap{options.matchedCovers?[$0]}
