@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import BookCore
 
 extension TemplateKind {
+    static var selectableChildren:[Self]{[.typography,.frontPages,.cleanup,.output]}
     var label:String { switch self {case .complete:"完整模板";case .typography:"正文排版";case .frontPages:"扉页";case .cover:"封面";case .info:"信息页";case .cleanup:"文本整理";case .output:"输出格式"} }
 }
 struct TemplateHome:View {
@@ -12,37 +13,36 @@ struct TemplateHome:View {
         Section{
             NavigationLink{DefaultTemplateView(model:model)}label:{PrimaryMenuRow("默认模板","checkmark.seal","选择常用制作模板")}
             NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack","创建和管理完整制作模板")}
-            NavigationLink{List{ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.bookPage("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack","分别管理扉页、正文和封面")}
+            NavigationLink{List{ForEach(TemplateKind.selectableChildren,id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.bookPage("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack")}
             NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down","从文件导入模板包")}
-            NavigationLink{List{
-                NavigationLink{TemplateEditor(model:model,initial:frontPreset(.qidianPreset()),name:"起点式扉页",kind:.frontPages)}label:{MenuRow("起点式扉页","doc.richtext","红色标识 · 波浪分隔线")}
-                NavigationLink{TemplateEditor(model:model,initial:frontPreset(.qimaoPreset()),name:"七猫式扉页",kind:.frontPages)}label:{MenuRow("七猫式扉页","doc.richtext","白底 · 三列资料")}
-            }.bookPage("初始扉页模板")}label:{PrimaryMenuRow("预设模板","swatchpalette","两种可完全自定义的扉页")}
+
         }
         Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder","集中管理图片、字体和 CSS")}}
     }.bookPage("模板")}
-    private func frontPreset(_ page:FrontPage)->TemplateRecipe{var recipe=TemplateRecipe(),design=BookDesign();design.frontPages=[page];recipe.design=design;return recipe}
+
 }
 struct TemplateImportView:View {
     let model:Workspace
-    @State private var importing=false
     @State private var imported=""
-    var body:some View{List{Button("选择模板文件",systemImage:"square.and.arrow.down"){importing=true};if !imported.isEmpty{Text(imported).foregroundStyle(.secondary)}}.bookPage("导入模板文件").fileImporter(isPresented:$importing,allowedContentTypes:[.item]){result in
-        do{let url=try result.get(),scope=url.startAccessingSecurityScopedResource(),allowed=model.preferences.fontRights,store=model.templates
-            Task{defer{if scope{url.stopAccessingSecurityScopedResource()}};if let item=await model.work({_ in try store.importArchive(ImportFileAccess.read(url,limit:96*1024*1024),confirmFont:allowed)}){imported="已导入：\(item.name)"}}
-        }catch{model.error=String(describing:error)}
-    }}
+    var body:some View{List{
+        Button("选择模板文件",systemImage:"square.and.arrow.down"){model.chooseFiles(types:[.json,.data],multiple:false,origin:"模板导入"){urls in if let url=urls.first{receive(url)}}}.disabled(model.pickerActive)
+        if !imported.isEmpty{Text(imported).foregroundStyle(.secondary)}
+    }.bookPage("导入模板文件")}
+    func receive(_ url:URL){
+        let scope=url.startAccessingSecurityScopedResource(),allowed=model.preferences.fontRights,store=model.templates
+        Task{defer{if scope{url.stopAccessingSecurityScopedResource()}};if let item=await model.work(queueIfBusy:true,{_ in try store.importArchive(ImportFileAccess.read(url,limit:96*1024*1024),confirmFont:allowed)}){imported="已导入：\(item.name)"}}
+    }
 }
 struct TemplateList:View {
     let model:Workspace;let kind:TemplateKind
     @State private var catalog=TemplateCatalog()
-    var body:some View {List {ForEach(catalog.latest.filter{$0.kind==kind}){t in NavigationLink{TemplateEditor(model:model,initial:t.recipe,name:t.name,kind:t.kind,existing:t)}label:{MenuRow(t.name,"doc.richtext","版本 \(t.revision)")}};NavigationLink{TemplateEditor(model:model,initial:TemplateRecipe(),kind:kind)}label:{MenuRow("新建","plus")}}.bookPage(kind.label).onAppear{Task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}}}
+    var body:some View {List {ForEach(catalog.latest.filter{$0.kind==kind}){t in NavigationLink{TemplateEditor(model:model,initial:t.recipe,name:t.name,kind:t.kind,existing:t)}label:{MenuRow(t.name,"doc.richtext","版本 \(t.revision)")}};NavigationLink{TemplateEditor(model:model,initial:TemplateRecipe(),kind:kind)}label:{MenuRow("新建","plus")}}.bookPage(kind.label).onAppear{Task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}}
 }
 struct DefaultTemplateView:View {
     let model:Workspace;@State private var catalog=TemplateCatalog()
     var body:some View {List {Button{select(nil)}label:{row("不使用默认模板",catalog.defaultID==nil)};ForEach(catalog.latest.filter{$0.kind == .complete}){t in Button{select(t.id)}label:{row(t.name,catalog.defaultID==t.id)}}}.bookPage("默认模板").task{await refresh()}}
     func row(_ name:String,_ selected:Bool)->some View{HStack{Text(name);Spacer();if selected{Image(systemName:"checkmark")}}}
-    func refresh() async{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}
+    func refresh() async{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}
     func select(_ id:UUID?){let store=model.templates;Task{if await model.work({_ in try store.setDefault(id);return true})==true{await refresh()}}}
 }
 struct TemplateEditor:View {
@@ -55,23 +55,80 @@ struct TemplateEditor:View {
     var style:Binding<Typography>{Binding(get:{recipe.design?.typography ?? Typography()},set:{v in var d=recipe.design ?? BookDesign();d.typography=v;recipe.design=d})}
     var body:some View {List {
         Section("基本信息"){TextField("模板名称",text:$name);LabeledContent("类型",value:kind.label);if let existing{LabeledContent("版本",value:String(existing.revision))}}
-        if kind == .typography {Section("应用方式"){Toggle("仅覆盖已设置的字段",isOn:Binding(get:{recipe.overlayTypography==true},set:{recipe.overlayTypography=$0}));Text("启用后，未设置的参数保持目标项目原样；关闭则替换整组正文配置。 ").font(.caption).foregroundStyle(.secondary)}}
-        Section("配置") {
-            if kind == .complete || kind == .frontPages {NavigationLink{FrontPagesView(design:design)}label:{MenuRow("扉页","doc.richtext")}}
-            if kind == .complete || kind == .cover {NavigationLink{CoverView(design:design)}label:{MenuRow("封面","photo")}}
-            if kind == .complete || kind == .info {NavigationLink{InfoPageView(design:design)}label:{MenuRow("信息页","info.circle")}}
-            if kind == .complete || kind == .typography {NavigationLink{List{NavigationLink("字体"){FontView(style:style,design:design)};NavigationLink("段落"){ParagraphView(style:style)};NavigationLink("章节标题"){HeadingView(style:style)};NavigationLink("页面布局"){LayoutView(style:style)}}.bookPage("正文排版")}label:{MenuRow("正文排版","textformat")}}
-            if kind == .complete || kind == .cleanup {NavigationLink{TemplateCleanup(recipe:$recipe)}label:{MenuRow("文本整理","wand.and.stars",recipe.plan==nil ? "未启用":"已启用")}}
-            if kind == .complete || kind == .output {Picker("输出格式",selection:$recipe.output){Text("不指定").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}}
+        if kind == .complete {
+            Section{
+                NavigationLink{CompleteTemplateConfig(model:model,recipe:$recipe)}label:{MenuRow("配置与组合子模板","square.stack")}
+            }
+        }else{
+            Section("配置"){
+                if kind == .frontPages{NavigationLink{FrontPagesView(design:design)}label:{MenuRow("扉页","doc.richtext")}}
+                if kind == .typography{NavigationLink{TemplateTypographyStudio(recipe:$recipe)}label:{MenuRow("正文排版","textformat")}}
+                if kind == .cleanup{NavigationLink{TemplateCleanup(recipe:$recipe)}label:{MenuRow("文本整理","wand.and.stars")}}
+                if kind == .output{Picker("输出格式",selection:$recipe.output){Text("不指定").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}}
+            }
         }
-        if kind == .complete {Section("组合子模板"){ForEach(TemplateKind.allCases.filter{$0 != .complete},id:\.self){k in NavigationLink{List(catalog.latest.filter{$0.kind==k}){t in Button(t.name){recipe=TemplateEngine.merge(recipe,t.recipe,kind:k)}}.bookPage(k.label)}label:{MenuRow(k.label,"square.stack")}};Text("选中的子模板版本会复制到完整模板，之后编辑原子模板不会改变已经保存的组合。").font(.caption)}}
         Section {Button("保存模板",systemImage:"checkmark"){save(false)}.disabled(name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty);if existing != nil{Button("另存为副本"){save(true)};Button("生成分享文件"){share()};if let exported{ShareLink(item:exported)};NavigationLink("历史版本"){List(catalog.revisions.filter{$0.id==existing?.id}.reversed()){t in Button("版本 \(t.revision)"){recipe=t.recipe;name=t.name}}.bookPage("历史版本")};Button("删除模板",role:.destructive){deleting=true}}}
-        Section{Text("支持变量 {{title}}、{{author}}、{{wordCount}}、{{edition}}。完整模板替换项目的设计与整理配置，子模板只覆盖相应类别。 ").font(.caption).foregroundStyle(.secondary)}
     }.bookPage("模板编辑").task{await refresh()}.confirmationDialog("删除模板及其历史版本？",isPresented:$deleting){Button("删除",role:.destructive){guard let id=existing?.id else{return};let store=model.templates;Task{if await model.work({_ in try store.delete(id);return true})==true{dismiss()}}}}
     }
-    func refresh() async{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}
+    func refresh() async{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}
     func save(_ copy:Bool){let store=model.templates,n=name,r=recipe,k=kind,id=copy ? nil:existing?.id,revision=copy ? nil:existing?.revision;Task{if let t=await model.work({_ in try store.save(name:n,kind:k,recipe:r,id:id,expectedRevision:revision)}){existing=t;exported=nil;await refresh()}}}
     func share(){guard let t=existing else{return};let store=model.templates;Task{exported=await model.work{_ in let data=try store.export(t);let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-template.json");try data.write(to:url,options:.withoutOverwriting);return url}}}
+}
+struct CompleteTemplateConfig:View{
+    let model:Workspace
+    @Binding var recipe:TemplateRecipe
+    @State private var catalog=TemplateCatalog()
+    var design:Binding<BookDesign>{Binding(get:{recipe.design ?? BookDesign()},set:{recipe.design=$0})}
+    var body:some View{List{
+        Section("组合子模板"){
+            ForEach(TemplateKind.selectableChildren,id:\.self){kind in
+                NavigationLink{SubtemplateSelection(model:model,kind:kind,recipe:$recipe)}label:{MenuRow(kind.label,"square.stack",recipe.componentNames?[kind.rawValue] ?? "未选择")}
+            }
+        }
+        Section("调整当前配置"){
+            NavigationLink{FrontPagesView(design:design)}label:{MenuRow("扉页","doc.richtext")}
+            NavigationLink{TemplateTypographyStudio(recipe:$recipe)}label:{MenuRow("正文排版","textformat")}
+            NavigationLink{InfoPageView(design:design)}label:{MenuRow("信息页","info.circle",recipe.design?.infoPage==nil ? "关闭":"启用")}
+            NavigationLink{TemplateCleanup(recipe:$recipe)}label:{MenuRow("文本整理","wand.and.stars",recipe.plan==nil ? "关闭":"启用")}
+            Picker("输出格式",selection:$recipe.output){Text("不指定").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))}
+        }
+    }.bookPage("完整模板配置")}
+}
+struct SubtemplateSelection:View{
+    let model:Workspace
+    let kind:TemplateKind
+    @Binding var recipe:TemplateRecipe
+    @State private var entries:[TemplateRevision]=[]
+    @State private var loaded=false
+    @Environment(\.dismiss) private var dismiss
+    var body:some View{List{
+        if !loaded{ProgressView("读取子模板")}
+        else if entries.isEmpty{ContentUnavailableView("暂无\(kind.label)子模板",systemImage:"square.stack");NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow("新建子模板","plus")}}
+        ForEach(entries){entry in
+            Button{
+                var next=TemplateEngine.merge(recipe,entry.recipe,kind:kind)
+                var names=recipe.componentNames ?? [:];names[kind.rawValue]=entry.name;next.componentNames=names
+                recipe=next;dismiss()
+            }label:{HStack{Text(entry.name).foregroundStyle(.primary);Spacer();if recipe.componentNames?[kind.rawValue]==entry.name{Image(systemName:"checkmark").foregroundStyle(.tint)}}.contentShape(Rectangle())}.buttonStyle(.borderless)
+        }
+        Button("取消组合（保留当前配置）"){var names=recipe.componentNames ?? [:];names[kind.rawValue]=nil;recipe.componentNames=names;dismiss()}.disabled(recipe.componentNames?[kind.rawValue]==nil)
+    }.bookPage(kind.label).task{await reload()}.onAppear{Task{await reload()}}}
+    func reload()async{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){entries=c.latest.filter{$0.kind==kind};loaded=true}}
+}
+struct TemplateTypographyStudio:View{
+    @Binding var recipe:TemplateRecipe
+    var design:Binding<BookDesign>{Binding(get:{recipe.design ?? BookDesign()},set:{recipe.design=$0})}
+    var style:Binding<Typography>{Binding(get:{recipe.design?.typography ?? Typography()},set:{v in var d=recipe.design ?? BookDesign();d.typography=v;recipe.design=d})}
+    var body:some View{VStack(spacing:0){
+        TypographyLiveSample(style:style.wrappedValue,design:design.wrappedValue)
+        List{
+            NavigationLink{FontView(style:style,design:design)}label:{MenuRow("正文字体","textformat")}
+            NavigationLink{ParagraphView(style:style)}label:{MenuRow("段落样式","text.alignleft")}
+            NavigationLink{HeadingView(style:style)}label:{MenuRow("章节标题","textformat.alt")}
+            NavigationLink{LayoutView(style:style)}label:{MenuRow("页面布局","rectangle.inset.filled")}
+            Toggle("仅覆盖已设置的字段",isOn:Binding(get:{recipe.overlayTypography==true},set:{recipe.overlayTypography=$0}))
+        }
+    }.bookPage("正文排版")}
 }
 struct TemplateCleanup:View {
     @Binding var recipe:TemplateRecipe
@@ -81,7 +138,7 @@ struct TemplateCleanup:View {
 struct ApplyTemplateView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var catalog=TemplateCatalog();@State private var application:TemplateApplication?;@State private var selectedName=""
-    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){guard a.draft.design?.fontData==nil || model.preferences.fontRights else{model.error="请在设置 → 权限与说明中确认字体授权。";application=nil;return};draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work({_ in try store.load()}){catalog=c}}}
+    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){guard a.draft.design?.fontData==nil || model.preferences.fontRights else{model.error="请在设置 → 权限与说明中确认字体授权。";application=nil;return};draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}
     func prepare(_ t:TemplateRevision){let d=draft,rights=model.preferences.fontRights;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0,confirmFont:rights)}}}
 }
 
