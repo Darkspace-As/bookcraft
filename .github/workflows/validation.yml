@@ -11,6 +11,7 @@ on:
       - 'Package.swift'
       - 'Scripts/**'
       - '.github/workflows/validation.yml'
+      - 'docs/RELEASE_NOTES.md'
 permissions:
   contents: read
 jobs:
