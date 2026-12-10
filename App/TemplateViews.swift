@@ -18,7 +18,7 @@ struct TemplateHome:View {
 
         }
         Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder")}}
-    }.bookPage("模板")}
+    }.bookPage("模板",root:true)}
 
 }
 struct TemplateImportView:View {
