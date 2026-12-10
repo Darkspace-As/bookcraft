@@ -1,4 +1,7 @@
 import SwiftUI
+import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 import Observation
 import UniformTypeIdentifiers
 import BookCore
@@ -50,10 +53,14 @@ struct AutomationSetup:View {
     var body:some View {Form{
         Section("输入") {Button("选择文件",systemImage:"folder"){model.chooseBooks(multiple:!single,origin:single ? "一键排版":"批量转换"){receiveFiles($0)}};NavigationLink{List{ForEach(model.projects){d in Button{toggle(d.id)}label:{HStack{Text(d.title);Spacer();if projects.contains(d.id){Image(systemName:"checkmark.circle.fill")}}}}}.bookPage("选择书库项目")}label:{MenuRow("书库项目","books.vertical","已选 \(projects.count) 本")};if !files.isEmpty {ForEach(Array(files.enumerated()),id:\.offset){_,url in Text(url.lastPathComponent).font(.caption)};Button("清空文件"){files=[]}};LabeledContent("总数",value:"\(count)")}
         Section("处理方案"){Picker("完整模板",selection:$selection){Text("保留项目配置 / 无模板").tag(nil as UUID?);ForEach(templates){t in Text(t.name).tag(Optional(t.id))}};NavigationLink{Form{Picker("输出格式",selection:$options.output){Text("按模板 / 默认 EPUB").tag(nil as BookFormat?);Text("EPUB").tag(Optional(BookFormat.epub));Text("TXT").tag(Optional(BookFormat.txt))};Picker("TXT 编码",selection:$encoding){Text("自动识别").tag(nil as TextEncoding?);ForEach(TextEncoding.allCases,id:\.rawValue){Text($0.rawValue).tag(Optional($0))}}}.bookPage("格式与编码")}label:{MenuRow("输出与编码","doc.badge.gearshape",options.output?.rawValue.uppercased() ?? "自动")};NavigationLink{Form{Toggle("预先确认模板的文本修改",isOn:$options.confirmChanges);Toggle("允许 EPUB 转 TXT 丢失样式资源",isOn:$options.allowLossy);Toggle("确认字体嵌入授权",isOn:$options.confirmFont);Text("默认不预先同意。需要确认的文本任务将暂停等待审阅；不支持的操作记录为失败。") .font(.caption)}.bookPage("安全与确认")}label:{MenuRow("处理权限","checkmark.shield")}}
+        Section("封面"){
+            Toggle("保留每本书原封面",isOn:Binding(get:{options.preserveBookCover ?? true},set:{options.preserveBookCover=$0}))
+            NavigationLink{BatchCoverLibrary(model:model,covers:Binding(get:{options.matchedCovers ?? [:]},set:{options.matchedCovers=$0;options.preserveBookCover=true}))}label:{MenuRow("封面自动匹配","photo", "\(options.matchedCovers?.count ?? 0) 张")}
+        }
         Section("保存常用方案"){TextField("方案名称",text:$schemeName);Button("保存方案"){let n=schemeName,id=selection,f=options.output;Task{await model.queue.saveScheme(n,template:id,output:f);schemeName=""}}.disabled(schemeName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}
         Section{Button(single ? "开始一键排版":"创建并开始批量任务",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized);Text("任务建立时复制输入并冻结模板；暂停、取消在当前书处理完毕后生效。原文件不修改。") .font(.caption).foregroundStyle(.secondary)}
     }.bookPage(single ? "一键排版":"批量配置").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
-    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};if let scheme{if let id=scheme.templateID,!templates.contains(where:{$0.id==id}){model.queue.error="方案引用的模板已删除，请重新选择。"};selection=templates.contains(where:{$0.id==scheme.templateID}) ? scheme.templateID:nil;options.output=scheme.output}else{selection=c.defaultID};encoding=model.encoding;initialized=true}catch{model.queue.error=String(describing:error)}}
+    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};if let scheme{if let id=scheme.templateID,!templates.contains(where:{$0.id==id}){model.queue.error="方案引用的模板已删除，请重新选择。"};selection=templates.contains(where:{$0.id==scheme.templateID}) ? scheme.templateID:nil;options.output=scheme.output}else{selection=c.defaultID};encoding=model.encoding;options.preserveBookCover=true;initialized=true}catch{model.queue.error=String(describing:error)}}
     .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}} }
     func receiveFiles(_ urls:[URL]){
         guard urls.allSatisfy({["txt","epub"].contains($0.pathExtension.lowercased())}) else{model.error="请选择 TXT 或 EPUB 文件";return}
@@ -66,6 +73,44 @@ struct AutomationSetup:View {
     func toggle(_ id:UUID){if projects.contains(id){projects.remove(id)}else{if single{files=[];projects=[]};if count<50{projects.insert(id)}else{model.queue.error="每批最多 50 本。"}}}
     func create(){staging=true;let inputs=files.map{JobInput.file($0,encoding)}+model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
         Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;if let dir=stagingDirectory{try? FileManager.default.removeItem(at:dir);stagingDirectory=nil;files=[]};model.queue.start(b.id)}}}
+}
+struct BatchCoverLibrary:View{
+    let model:Workspace
+    @Binding var covers:[String:Data]
+    @State private var photo:PhotosPickerItem?
+    @State private var matchName=""
+    @State private var pending:Data?
+    var body:some View{List{
+        Section{
+            PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo")}
+            Button("从文件导入",systemImage:"folder"){model.chooseFiles(types:[.image],multiple:true,origin:"批量封面"){urls in
+                for url in urls.prefix(50){let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}};do{try add(ImportFileAccess.read(url,limit:16*1024*1024),name:url.deletingPathExtension().lastPathComponent)}catch{model.error=UserFacingError.message(error)}}
+            }}
+            NavigationLink{List(model.projects){book in Button{Task{
+                if let data=await model.work(queueIfBusy:true,{store in guard let data=try store.coverData(book) else{throw BookError.invalid("no cover")};return data}){do{try add(data,name:book.title)}catch{model.error=UserFacingError.message(error)}}
+            }}label:{LibraryBookRow(draft:book,store:model.store)}}.bookPage("从书库提取")}label:{MenuRow("从书库提取封面","books.vertical")}
+            NavigationLink{AssetChoice(model:model,kind:.image){asset,data in do{try add(data,name:(asset.name as NSString).deletingPathExtension)}catch{model.error=UserFacingError.message(error)}}}label:{MenuRow("从资源库选择","folder")}
+        }
+        Section("匹配封面"){
+            ForEach(covers.keys.sorted(),id:\.self){key in HStack{
+                if let data=covers[key],let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(width:42,height:60)}
+                Text(key);Spacer()
+            }.swipeActions{Button("移除",role:.destructive){covers[key]=nil}}}
+            if covers.isEmpty{Text("暂无匹配图片").foregroundStyle(.secondary)}
+        }
+    }.bookPage("封面自动匹配").onChange(of:photo){_,item in guard let item else{return};Task{defer{photo=nil};do{guard let data=try await item.loadTransferable(type:Data.self)else{throw BookError.invalid("image")};pending=try CoverImageImport.normalized(data);matchName=""}catch{model.error=UserFacingError.message(error)}}}
+    .sheet(isPresented:Binding(get:{pending != nil},set:{if !$0{pending=nil}})){NavigationStack{Form{
+        TextField("匹配书名或文件名",text:$matchName)
+        Button("加入封面"){if let pending{do{try add(pending,name:matchName);self.pending=nil}catch{model.error=UserFacingError.message(error)}}}.disabled(matchName.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+    }.navigationTitle("设置匹配名称").toolbar{ToolbarItem(placement:.cancellationAction){Button("取消"){pending=nil}}}}}}
+    func add(_ data:Data,name:String)throws{
+        let key=AutomationQueue.coverKey(name),image=try CoverImageImport.normalized(data)
+        guard !key.isEmpty,key.utf8.count<=512 else{throw BookError.invalid("cover name")}
+        if let old=covers[key],old != image{throw BookError.conflict}
+        var next=covers;next[key]=image
+        guard next.count<=50,next.values.reduce(0,{$0+$1.count})<=16*1024*1024 else{throw BookError.limit("matched covers")}
+        covers=next
+    }
 }
 struct BatchDetail:View {
     let model:Workspace;let id:UUID
