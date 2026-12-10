@@ -159,13 +159,28 @@ public struct FrontPage: Codable, Sendable {
     public var divider: Bool? = nil
     public init() {pageID=UUID()}
 }
+public enum InfoField:String,Codable,CaseIterable,Sendable{
+    case title,author,bookID,chapterCount,wordCount,category,listedDate,serialStatus,tags,rating,ratingCount,reviewCount,approvalRate,synopsis,source,custom
+    public var label:String{switch self{case .title:"书名";case .author:"作者";case .bookID:"书籍 ID";case .chapterCount:"章节数";case .wordCount:"字数";case .category:"类型";case .listedDate:"上架日期";case .serialStatus:"连载状态";case .tags:"标签";case .rating:"评分";case .ratingCount:"评价人数";case .reviewCount:"评价记录数";case .approvalRate:"好评率";case .synopsis:"简介";case .source:"来源";case .custom:"自定义信息"}}
+}
+public struct InfoItem:Codable,Sendable,Identifiable{
+    public var id=UUID()
+    public var field:InfoField
+    public var label:String
+    public var overrideText:String? = nil
+    public var fallback:String = ""
+    public init(_ field:InfoField){self.field=field;label=field.label}
+}
 public struct InfoPage: Codable, Sendable {
     public var synopsis: String? = nil
     public var edition: String? = nil
     public var showChapterCount: Bool? = nil
     public var showWordCount:Bool? = nil
     public var details:BookDetails? = nil
+    public var items:[InfoItem]? = nil
     public init() {}
+    public static func editable()->Self{var page=Self();page.items=[.init(.title),.init(.author),.init(.chapterCount),.init(.wordCount),.init(.category),.init(.synopsis)];return page}
+    public mutating func enableItems(){guard items==nil else{return};var a=[InfoItem(.title),InfoItem(.author)];if showChapterCount==true{a.append(.init(.chapterCount))};if showWordCount==true{a.append(.init(.wordCount))};if let edition,!edition.isEmpty{var item=InfoItem(.custom);item.label="版本";item.overrideText=edition;a.append(item)};if let synopsis,!synopsis.isEmpty{var item=InfoItem(.synopsis);item.overrideText=synopsis;a.append(item)};for (label,value) in details?.rows ?? []{var item=InfoItem(.custom);item.label=label;item.overrideText=value;a.append(item)};items=a}
 }
 public struct CustomBookPage:Codable,Sendable {
     public var title="自定义页面",text=""
@@ -460,6 +475,27 @@ public enum DesignEngine {
             }
         }
         if let info=design.infoPage {
+            if let items=info.items{
+                guard items.count<=64,Set(items.map(\.id)).count==items.count else{throw BookError.limit("info items")}
+                let details=design.frontDetails ?? meta.details ?? info.details ?? BookDetails()
+                try details.validate()
+                var rows=""
+                for item in items{
+                    let value:String
+                    switch item.field{
+                    case .title:value=meta.title
+                    case .author:value=meta.author
+                    case .chapterCount:value=String(meta.documentCount)
+                    case .wordCount:value=String(meta.wordCount)
+                    case .custom:value=""
+                    default:value=details.rows.first{$0.0==item.field.label}?.1 ?? ""
+                    }
+                    let actual=item.overrideText ?? (value.isEmpty ? item.fallback:value)
+                    guard item.label.utf8.count<=256,actual.utf8.count<=65536 else{throw BookError.limit("info field")}
+                    rows += "<p style=\"text-align:left;white-space:pre-wrap\">\(try BookEngine.escape(item.label))：\(try BookEngine.escape(actual))</p>"
+                }
+                try page("info","书籍信息","<body class=\"bc-page\"><h1>书籍信息</h1>\(rows)</body>")
+            }else{
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
             try info.details?.validate()
             var extra=""
@@ -467,6 +503,7 @@ public enum DesignEngine {
             for (label,value) in info.details?.rows ?? [] {extra += "<p>\(try BookEngine.escape(label))：\(try BookEngine.escape(value))</p>"}
             try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(meta.documentCount)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
         }
+            }
         if let review=design.reviewPage {
             guard review.utf8.count<=500_000 else{throw BookError.limit("review page")}
             try page("review","书评","<body class=\"bc-page\"><h1>书评</h1><p>\(try BookEngine.escape(review))</p></body>")
