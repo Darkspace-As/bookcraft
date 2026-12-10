@@ -48,7 +48,7 @@ struct AddChapterView:View {
         Section("从其他项目复制纯文本"){Picker("来源书籍",selection:$selected){Text("不选择").tag(nil as UUID?);ForEach(context.model.projects.filter{$0.id != context.draft.wrappedValue.id}){d in Text(d.title).tag(Optional(d.id))}}
             if !chapters.isEmpty{Picker("来源章节",selection:$index){ForEach(chapters.indices,id:\.self){i in Text(chapters[i].title).tag(i)}};Button("复制章节文字"){title=chapters[index].title;text=chapters[index].text}}
         }
-        Section("新章节"){TextField("标题",text:$title);TextEditor(text:$text).frame(minHeight:180);Text("追加到全书末尾。跨书复制只复制文字，不迁移图片、脚注、样式或链接。").font(.caption).foregroundStyle(.secondary)}
+        Section("新章节"){TextField("标题",text:$title);TextEditor(text:$text).frame(minHeight:180)}
         Button("添加章节"){let t=title,v=text;Task{if await context.apply(.appendChapter(title:t,text:v)){dismiss()}}}.disabled(title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty || text.utf8.count>500_000 || context.model.busy)
     }.bookPage("新增或导入章节").task(id:selected){chapters=[];index=0;if let id=selected,let d=context.model.projects.first(where:{$0.id==id}),let b=await context.model.work({store in try store.book(store.read(d.id))}){chapters=b.chapters}}}
 }
@@ -104,11 +104,11 @@ struct ParagraphEditor:View {
 }
 struct CSSResourceEditor:View {
     let context:EditContext;let book:Book;let path:String;@State private var css="";@State private var originalCSS="";@State private var loaded=false;@Environment(\.dismiss) private var dismiss
-    var body:some View {VStack(alignment:.leading){Text("只支持本地 CSS 安全子集。含 URL、@import、函数等的原样式不可直接应用；请保留原有资源依赖。").font(.caption).foregroundStyle(.secondary).padding();TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").guardUnapplied(loaded && css != originalCSS).toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;originalCSS=value;loaded=true}} }
+    var body:some View {VStack(alignment:.leading){;TextEditor(text:$css).font(.system(.body,design:.monospaced)).padding(8)}.bookPage("CSS 编辑").guardUnapplied(loaded && css != originalCSS).toolbar{Button("应用"){let v=css;Task{if await context.apply(.stylesheet(path:path,css:v)){dismiss()}}}.disabled(!loaded)}.task{let d=context.draft.wrappedValue,p=path;if let value=await context.model.work({try ProfessionalEditor.stylesheet($0.book(d),path:p)}){css=value;originalCSS=value;loaded=true}} }
 }
 struct ImageResourceEditor:View {
     let context:EditContext;let path:String;@State private var importing=false;@Environment(\.dismiss) private var dismiss
-    var body:some View {List {Text((path as NSString).lastPathComponent);Text("请选择相同格式的新图片，原有引用将保留。").font(.caption);Button("选择替换图片",systemImage:"photo"){importing=true}}.bookPage("图片替换").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in Task{do{let url=try result.get();let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let d=context.draft.wrappedValue,p=path;if let next=await context.model.work({store in let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty {guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.image(path:p,data:bytes))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}}catch{context.model.log("技术详情："+String(describing:error));context.model.error=UserFacingError.message(error)}}} }
+    var body:some View {List {Text((path as NSString).lastPathComponent);Button("选择替换图片",systemImage:"photo"){importing=true}}.bookPage("图片替换").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in Task{do{let url=try result.get();let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let d=context.draft.wrappedValue,p=path;if let next=await context.model.work({store in let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty {guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.image(path:p,data:bytes))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}}catch{context.model.log("技术详情："+String(describing:error));context.model.error=UserFacingError.message(error)}}} }
 }
 private struct ReplacementCandidate:Sendable {let draft:ProjectDraft;let changed:Int;let before:Int;let after:Int}
 struct ProfessionalSearch:View {
@@ -173,7 +173,7 @@ struct ManagedImageList:View {
     @State private var book:Book?
     @State private var query=""
     var body:some View {List {
-        Section {NavigationLink{InsertImageView(context:context)}label:{MenuRow("插入图片","plus","添加资源并插入指定章节")};Text("只支持可安全迁移引用的 EPUB3。删除有引用或受保护的图片会被拒绝。").font(.caption).foregroundStyle(.secondary)}
+        Section {NavigationLink{InsertImageView(context:context)}label:{MenuRow("插入图片","plus","添加资源并插入指定章节")}}
         if let book {Section("现有图片") {ForEach(book.resourcePaths.filter{p in ResourceCategory.classify(p) == .image && (query.isEmpty || p.localizedCaseInsensitiveContains(query))},id:\.self){path in NavigationLink{ManagedImageDetail(context:context,path:path)}label:{ImageResourceRow(book:book,path:path)}}}}else{ProgressView()}
     }.bookPage("图片资源管理").searchable(text:$query).onAppear{let d=context.draft.wrappedValue;Task{book=await context.model.work{try $0.book(d)}}}}
 }
@@ -202,8 +202,8 @@ struct InsertImageView:View {
     @State private var book:Book?;@State private var chapter=0;@State private var name="image.png";@State private var alt="";@State private var importing=false
     @Environment(\.dismiss) private var dismiss
     var body:some View {Form {
-        if let book {Section("插入位置"){Picker("章节",selection:$chapter){ForEach(book.chapters.indices,id:\.self){i in Text(book.chapters[i].title).tag(i)}};Text("图片将插入所选章节正文末尾。").font(.caption)}
-            Section("图片资料"){TextField("文件名（含扩展名）",text:$name).textInputAutocapitalization(.never).autocorrectionDisabled();TextField("替代文字",text:$alt);Text("支持 PNG / JPEG，文件名需为英文字母、数字、点、横线或下划线，最大 16 MiB。").font(.caption);Button("选择图片并插入",systemImage:"photo"){importing=true}.disabled(name.isEmpty || book.chapters.isEmpty)}}else{ProgressView()}
+        if let book {Section("插入位置"){Picker("章节",selection:$chapter){ForEach(book.chapters.indices,id:\.self){i in Text(book.chapters[i].title).tag(i)}}}
+            Section("图片资料"){TextField("文件名（含扩展名）",text:$name).textInputAutocapitalization(.never).autocorrectionDisabled();TextField("替代文字",text:$alt);Button("选择图片并插入",systemImage:"photo"){importing=true}.disabled(name.isEmpty || book.chapters.isEmpty)}}else{ProgressView()}
     }.bookPage("插入图片").task{let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}.fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in
         Task{do{let url=try result.get(),d=context.draft.wrappedValue,c=chapter,n=name,a=alt
             if let next=await context.model.work({store in let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty{guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.addImage(chapter:c,name:n,data:bytes,alt:a))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}
