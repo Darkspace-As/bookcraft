@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UIKit
 import ImageIO
 import UniformTypeIdentifiers
@@ -37,7 +38,7 @@ struct SettingsHome:View {
     var body:some View{List {
         Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
         Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","英文断词和默认排版")}}
-        Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{UsageGuideView()}label:{MenuRow("使用说明","book")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
+        Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
     }.bookPage("设置",root:true)}
 }
 struct AppearanceSettings:View {
@@ -77,31 +78,122 @@ struct AppFontSettings:View {
         Text("书匠 · 山海之间\nBookCraft 123").padding(.vertical,10)
     }.bookPage("字体与字号")}
 }
-struct IconSettings:View {
+struct IconSettings:View{
     let model:Workspace
     @State private var selection=UIApplication.shared.alternateIconName ?? ""
-    var body:some View{List {
-        ForEach(["","AppIconBlue","AppIconCyan"],id:\.self){name in Button{change(name)}label:{HStack{RoundedRectangle(cornerRadius:10).fill(name=="AppIconBlue" ? Color.blue.opacity(0.7):name=="AppIconCyan" ? Color.teal.opacity(0.7):DesignSystem.accent).frame(width:44,height:44).overlay{Image(systemName:"book.fill").foregroundStyle(.white)};Text(name=="AppIconBlue" ? "淡蓝":name=="AppIconCyan" ? "淡青":"墨绿").foregroundStyle(.primary);Spacer();if selection==name{Image(systemName:"checkmark")}}}}
-        NavigationLink{CustomIconView(model:model)}label:{MenuRow("自定义图片图标","photo")}
-        Text("内置图标可直接切换；自定义图片可通过快捷指令创建桌面入口。").font(.caption).foregroundStyle(.secondary)
-    }.bookPage("应用图标")}
+    @State private var photo:PhotosPickerItem?
+    @State private var pending:IconEditingInput?
+    @State private var custom:[URL]=[]
+    var folder:URL{model.logsURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("BookCraftIcons",isDirectory:true)}
+    let icons:[(String,String,Color)]=[("","默认图标",DesignSystem.accent),("AppIconBlue","淡蓝",.blue),("AppIconCyan","淡青",.teal),("AppIconInk","墨黑",.black),("AppIconIvory","象牙白",.gray),("AppIconLavender","雾紫",.purple)]
+    var body:some View{List{
+        Section("内置图标"){
+            ForEach(icons,id:\.0){icon in Button{change(icon.0)}label:{
+                HStack(spacing:12){
+                    if ["AppIconInk","AppIconIvory","AppIconLavender"].contains(icon.0){Image(icon.0+"Preview").resizable().scaledToFit().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:10))}
+                    else{RoundedRectangle(cornerRadius:10).fill(icon.2).frame(width:46,height:46).overlay{Image(systemName:"book.fill").foregroundStyle(.white)}}
+                    Text(icon.1).foregroundStyle(.primary);Spacer()
+                    if selection==icon.0{Image(systemName:"checkmark").foregroundStyle(.tint)}
+                }
+            }.buttonStyle(.plain)}
+        }
+        Section("导入"){
+            PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo.on.rectangle")}
+            Button("从文件导入",systemImage:"folder"){model.chooseFiles(types:[.image],multiple:false,origin:"自定义图标"){urls in
+                guard let url=urls.first else{return}
+                let scope=url.startAccessingSecurityScopedResource();defer{if scope{url.stopAccessingSecurityScopedResource()}}
+                do{try open(ImportFileAccess.read(url,limit:32*1024*1024))}catch{model.error=UserFacingError.message(error)}
+            }}
+        }
+        Section("自定义图标"){
+            if custom.isEmpty{Text("暂无自定义图标").foregroundStyle(.secondary)}
+            ForEach(custom,id:\.self){url in
+                HStack(spacing:12){
+                    if let image=UIImage(contentsOfFile:url.path){Image(uiImage:image).resizable().scaledToFit().frame(width:46,height:46).clipShape(RoundedRectangle(cornerRadius:10))}
+                    Text("自定义图标");Spacer()
+                    ShareLink(item:url){Image(systemName:"square.and.arrow.up")}.buttonStyle(.borderless)
+                }.swipeActions{Button("删除",role:.destructive){do{try FileManager.default.removeItem(at:url);refresh()}catch{model.error=UserFacingError.message(error)}}}
+            }
+        }
+    }.bookPage("应用图标").onAppear{selection=UIApplication.shared.alternateIconName ?? "";refresh()}
+    .onChange(of:photo){_,item in guard let item else{return};Task{defer{photo=nil};do{guard let bytes=try await item.loadTransferable(type:Data.self)else{throw BookError.invalid("image")};try open(bytes)}catch{model.error=UserFacingError.message(error)}}}
+    .sheet(item:$pending){input in NavigationStack{IconImageEditor(image:input.image){png in
+        do{try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true);try png.write(to:folder.appendingPathComponent(UUID().uuidString+".png"),options:.withoutOverwriting);refresh();pending=nil}catch{model.error=UserFacingError.message(error)}
+    }}}
+    }
     func change(_ name:String){guard UIApplication.shared.supportsAlternateIcons else{model.error="当前安装方式不支持备用图标。";return};UIApplication.shared.setAlternateIconName(name.isEmpty ? nil:name){error in Task{@MainActor in if let error{model.error=error.localizedDescription}else{selection=name}}}}
+    func refresh(){
+        do{
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            let legacy=folder.deletingLastPathComponent().appendingPathComponent("BookCraftCustomIcon.png")
+            let migrated=folder.appendingPathComponent("legacy.png")
+            if FileManager.default.fileExists(atPath:legacy.path),!FileManager.default.fileExists(atPath:migrated.path){try FileManager.default.moveItem(at:legacy,to:migrated)}
+            custom=try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:[.contentModificationDateKey],options:[.skipsHiddenFiles]).filter{$0.pathExtension.lowercased()=="png"}.sorted{$0.lastPathComponent<$1.lastPathComponent}
+        }catch{model.error=UserFacingError.message(error)}
+    }
+    func open(_ bytes:Data)throws{
+        guard custom.count<50 else{throw BookError.limit("custom icon count")}
+        guard bytes.count<=32*1024*1024,let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],let w=props[kCGImagePropertyPixelWidth] as? NSNumber,let h=props[kCGImagePropertyPixelHeight] as? NSNumber,w.doubleValue>0,h.doubleValue>0,w.doubleValue*h.doubleValue<=80_000_000,
+              let cg=CGImageSourceCreateThumbnailAtIndex(source,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:2048] as CFDictionary)else{throw BookError.invalid("icon image")}
+        pending=IconEditingInput(image:UIImage(cgImage:cg))
+    }
+}
+private struct IconEditingInput:Identifiable{let id=UUID();let image:UIImage}
+private struct IconImageEditor:View{
+    let image:UIImage
+    let save:(Data)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var fill=true
+    @State private var zoom=1.0
+    @State private var x=0.0
+    @State private var y=0.0
+    @State private var turns=0
+    @State private var background=Color.white
+    @State private var error=false
+    var body:some View{VStack(spacing:0){
+        Image(uiImage:render(320)).resizable().scaledToFit().frame(width:220,height:220).clipShape(RoundedRectangle(cornerRadius:48)).padding(.vertical,14)
+        Form{
+            Picker("适配",selection:$fill){Text("裁切").tag(true);Text("完整").tag(false)}
+            VStack(alignment:.leading){Text("缩放");Slider(value:$zoom,in:1...3)}
+            VStack(alignment:.leading){Text("水平位置");Slider(value:$x,in:-0.75...0.75)}
+            VStack(alignment:.leading){Text("垂直位置");Slider(value:$y,in:-0.75...0.75)}
+            ColorPicker("背景颜色",selection:$background,supportsOpacity:false)
+            Button("旋转 90°",systemImage:"rotate.right"){turns=(turns+1)%4}
+            Button("重置",systemImage:"arrow.counterclockwise"){fill=true;zoom=1;x=0;y=0;turns=0;background = .white}
+        }
+    }.bookPage("编辑图标").toolbar{
+        ToolbarItem(placement:.cancellationAction){Button("取消"){dismiss()}}
+        ToolbarItem(placement:.confirmationAction){Button("确定"){if let png=render(1024).pngData(){save(png)}else{error=true}}}
+    }.alert("无法保存图标",isPresented:$error){Button("好",role:.cancel){}}}
+    func render(_ pixels:CGFloat)->UIImage{
+        let format=UIGraphicsImageRendererFormat();format.scale=1;format.opaque=true
+        let side=pixels,rotated=turns%2==1
+        let width=rotated ? image.size.height:image.size.width,height=rotated ? image.size.width:image.size.height
+        let base=fill ? max(side/width,side/height):min(side/width,side/height)
+        let scale=base*CGFloat(zoom)
+        return UIGraphicsImageRenderer(size:CGSize(width:side,height:side),format:format).image{context in
+            UIColor(background).setFill();context.fill(CGRect(x:0,y:0,width:side,height:side))
+            let cg=context.cgContext;cg.translateBy(x:side*(0.5+CGFloat(x)),y:side*(0.5+CGFloat(y)));cg.rotate(by:CGFloat(turns) * CGFloat.pi / 2)
+            let w=image.size.width*scale,h=image.size.height*scale
+            image.draw(in:CGRect(x:-w/2,y:-h/2,width:w,height:h))
+        }
+    }
 }
 struct BookDefaultsSettings:View {
     @Bindable var model:Workspace
     var body:some View{Form {
         Section("导入"){Picker("TXT 编码",selection:$model.encoding){Text("自动识别").tag(nil as TextEncoding?);ForEach(TextEncoding.allCases,id:\.rawValue){Text($0.rawValue).tag(Optional($0))}}}
         Section("新建整理方案"){Picker("简繁转换",selection:$model.preferences.script){Text("不转换").tag("none");Text("转简体").tag("simplified");Text("转繁体").tag("traditional")};Toggle("合并连续空行",isOn:$model.preferences.collapseBlankLines);Toggle("清除行尾空白",isOn:$model.preferences.trimWhitespace);Toggle("修复可能的断行",isOn:$model.preferences.joinWrappedLines)}
-        Text("这些是新整理方案的默认值，仍须在项目内预览并确认。不会自动修改原书。").font(.caption).foregroundStyle(.secondary)
+        
     }.bookPage("书籍与文本")}
 }
 struct TypographyDefaultsSettings:View {
     @Bindable var model:Workspace
-    var body:some View{Form{Toggle("英文连字符断词",isOn:$model.preferences.hyphenation);Toggle("长单词自动换行",isOn:$model.preferences.wrapLongWords);Text("用于新排版方案。断词依赖 EPUB 文档语言及阅读器支持，不修改原始英文单词。").font(.caption).foregroundStyle(.secondary)}.bookPage("排版增强")}
+    var body:some View{Form{Toggle("英文连字符断词",isOn:$model.preferences.hyphenation);Toggle("长单词自动换行",isOn:$model.preferences.wrapLongWords)}.bookPage("排版增强")}
 }
 struct PermissionsSettings:View {
     @Bindable var model:Workspace
-    var body:some View{Form{Toggle("确认有权使用导入字体",isOn:$model.preferences.fontRights);NavigationLink("文件访问说明"){ScrollView{Text("使用系统文件选择器授权读取文件，复制到本地工作区。原文件默认不修改。").padding()}.bookPage("文件访问")};NavigationLink("资源与版权"){ScrollView{Text("仅导入、嵌入和分享自己有权使用的字体、图片和其他资源。").padding()}.bookPage("资源与版权")};NavigationLink("隐私说明"){ScrollView{Text("书籍、模板、任务及日志保存在本机。主动分享时由系统接收端处理。").padding()}.bookPage("隐私说明")}}.bookPage("权限与说明")}
+    var body:some View{Form{Toggle("确认有权使用导入字体",isOn:$model.preferences.fontRights);NavigationLink{UsageGuideView()}label:{MenuRow("使用说明","book")};NavigationLink("文件访问说明"){ScrollView{Text("使用系统文件选择器授权读取文件，复制到本地工作区。原文件默认不修改。").padding()}.bookPage("文件访问")};NavigationLink("资源与版权"){ScrollView{Text("仅导入、嵌入和分享自己有权使用的字体、图片和其他资源。").padding()}.bookPage("资源与版权")};NavigationLink("隐私说明"){ScrollView{Text("书籍、模板、任务及日志保存在本机。主动分享时由系统接收端处理。").padding()}.bookPage("隐私说明")}}.bookPage("权限与说明")}
 }
 struct ActivityLogView:View {
     let model:Workspace
@@ -119,41 +211,9 @@ struct ActivityLogView:View {
     }
     func export(){do{model.log("生成日志分享文件");let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-log.txt");try Data(model.logText.utf8).write(to:url,options:.withoutOverwriting);exported=url}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}
 }
-struct CustomIconView:View {
-    let model:Workspace
-    @State private var image:UIImage?
-    @State private var busy=false
-    var url:URL{model.logsURL.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("BookCraftCustomIcon.png")}
-    var body:some View{List{
-        Section{if let image{Image(uiImage:image).resizable().scaledToFit().frame(width:112,height:112).clipShape(RoundedRectangle(cornerRadius:24)).frame(maxWidth:.infinity).padding(8)}
-            Button("导入自定义图片",systemImage:"photo"){model.chooseFiles(types:[.image],multiple:false,origin:"自定义图标"){urls in if let u=urls.first{load(u)}}}.disabled(busy)
-            if image != nil{ShareLink(item:url){MenuRow("导出图标图片","square.and.arrow.up")};Button("移除图片",role:.destructive){do{try FileManager.default.removeItem(at:url);image=nil}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}}}
-        Section("桌面图标"){Text("iOS 不允许应用直接用任意图片替换已安装应用的系统图标。可以将这里生成的 PNG 保存到文件或照片，在快捷指令中创建打开书匠的自定义桌面入口。").font(.caption)
-            NavigationLink("设置步骤"){List{Text("1. 导出图标图片并保存到文件或照片。");Text("2. 在快捷指令中新建快捷指令，添加「打开 App」，选择书匠。");Text("3. 选择「添加到主屏幕」，点击图标选择刚保存的图片，再添加。");Text("原应用图标仍然存在，可以从主屏幕移除而保留在 App 资源库。")}.bookPage("自定义桌面图标")}
-            Link("Apple 官方操作说明",destination:URL(string:"https://support.apple.com/guide/shortcuts/apd735880972/ios")!)
-        }
-    }.bookPage("自定义图片图标").onAppear{image=UIImage(contentsOfFile:url.path)}}
-    func load(_ source:URL){let access=source.startAccessingSecurityScopedResource(),target=url;busy=true
-        Task{defer{busy=false;if access{source.stopAccessingSecurityScopedResource()}}
-            if let bytes=await model.work({_ in
-                let data=try ImportFileAccess.read(source,limit:16*1024*1024)
-                guard let src=CGImageSourceCreateWithData(data as CFData,nil),let cg=CGImageSourceCreateThumbnailAtIndex(src,0,[kCGImageSourceCreateThumbnailFromImageAlways:true,kCGImageSourceCreateThumbnailWithTransform:true,kCGImageSourceThumbnailMaxPixelSize:1024] as CFDictionary) else{throw BookError.invalid("图标图片无法解码")}
-                let pixels=1024
-                guard let ctx=CGContext(data:nil,width:pixels,height:pixels,bitsPerComponent:8,bytesPerRow:pixels*4,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else{throw BookError.invalid("图标画布")}
-                ctx.setFillColor(red:1,green:1,blue:1,alpha:1);ctx.fill(CGRect(x:0,y:0,width:pixels,height:pixels))
-                let side=CGFloat(pixels),scale=max(side/CGFloat(cg.width),side/CGFloat(cg.height)),w=CGFloat(cg.width)*scale,h=CGFloat(cg.height)*scale
-                ctx.interpolationQuality = .high;ctx.draw(cg,in:CGRect(x:(side-w)/2,y:(side-h)/2,width:w,height:h))
-                let dataOut=NSMutableData()
-                guard let icon=ctx.makeImage(),let destination=CGImageDestinationCreateWithData(dataOut as CFMutableData,UTType.png.identifier as CFString,1,nil) else{throw BookError.invalid("图标编码")}
-                CGImageDestinationAddImage(destination,icon,nil);guard CGImageDestinationFinalize(destination) else{throw BookError.invalid("图标编码")}
-                let png=dataOut as Data;try png.write(to:target,options:.atomic);return png
-            }){image=UIImage(data:bytes);model.log("已生成自定义图标 PNG")}
-        }
-    }
-}
 struct AboutSettings:View {
     let model:Workspace
-    var body:some View{List{NavigationLink{ActivityLogView(model:model)}label:{MenuRow("日志","doc.text.magnifyingglass")};LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.6");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "106");NavigationLink("使用说明"){UsageGuideView()};Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.bookPage("关于书匠")}
+    var body:some View{List{NavigationLink{ActivityLogView(model:model)}label:{MenuRow("日志","doc.text.magnifyingglass")};LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.6");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "106");Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.bookPage("关于书匠")}
 }
 struct UsageGuideView:View{
     var body:some View{List{
@@ -168,6 +228,7 @@ struct UsageGuideView:View{
             }.padding()
         }.bookPage("组件代码自定义")}
         NavigationLink("模板与组合"){ScrollView{Text("完整模板可以组合子模板，也可以直接修改配置。选择子模板后复制该版本的配置，后续子模板更新不会改动已经保存的完整模板。\n\n正文排版可选择仅覆盖已设置字段或整组替换。完整模板应用到项目时会替换相应设计和整理配置。子模板只修改对应类别。\n\n旧版文字变量：{{title}}、{{author}}、{{wordCount}}、{{edition}}。组件式扉页请优先使用字段绑定。\n\n流式 EPUB 的分页与页眉页脚由阅读器控制。").padding()}.bookPage("模板与组合")}
+        NavigationLink("自定义桌面图标"){ScrollView{Text("系统原生图标只能切换应用内置的备用图标。导入的自定义图片可以编辑并保存，点击分享图标导出 PNG，再在快捷指令中创建打开书匠的快捷指令并添加到主屏幕，选择该图片。原应用图标仍保留在 App 资源库。").padding()}.bookPage("自定义桌面图标")}
         NavigationLink("文件与封面"){ScrollView{Text("通过系统文件选择器导入模板 JSON、图片、字体和其他文件。封面可以从相册、文件、资源库或书库提取；批量任务按每本书保留原封面或匹配本地同名图片。原书不会被覆盖。").padding()}.bookPage("文件与封面")}
     }.bookPage("使用说明")}
 }
