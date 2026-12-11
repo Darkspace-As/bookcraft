@@ -23,6 +23,12 @@ public struct Book: Sendable {
     public var documentPaths: [String] = []
     public var details: BookDetails? = nil
     public var wordCount:Int { chapters.reduce(0){$0+$1.text.reduce(0){$0+($1.isWhitespace ? 0:1)}} }
+    public var recognizedChapterCount:Int{
+        guard format == .txt,chapters.count==1,let text=chapters.first?.text else{return chapters.count}
+        var count=0
+        text.enumerateLines{line,_ in if TextTransform.isHeading(line){count+=1}}
+        return max(1,count)
+    }
 }
 public struct NavigationEntry: Sendable, Equatable {
     public let title: String
@@ -175,7 +181,9 @@ public enum BookEngine {
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
             if chapters.count<3, text.utf8.count<=24000 {
-                let found=BookMetadataRecognition.labeled(text)
+                let marker=(body.attrs["epub:type"] ?? "")+" "+name+" "+p
+                let isFront=["titlepage","frontmatter","copyright","封面","扉页","书籍信息","简介","cover.xhtml","title.xhtml"].contains{marker.localizedCaseInsensitiveContains($0)}
+                let found=BookMetadataRecognition.labeled(text,frontMatter:isFront)
                 if early.title==nil{early.title=found.title};if early.author==nil{early.author=found.author}
                 early.details.fillMissing(from:found.details)
             }
@@ -367,7 +375,7 @@ enum BookMetadataRecognition{
         for n in metadata.all("contributor") where ["trl","translator"].contains(n.attrs["opf:role"] ?? n.attrs["role"] ?? ""){assign("translator",n.text,to:&f)}
         return f.details
     }
-    static func labeled(_ text:String)->Found{
+    static func labeled(_ text:String,frontMatter:Bool=false)->Found{
         var f=Found(),recognized=0
         for line in String(text.prefix(12000)).components(separatedBy:.newlines).prefix(100){
             let t=line.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -379,7 +387,7 @@ enum BookMetadataRecognition{
             if old.title != f.title || old.author != f.author || old.details != f.details{recognized+=1}
         }
         // A single labeled synopsis is credible, but isolated dialogue-like labels are not.
-        if recognized<2 && f.details.synopsis.isEmpty{return Found()}
+        if !frontMatter && recognized<2 && f.details.synopsis.isEmpty{return Found()}
         return f
     }
 }

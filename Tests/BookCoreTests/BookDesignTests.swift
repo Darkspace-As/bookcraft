@@ -295,4 +295,28 @@ final class BookDesignTests:XCTestCase {
         let plain=try BookEngine.parse(Data("第一章\n作者：某人\n正文".utf8),format:.txt,title:"普通书")
         XCTAssertEqual(plain.author,"")
     }
+    func testEPUBMetadataAndCoverImport()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let book=try BookEngine.parse(Data("书名：样书\n作者：作者甲\n第一章\n正文".utf8),format:.txt)
+        var design=BookDesign();design.coverImage=png
+        var files=try ZIP.read(BookEngine.export(book,as:.epub,design:design))
+        let path="EPUB/book.opf"
+        let opf=String(decoding:try XCTUnwrap(files[path]),as:UTF8.self)
+        files[path]=Data(opf.replacingOccurrences(of:"</metadata>",with:"<dc:subject>幻想</dc:subject><dc:subject>冒险</dc:subject><dc:description>文件自带简介</dc:description><dc:publisher>样书出版社</dc:publisher></metadata>").utf8)
+        let source=root.appendingPathComponent("不同文件名.epub")
+        let bytes=try ZIP.write([("mimetype",BookEngine.mime)]+files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        try bytes.write(to:source)
+        let store=ProjectStore(root:root.appendingPathComponent("projects"))
+        var draft=try store.importFile(source)
+        XCTAssertEqual(draft.title,"样书");XCTAssertEqual(draft.author,"作者甲")
+        XCTAssertEqual(draft.details?.tags,"幻想、冒险");XCTAssertEqual(draft.details?.synopsis,"文件自带简介")
+        XCTAssertEqual(try store.coverData(draft),png)
+        draft.details?.synopsis="用户修改"
+        let context=try store.frontPageContext(draft)
+        XCTAssertEqual(context.displayValue(.synopsis),"用户修改")
+        XCTAssertEqual(context.cover,png)
+        XCTAssertEqual(try Data(contentsOf:source),bytes)
+    }
 }

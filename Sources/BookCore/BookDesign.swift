@@ -289,7 +289,7 @@ final class DesignOverlay{
 }
 private struct DesignMetadata{
     let title:String,author:String,wordCount:Int,documentCount:Int,details:BookDetails?
-    init(_ book:Book){title=book.title;author=book.author;wordCount=book.wordCount;documentCount=book.chapters.count;details=book.details}
+    init(_ book:Book){title=book.title;author=book.author;wordCount=book.wordCount;documentCount=book.recognizedChapterCount;details=book.details}
     init(_ publication:IndexedPublication){title=publication.title;author=publication.author;wordCount=publication.wordCount;documentCount=publication.documentCount;details=publication.details}
 }
 

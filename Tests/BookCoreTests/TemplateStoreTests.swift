@@ -30,7 +30,7 @@ final class TemplateStoreTests: XCTestCase {
         XCTAssertTrue(a.report?.requiresConfirmation==true);XCTAssertNil(try projects.read(draft.id).design);XCTAssertEqual(a.draft.design?.frontPages?.first?.subtitle,"书名 & {{author}}")
         let saved=try projects.save(a.draft);XCTAssertEqual(try projects.read(saved.id).templateID,t.id);XCTAssertEqual(saved.preferredOutput,.epub);let output=try projects.export(saved,format:.epub),book=try BookEngine.load(output);XCTAssertTrue(book.chapters.first?.text.contains("书名 & {{author}}") == true);XCTAssertEqual(try Data(contentsOf:source),raw)
     }
-    func testValidationAndEPUBRestrictions() throws {
+    func testValidationAndStandaloneEPUBCleanupRestrictions() throws {
         let dir=try sandbox();defer{try? FileManager.default.removeItem(at:dir)};let p=ProjectStore(root:dir.appendingPathComponent("projects")),s=TemplateStore(root:dir.appendingPathComponent("templates"));var r=TemplateEngine.preset(.classic);r.design?.typography?.lineHeight=9;XCTAssertThrowsError(try s.save(name:"坏配置",kind:.complete,recipe:r));XCTAssertThrowsError(try s.save(name:" ",kind:.complete,recipe:TemplateRecipe()))
         let source=dir.appendingPathComponent("book.epub"),b=try BookEngine.parse(Data("正文".utf8),format:.txt);try BookEngine.export(b,as:.epub).write(to:source);let d=try p.importFile(source);r=TemplateRecipe();r.plan=TextPlan();let t=try s.save(name:"清洗",kind:.cleanup,recipe:r);XCTAssertThrowsError(try TemplateEngine.prepare(t,for:d,store:p));XCTAssertNil(try p.read(d.id).plan)
     }

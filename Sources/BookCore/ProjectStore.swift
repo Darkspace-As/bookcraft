@@ -427,7 +427,7 @@ extension ProjectStore {
             return FrontPageContext(title:d.title,author:d.author,details:d.details ?? indexed.details ?? BookDetails(),wordCount:indexed.wordCount,cover:image,chapterCount:indexed.documentCount)
         }
         let b=try book(d)
-        return FrontPageContext(title:d.title,author:d.author,details:d.details ?? b.details ?? BookDetails(),wordCount:b.wordCount,cover:image,chapterCount:b.chapters.count)
+        return FrontPageContext(title:d.title,author:d.author,details:d.details ?? b.details ?? BookDetails(),wordCount:b.wordCount,cover:image,chapterCount:b.recognizedChapterCount)
     }
     public func coverData(_ d:ProjectDraft)throws->Data? {
         if let cover=d.design?.coverImage {return cover.count<=16*1024*1024 ? cover:nil}

@@ -23,7 +23,7 @@ struct ProjectView:View {
     init(model:Workspace,initial:ProjectDraft) { self.model=model;_draft=State(initialValue:initial) }
     var body:some View {
         List {
-            Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(documentCount ?? 0) 个文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
+            Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(documentCount ?? 0) 个章节/文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
             Section("快速制作"){
                 NavigationLink{PreviewExportView(model:model,draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("预览与导出","eye","查看实际排版、保存或分享成品")}
                 NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}
@@ -72,7 +72,7 @@ struct ProjectView:View {
     }
     func reload()async{let d=draft;if let counts=await model.work(queueIfBusy:true,{store in
         if let indexed=try store.indexedPublication(d){return (indexed.documentCount,indexed.wordCount)}
-        let b=try store.book(d);return (b.chapters.count,b.wordCount)
+        let b=try store.book(d);return (b.recognizedChapterCount,b.wordCount)
     }){documentCount=counts.0;currentWordCount=counts.1}}
     func save()async{
         checkpointTask?.cancel();let d=draft
@@ -105,7 +105,7 @@ struct MetadataView:View {
         Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
         Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:$includeDetails)}
         Section{Button("重新识别缺失资料",systemImage:"arrow.clockwise"){let d=draft;Task{if let found=await model.work(queueIfBusy:true,{try $0.recognizeMissingMetadata(d,force:true)}){if let info=found.details{localDetails.fillMissing(from:info)};if title.isEmpty || title==(d.filename as NSString).deletingPathExtension{title=found.title};if author.isEmpty{author=found.author}}}}}
-    }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;coverDesign=draft.design ?? BookDesign();loaded=true}}.task{let d=draft;originalCover=await model.work(queueIfBusy:true,{try $0.coverData(d)}) ?? nil}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
+    }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;coverDesign=draft.design ?? BookDesign();loaded=true}}.task{let d=draft;originalCover=await model.work(queueIfBusy:true,{store in var original=d;original.design?.coverImage=nil;return try store.coverData(original)}) ?? nil}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
     func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;next.design=design};return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
 }
 struct ContentView:View {

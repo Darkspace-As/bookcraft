@@ -111,6 +111,7 @@ public enum TemplateEngine {
             guard try e.encode(r.plan)==e.encode(draft.plan) else {throw BookError.invalid("clear professional history before changing cleanup plan")}
         }
         if r.plan != nil && d.format != "txt" {
+            guard template.kind == .complete else{throw BookError.unsupported("TXT cleanup template cannot modify EPUB")}
             r.plan=nil
             warnings.append("此书为 EPUB，已跳过仅适用于 TXT 的文本整理，其他模板配置继续应用。")
         }

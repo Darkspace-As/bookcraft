@@ -22,7 +22,7 @@ public struct FrontPageContext:Sendable {
     public init(title:String,author:String,details:BookDetails=BookDetails(),wordCount:Int=0,cover:Data?=nil,chapterCount:Int?=nil){self.title=title;self.author=author;self.details=details;self.wordCount=wordCount;self.cover=cover;self.chapterCount=chapterCount}
     public static func from(_ book:Book,details:BookDetails?=nil,cover:Data?=nil)throws->Self{
         let image=try cover ?? ProjectStore.declaredCover(in:book.resources,allowNamedFallback:true)
-        return Self(title:book.title,author:book.author,details:details ?? book.details ?? BookDetails(),wordCount:book.wordCount,cover:image,chapterCount:book.chapters.count)
+        return Self(title:book.title,author:book.author,details:details ?? book.details ?? BookDetails(),wordCount:book.wordCount,cover:image,chapterCount:book.recognizedChapterCount)
     }
     public func displayValue(_ field:FrontField)->String{value(field)}
     func value(_ field:FrontField)->String{
