@@ -211,7 +211,7 @@ public actor AutomationQueue {
             if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
             else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
             try Task.checkCancellation()
-            progress.set(.template);var d=draft
+            progress.set(.template);var d=try store.recognizeMissingMetadata(draft)
             if let template {
                 var selected=template
                 if options.preserveBookCover==true{
@@ -219,7 +219,7 @@ public actor AutomationQueue {
                     recipe.design?.coverImage=draft.design?.coverImage
                     selected=TemplateRevision(id:template.id,revision:template.revision,name:template.name,kind:template.kind,recipe:recipe,created:template.created)
                 }
-                let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.report?.warnings ?? []
+                let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.warnings+(applied.report?.warnings ?? [])
                 if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
             // Preserve each book's own cover rather than copying a template's unrelated cover.

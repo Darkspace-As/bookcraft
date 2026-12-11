@@ -143,7 +143,9 @@ public enum BookEngine {
         if format == .txt {
             guard data.count<=ZIP.entryLimit else { throw BookError.limit("TXT size") }
             let text=try TextImport.decode(data,encoding:encoding).text
-            return Book(title:title,author:"",chapters:[Chapter(title:title,text:text)],format:format,source:data,resources:[:])
+            let found=BookMetadataRecognition.labeled(String(text.prefix(12000)))
+            let resolved=found.title ?? title
+            return Book(title:resolved,author:found.author ?? "",chapters:[Chapter(title:resolved,text:text)],format:format,source:data,resources:[:],details:found.details)
         }
         let files=try ZIP.read(data)
         return try scanEPUB(title:title,read:{files[$0]},exists:{files[$0] != nil},retainText:true,source:data,resources:files).book
@@ -164,6 +166,7 @@ public enum BookEngine {
         }
         var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0,words=0,characters=0; let metadata=package.children.first(where:{$0.name=="metadata"})
         let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
+        var early=BookDetails()
         for ref in spine.children where ref.name=="itemref" {
             try Task.checkCancellation()
             guard let id=ref.attrs["idref"], seenSpine.insert(id).inserted, let (p,type)=items[id], let content=try read(p) else { throw BookError.invalid("spine reference") }
@@ -171,6 +174,7 @@ public enum BookEngine {
             let doc=try XMLReader.parse(content,file:p); guard let body=doc.all("body").first else { throw BookError.invalid("\(p): XHTML body") }
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
+            if chapters.count<3, text.utf8.count<=24000 {early.fillMissing(from:BookMetadataRecognition.labeled(text).details)}
             guard textBytes<=ZIP.totalLimit else { throw BookError.limit("spine text") }
             for character in text{characters+=1;if !character.isWhitespace{words+=1}}
             chapters.append(Chapter(title:name,text:retainText ? text:""));documentPaths.append(p)
@@ -196,12 +200,8 @@ public enum BookEngine {
                 if let href=point.children.first(where:{$0.name=="content"})?.attrs["src"] { try addLink(point.children.first(where:{$0.name=="navLabel"})?.text ?? href,href,ncx) }
             }
         }
-        var details=BookDetails()
-        details.tags=metadata?.all("subject").map(\.text).joined(separator:"、") ?? ""
-        details.synopsis=metadata?.all("description").first?.text ?? ""
-        details.publisher=metadata?.all("publisher").first?.text ?? ""
-        details.published=metadata?.all("date").first?.text ?? ""
-        details.language=metadata?.all("language").first?.text ?? ""
+        var details=BookMetadataRecognition.opf(metadata,identifier:package.attrs["unique-identifier"])
+        details.fillMissing(from:early)
         return (Book(title:bookTitle,author:author,chapters:chapters,format:.epub,source:source,resources:resources,navigation:navigation,documentPaths:documentPaths,details:details),words,characters)
     }
     static func escape(_ s: String) throws -> String {
@@ -301,5 +301,80 @@ public enum BookEngine {
             }
             if !buffer.isEmpty{try flush()}
         }
+    }
+}
+
+
+/// Bounded, local metadata recognition. Explicit OPF metadata takes precedence
+/// over labeled front-matter. Never infer ratings, synopsis or author from prose.
+enum BookMetadataRecognition{
+    struct Found{var title:String?;var author:String?;var details=BookDetails()}
+    static func clean(_ value:String?)->String?{
+        guard let value else{return nil}
+        let text=value.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !text.isEmpty,text.utf8.count<=65536 else{return nil}
+        return text
+    }
+    static func key(_ text:String)->String{
+        text.lowercased().trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:" ",with:"").replacingOccurrences(of:"_",with:"").replacingOccurrences(of:"-",with:"")
+    }
+    static func assign(_ raw:String,_ value:String,to f:inout Found){
+        guard let v=clean(value) else{return}
+        let k=key(raw)
+        switch k{
+        case "书名","書名","作品名","title":if f.title==nil,v.utf8.count<=4096{f.title=v}
+        case "作者","著者","author","creator":if f.author==nil,v.utf8.count<=4096{f.author=v}
+        case "简介","簡介","内容简介","作品简介","内容簡介","description","synopsis","summary":if f.details.synopsis.isEmpty{f.details.synopsis=v}
+        case "标签","標籤","tag","tags","subject":if f.details.tags.isEmpty{f.details.tags=v}
+        case "类型","類型","分类","分類","类别","作品类型","category","genre","calibre:genre":if f.details.category==nil{f.details.category=v}
+        case "上架","上架日期","上架时间","发布日期","listeddate","releasedate":if f.details.listedDate==nil{f.details.listedDate=v}
+        case "连载","連載","连载状态","連載狀態","作品状态","serialstatus","status":if f.details.serialStatus==nil{f.details.serialStatus=v}
+        case "来源","來源","source","platform":if f.details.sourceName==nil{f.details.sourceName=v}
+        case "书籍id","書籍id","作品id","bookid","identifier","isbn":if f.details.bookID==nil{f.details.bookID=v}
+        case "评分","評分","rating","calibre:rating":if f.details.sourceRating==nil{f.details.sourceRating=v}
+        case "评价人数","評價人數","评分人数","ratingcount":if f.details.ratingCount==nil{f.details.ratingCount=v}
+        case "评价记录数","评论数","評論數","reviewcount":if f.details.reviewCount==nil{f.details.reviewCount=v}
+        case "好评率","好評率","approvalrate":if f.details.approvalRate==nil{f.details.approvalRate=v}
+        case "角色","characters":if f.details.characters.isEmpty{f.details.characters=v}
+        case "译者","譯者","translator":if f.details.translator.isEmpty{f.details.translator=v}
+        case "出版社","publisher":if f.details.publisher.isEmpty{f.details.publisher=v}
+        case "出版时间","出版日期","published","date":if f.details.published.isEmpty{f.details.published=v}
+        case "系列","series","calibre:series","belongstocollection":if f.details.series.isEmpty{f.details.series=v}
+        case "语言","語言","language":if f.details.language.isEmpty{f.details.language=v}
+        default:break
+        }
+    }
+    static func opf(_ metadata:XMLNode?,identifier:String?)->BookDetails{
+        guard let metadata else{return BookDetails()}
+        var f=Found()
+        for n in metadata.children where n.name != "meta" && n.name != "identifier" && n.name != "subject"{assign(n.name,n.text,to:&f)}
+        let tags=metadata.all("subject").compactMap{clean($0.text)}
+        var seen=Set<String>();let joined=tags.filter{seen.insert($0).inserted}.joined(separator:"、")
+        if let v=clean(joined){f.details.tags=v}
+        let ids=metadata.all("identifier")
+        if let id=ids.first(where:{$0.attrs["id"]==identifier}) ?? ids.first{assign("identifier",id.text,to:&f)}
+        for n in metadata.all("meta"){
+            guard let name=n.attrs["property"] ?? n.attrs["name"] else{continue}
+            // Refinements such as author role are not global metadata.
+            if n.attrs["refines"] != nil{continue}
+            assign(name,n.attrs["content"] ?? n.text,to:&f)
+        }
+        for n in metadata.all("contributor") where ["trl","translator"].contains(n.attrs["opf:role"] ?? n.attrs["role"] ?? ""){assign("translator",n.text,to:&f)}
+        return f.details
+    }
+    static func labeled(_ text:String)->Found{
+        var f=Found(),recognized=0
+        for line in text.prefix(12000).components(separatedBy:.newlines).prefix(100){
+            let t=line.trimmingCharacters(in:.whitespacesAndNewlines)
+            if TextTransform.isHeading(t),!t.isEmpty{break}
+            guard let split=t.firstIndex(where:{$0==":" || $0=="："}),t.distance(from:t.startIndex,to:split)<=20 else{continue}
+            let name=String(t[..<split]),value=String(t[t.index(after:split)...])
+            let old=f
+            assign(name,value,to:&f)
+            if old.title != f.title || old.author != f.author || old.details != f.details{recognized+=1}
+        }
+        // A single labeled synopsis is credible, but isolated dialogue-like labels are not.
+        if recognized<2 && f.details.synopsis.isEmpty{return Found()}
+        return f
     }
 }

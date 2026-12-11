@@ -56,8 +56,8 @@ struct FrontPageForm:View {
     }.bookPage("扉页编辑").task{
         if page.blocks==nil{page.enableBlocks()}
         let d=draft,c=cover
-        if let d{context=await model.work{store in try FrontPageContext.from(store.book(d),details:d.details,cover:c)}}
-        else{var details=BookDetails();details.category="奇幻";details.listedDate="未知";details.serialStatus="完结";context=FrontPageContext(title:"山海之间",author:"示例作者",details:details,wordCount:2313000,cover:c)}
+        if let d{context=await model.work(queueIfBusy:true){store in try store.frontPageContext(d,cover:c)}}
+        else{var details=BookDetails();details.category="奇幻";details.listedDate="2025-01-01";details.serialStatus="完结";context=FrontPageContext(title:"山海之间",author:"示例作者",details:details,wordCount:2313000,cover:c,chapterCount:320)}
     }}
 }
 struct FrontLivePreview:View{
@@ -211,7 +211,7 @@ struct FrontValueForm:View {
         Form{
             Picker("数据来源",selection:$value.field){ForEach(FrontField.allCases,id:\.self){Text($0.label).tag($0)}}
             if value.field == .custom{TextEditor(text:$value.text).frame(minHeight:120)}
-            else{TextField("字段为空时显示",text:$value.fallback)}
+            else if let context{LabeledContent("当前书籍资料",value:context.displayValue(value.field).isEmpty ? "未填写":context.displayValue(value.field))}
             TextField("前缀",text:$value.prefix);TextField("后缀",text:$value.suffix)
         }
     }.bookPage("内容绑定")}

@@ -416,11 +416,11 @@ public enum DesignEngine {
         var frontImages=[String:String](),frontBytes=0
         var frontContext:FrontPageContext?
         if pages.contains(where:{$0.blocks != nil}){
-            let cover=try design.coverImage ?? ProjectStore.declaredCover(read:{path,limit in
+            let cover=try design.coverImage ?? ProjectStore.declaredCover(allowNamedFallback:true,read:{path,limit in
                 guard let size=files.original.resourceSize(at:path),size<=limit else{return nil}
                 return try files.original.resourceData(at:path,limit:limit)
             })
-            frontContext=FrontPageContext(title:meta.title,author:meta.author,details:design.frontDetails ?? meta.details ?? BookDetails(),wordCount:meta.wordCount,cover:cover)
+            frontContext=FrontPageContext(title:meta.title,author:meta.author,details:design.frontDetails ?? meta.details ?? BookDetails(),wordCount:meta.wordCount,cover:cover,chapterCount:meta.documentCount)
         }
         for (i,p) in pages.enumerated() {
             if p.blocks != nil,let context=frontContext{
@@ -491,6 +491,7 @@ public enum DesignEngine {
                     default:value=details.rows.first{$0.0==item.field.label}?.1 ?? ""
                     }
                     let actual=item.overrideText ?? (value.isEmpty ? item.fallback:value)
+                    if actual.isEmpty{continue}
                     guard item.label.utf8.count<=256,actual.utf8.count<=65536 else{throw BookError.limit("info field")}
                     rows += "<p style=\"text-align:left;white-space:pre-wrap\">\(try BookEngine.escape(item.label))：\(try BookEngine.escape(actual))</p>"
                 }

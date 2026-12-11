@@ -17,6 +17,7 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var imported:Date? = nil
     public var wordCount:Int? = nil
     public var details:BookDetails? = nil
+    public var metadataRecognitionVersion:Int? = nil
     public var includeDetails:Bool? = nil
     public var effectiveDesign:BookDesign? {
         var resolved=design
@@ -147,7 +148,7 @@ public struct ProjectStore: Sendable {
                 let b=try BookEngine.parse(AutomationQueue.readBounded(snapshot,limit:ZIP.entryLimit),format:.txt,title:fallback,encoding:encoding)
                 d.title=b.title;d.author=b.author;d.wordCount=b.wordCount;d.details=b.details
             }
-            d.imported=d.modified;d.revision=UUID();try write(d);return d
+            d.metadataRecognitionVersion=1;d.imported=d.modified;d.revision=UUID();try write(d);return d
         }
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
     }
@@ -230,7 +231,7 @@ public struct ProjectStore: Sendable {
         }
         let text=d.textOverride ?? original.chapters.map(\.text).joined(separator:"\n")
         guard text.utf8.count<=ZIP.entryLimit,!text.contains("\0") else { throw BookError.limit("draft text") }
-        let base=Book(title:d.title,author:d.author,chapters:[Chapter(title:d.title,text:text)],format:.txt,source:original.source,resources:[:])
+        let base=Book(title:d.title,author:d.author,chapters:[Chapter(title:d.title,text:text)],format:.txt,source:original.source,resources:[:],details:d.details ?? original.details)
         let arranged=try d.plan.map { try TextTransform.preview(base,plan:$0).accept(confirmChanges:true) } ?? base
         return try d.editorHistory.map {try ProfessionalEditor.apply(arranged,history:$0)} ?? arranged
     }
@@ -396,10 +397,38 @@ public struct ProjectStore: Sendable {
 
 extension ProjectStore {
     /// Read only a declared cover, never infer a random illustration. Does not change the original archive.
+    /// Fill missing source fields for previously imported projects; never overwrite user values.
+    public func recognizeMissingMetadata(_ draft:ProjectDraft,force:Bool=false)throws->ProjectDraft{
+        guard force || draft.metadataRecognitionVersion==nil else{return draft}
+        var next=draft
+        let sourceDetails:BookDetails?
+        if draft.format=="epub"{
+            let p=try IndexedPublication.build(ZIP.index(file:source(draft)),title:(draft.filename as NSString).deletingPathExtension,verifyAll:false)
+            sourceDetails=p.details
+        }else{
+            let b=try BookEngine.parse(AutomationQueue.readBounded(source(draft),limit:ZIP.entryLimit),format:.txt,title:(draft.filename as NSString).deletingPathExtension,encoding:draft.encoding)
+            sourceDetails=b.details
+            if next.author.isEmpty{next.author=b.author}
+            if next.title==(draft.filename as NSString).deletingPathExtension{next.title=b.title}
+        }
+        var details=next.details ?? BookDetails()
+        if let sourceDetails{details.fillMissing(from:sourceDetails)}
+        next.details=details;next.metadataRecognitionVersion=1
+        return next
+    }
+    public func frontPageContext(_ draft:ProjectDraft,cover:Data?=nil)throws->FrontPageContext{
+        let d=try recognizeMissingMetadata(draft)
+        let image=try cover ?? coverData(d)
+        if let indexed=try indexedPublication(d){
+            return FrontPageContext(title:d.title,author:d.author,details:d.details ?? indexed.details ?? BookDetails(),wordCount:indexed.wordCount,cover:image,chapterCount:indexed.documentCount)
+        }
+        let b=try book(d)
+        return FrontPageContext(title:d.title,author:d.author,details:d.details ?? b.details ?? BookDetails(),wordCount:b.wordCount,cover:image,chapterCount:b.chapters.count)
+    }
     public func coverData(_ d:ProjectDraft)throws->Data? {
         if let cover=d.design?.coverImage {return cover.count<=16*1024*1024 ? cover:nil}
         guard d.format=="epub" else{return nil}
-        if let h=d.editorHistory,h.cursor>0{return try Self.declaredCover(in:book(d).resources)}
+        if let h=d.editorHistory,h.cursor>0{return try Self.declaredCover(in:book(d).resources,allowNamedFallback:true)}
         return try indexedCover(source(d))
     }
     public func coverData(_ summary:ProjectSummary)throws->Data?{
@@ -409,15 +438,15 @@ extension ProjectStore {
     }
     private func indexedCover(_ url:URL)throws->Data?{
         let archive=try ZIP.index(file:url)
-        return try Self.declaredCover{path,limit in
+        return try Self.declaredCover(allowNamedFallback:true){path,limit in
             guard let entry=archive.entries[path],entry.size<=limit else{return nil}
             return try archive.resource(path,limit:limit)
         }
     }
-    static func declaredCover(in files:[String:Data])throws->Data?{
-        try declaredCover{path,limit in guard let data=files[path],data.count<=limit else{return nil};return data}
+    static func declaredCover(in files:[String:Data],allowNamedFallback:Bool=false)throws->Data?{
+        try declaredCover(allowNamedFallback:allowNamedFallback){path,limit in guard let data=files[path],data.count<=limit else{return nil};return data}
     }
-    static func declaredCover(read:(String,Int)throws->Data?)throws->Data?{
+    static func declaredCover(allowNamedFallback:Bool=false,read:(String,Int)throws->Data?)throws->Data?{
         guard let container=try read("META-INF/container.xml",2*1024*1024),let opf=try XMLReader.parse(container).all("rootfile").first?.attrs["full-path"],ZIP.safe(opf),let raw=try read(opf,2*1024*1024)else{return nil}
         let package=try XMLReader.parse(raw,file:opf)
         let items=package.children.first(where:{$0.name=="manifest"})?.children.filter{$0.name=="item"} ?? []
@@ -444,6 +473,15 @@ extension ProjectStore {
             guard let doc=try read(path,2*1024*1024),let root=try? XMLReader.parse(doc,file:path) else{continue}
             let images=root.all("img")+root.all("image")
             if images.count==1,let node=images.first,let href=node.attrs["src"] ?? node.attrs["xlink:href"] ?? node.attrs["href"],let target=try? BookEngine.path(href,relativeTo:path),let data=try imageAt(target){return data}
+        }
+        if allowNamedFallback{
+            let names:Set<String>=["cover","frontcover","front-cover","封面"]
+            let candidates=items.filter{item in
+                guard let href=item.attrs["href"],let media=item.attrs["media-type"],types.contains(media) else{return false}
+                let stem=((href as NSString).lastPathComponent as NSString).deletingPathExtension.lowercased()
+                return names.contains(stem)
+            }
+            if candidates.count==1,let item=candidates.first{return try image(item)}
         }
         return nil
     }

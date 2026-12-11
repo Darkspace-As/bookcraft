@@ -1,8 +1,8 @@
 import Foundation
 
 public enum FrontField:String,Codable,CaseIterable,Sendable {
-    case custom,title,author,category,listedDate,wordCount,wordCountWan,serialStatus,tags,characters,synopsis,review,translator,publisher,published,series,readingStatus,rating,source
-    public var label:String{switch self{case .custom:"自定义文字";case .title:"书名";case .author:"作者";case .category:"类型";case .listedDate:"上架日期";case .wordCount:"字数";case .wordCountWan:"万字";case .serialStatus:"连载状态";case .tags:"标签";case .characters:"角色";case .synopsis:"简介";case .review:"书评";case .translator:"译者";case .publisher:"出版社";case .published:"出版时间";case .series:"系列";case .readingStatus:"阅读状态";case .rating:"评分";case .source:"来源"}}
+    case custom,title,author,category,listedDate,wordCount,wordCountWan,serialStatus,tags,characters,synopsis,review,translator,publisher,published,series,readingStatus,rating,source,bookID,chapterCount,ratingCount,reviewCount,approvalRate
+    public var label:String{switch self{case .custom:"自定义文字";case .title:"书名";case .author:"作者";case .category:"类型";case .listedDate:"上架日期";case .wordCount:"字数";case .wordCountWan:"万字";case .serialStatus:"连载状态";case .tags:"标签";case .characters:"角色";case .synopsis:"简介";case .review:"书评";case .translator:"译者";case .publisher:"出版社";case .published:"出版时间";case .series:"系列";case .readingStatus:"阅读状态";case .rating:"评分";case .source:"来源";case .bookID:"书籍 ID";case .chapterCount:"章节数";case .ratingCount:"评价人数";case .reviewCount:"评价记录数";case .approvalRate:"好评率"}}
 }
 public struct FrontValue:Codable,Sendable {
     public var field:FrontField = .custom
@@ -18,13 +18,15 @@ public struct FrontValue:Codable,Sendable {
 }
 public struct FrontPageContext:Sendable {
     public var title:String,author:String,details:BookDetails,wordCount:Int,cover:Data?
-    public init(title:String,author:String,details:BookDetails=BookDetails(),wordCount:Int=0,cover:Data?=nil){self.title=title;self.author=author;self.details=details;self.wordCount=wordCount;self.cover=cover}
+    public var chapterCount:Int?
+    public init(title:String,author:String,details:BookDetails=BookDetails(),wordCount:Int=0,cover:Data?=nil,chapterCount:Int?=nil){self.title=title;self.author=author;self.details=details;self.wordCount=wordCount;self.cover=cover;self.chapterCount=chapterCount}
     public static func from(_ book:Book,details:BookDetails?=nil,cover:Data?=nil)throws->Self{
-        let image=try cover ?? ProjectStore.declaredCover(in:book.resources)
-        return Self(title:book.title,author:book.author,details:details ?? book.details ?? BookDetails(),wordCount:book.wordCount,cover:image)
+        let image=try cover ?? ProjectStore.declaredCover(in:book.resources,allowNamedFallback:true)
+        return Self(title:book.title,author:book.author,details:details ?? book.details ?? BookDetails(),wordCount:book.wordCount,cover:image,chapterCount:book.chapters.count)
     }
+    public func displayValue(_ field:FrontField)->String{value(field)}
     func value(_ field:FrontField)->String{
-        switch field{case .custom:return "";case .title:return title;case .author:return author;case .category:return details.category ?? "";case .listedDate:return details.listedDate ?? "";case .wordCount:return String(wordCount);case .wordCountWan:return String(format:"%.1f",locale:Locale(identifier:"en_US_POSIX"),Double(wordCount)/10000);case .serialStatus:return details.serialStatus ?? "";case .tags:return details.tags;case .characters:return details.characters;case .synopsis:return details.synopsis;case .review:return details.review;case .translator:return details.translator;case .publisher:return details.publisher;case .published:return details.published;case .series:return details.series;case .readingStatus:return details.status;case .rating:return details.rating==0 ? "":"\(details.rating)/5";case .source:return details.sourceName ?? ""}
+        switch field{case .custom:return "";case .title:return title;case .author:return author;case .category:return details.category ?? "";case .listedDate:return details.listedDate ?? "";case .wordCount:return String(wordCount);case .wordCountWan:return String(format:"%.1f",locale:Locale(identifier:"en_US_POSIX"),Double(wordCount)/10000);case .serialStatus:return details.serialStatus ?? "";case .tags:return details.tags;case .characters:return details.characters;case .synopsis:return details.synopsis;case .review:return details.review;case .translator:return details.translator;case .publisher:return details.publisher;case .published:return details.published;case .series:return details.series;case .readingStatus:return details.status;case .rating:return details.sourceRating ?? (details.rating==0 ? "":"\(details.rating)/5");case .source:return details.sourceName ?? "";case .bookID:return details.bookID ?? "";case .chapterCount:return chapterCount.map(String.init) ?? "";case .ratingCount:return details.ratingCount ?? "";case .reviewCount:return details.reviewCount ?? "";case .approvalRate:return details.approvalRate ?? ""}
     }
 }
 public enum FrontBlockKind:String,Codable,CaseIterable,Sendable {

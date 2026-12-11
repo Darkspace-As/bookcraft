@@ -35,10 +35,11 @@ public struct TemplateCatalog: Codable, Sendable {
 public struct TemplateApplication: Sendable {
     public let draft: ProjectDraft
     public let report: TextReport?
+    public var warnings:[String] = []
 }
 public enum TemplateEngine {
     public static func component(_ recipe: TemplateRecipe, kind: TemplateKind) -> TemplateRecipe {
-        if kind == .complete { var r=recipe;r.overlayTypography=nil;return r }
+        if kind == .complete { var r=recipe;r.overlayTypography=nil;r.design?.frontDetails=nil;return r }
         var out=TemplateRecipe(), d=BookDesign()
         switch kind {
         case .complete: break
@@ -102,12 +103,17 @@ public enum TemplateEngine {
         return result as String
     }
     public static func prepare(_ template:TemplateRevision, for draft:ProjectDraft, store:ProjectStore, confirmFont:Bool=false) throws -> TemplateApplication {
-        var r=merge(capture(draft),template.recipe,kind:template.kind), d=draft
+        var d=try store.recognizeMissingMetadata(draft)
+        var r=merge(capture(d),template.recipe,kind:template.kind),warnings:[String]=[]
+        if template.kind == .complete, r.design?.coverImage==nil,let cover=d.design?.coverImage{var design=r.design ?? BookDesign();design.coverImage=cover;r.design=design}
         if draft.format=="txt",(draft.editorHistory?.operations.isEmpty == false) {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
             guard try e.encode(r.plan)==e.encode(draft.plan) else {throw BookError.invalid("clear professional history before changing cleanup plan")}
         }
-        if r.plan != nil && d.format != "txt" { throw BookError.unsupported("TXT cleanup template cannot modify EPUB") }
+        if r.plan != nil && d.format != "txt" {
+            r.plan=nil
+            warnings.append("此书为 EPUB，已跳过仅适用于 TXT 的文本整理，其他模板配置继续应用。")
+        }
         if r.design?.fontData != nil && !confirmFont { throw BookError.invalid("confirm font embedding rights") }
         if r.design?.fontData != nil { r.design?.fontEmbeddingAuthorized=true }
         var base=d;base.editorHistory=nil;base.plan=nil
@@ -125,7 +131,7 @@ public enum TemplateEngine {
         d.design=r.design;d.plan=r.plan;d.preferredOutput=r.output;d.templateID=template.id;d.templateRevision=template.revision
         // Validate against actual source before offering confirmation, without writing a draft.
         _=try store.validateOutput(d)
-        return TemplateApplication(draft:d,report:report)
+        return TemplateApplication(draft:d,report:report,warnings:warnings)
     }
 }
 public struct TemplateStore: Sendable {

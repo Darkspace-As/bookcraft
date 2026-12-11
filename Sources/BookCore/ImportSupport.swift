@@ -66,6 +66,7 @@ public struct BookDetails:Codable,Sendable,Equatable {
     public var tags="",characters="",synopsis="",review="",translator="",publisher="",published="",series="",status="",language=""
     public var category:String? = nil,listedDate:String? = nil,serialStatus:String? = nil,sourceName:String? = nil
     public var bookID:String? = nil,ratingCount:String? = nil,reviewCount:String? = nil,approvalRate:String? = nil
+    public var sourceRating:String? = nil
     public var rating=0
     public init(){}
     public var rows:[(String,String)] {
@@ -83,9 +84,15 @@ public struct BookDetails:Codable,Sendable,Equatable {
             ("标签",tags),("角色",characters),("简介",synopsis),("书评",review),
             ("译者",translator),("出版社",publisher),("出版时间",published),
             ("系列",series),("阅读状态",status),("语言",language),
-            ("评分",rating==0 ? "":"\(rating)/5")
+            ("评分",sourceRating ?? (rating==0 ? "":"\(rating)/5"))
         ]
         return (source + descriptive).filter{!$0.1.isEmpty}
+    }
+    public mutating func fillMissing(from source:Self){
+        let text:[WritableKeyPath<Self,String>]=[\.tags,\.characters,\.synopsis,\.review,\.translator,\.publisher,\.published,\.series,\.status,\.language]
+        let optional:[WritableKeyPath<Self,String?>]=[\.category,\.listedDate,\.serialStatus,\.sourceName,\.bookID,\.ratingCount,\.reviewCount,\.approvalRate,\.sourceRating]
+        for key in text where self[keyPath:key].trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{self[keyPath:key]=source[keyPath:key]}
+        for key in optional where (self[keyPath:key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{self[keyPath:key]=source[keyPath:key]}
     }
     func validate()throws {
         guard (0...5).contains(rating),rows.allSatisfy({$0.1.utf8.count<=65536}) else{throw BookError.limit("book details")}
