@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 import BookCore
 
 struct ProjectView:View {
@@ -29,7 +30,7 @@ struct ProjectView:View {
                 NavigationLink{ProfessionalSearch(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{MenuRow("查找与替换","magnifyingglass","搜索文字并确认修改")}
             }
             Section("详细编辑"){
-                NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,wordCount:currentWordCount)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
+                NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,wordCount:currentWordCount,chapterCount:documentCount)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
                 NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
                 NavigationLink{PageDesignView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("页面设计","doc.richtext","扉页、封面、书评与自定义页",expanded:true)}
                 NavigationLink{TypographyView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("排版设计","textformat","字体、段落、标题、边距及页面",expanded:true)}
@@ -84,21 +85,28 @@ struct MetadataView:View {
     let model:Workspace
     @Binding var draft:ProjectDraft;@Binding var dirty:Bool
     let wordCount:Int?
+    var chapterCount:Int?=nil
+    @State private var originalCover:Data?
+    @State private var coverDesign=BookDesign()
     @State private var title=""
     @State private var author=""
     @State private var loaded=false
     @State private var localDetails=BookDetails()
     @State private var includeDetails=false
     var details:Binding<BookDetails>{$localDetails}
-    var unapplied:Bool{loaded && (title != draft.title || author != draft.author || localDetails != (draft.details ?? BookDetails()) || includeDetails != (draft.includeDetails==true))}
+    var unapplied:Bool{loaded && (title != draft.title || author != draft.author || localDetails != (draft.details ?? BookDetails()) || includeDetails != (draft.includeDetails==true) || coverDesign.coverImage != draft.design?.coverImage)}
     var body:some View{Form {
+        Section("封面"){
+            NavigationLink{CoverView(design:$coverDesign,originalCover:originalCover)}label:{HStack{if let data=coverDesign.coverImage ?? originalCover,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(width:52,height:76)}else{Image(systemName:"book.closed").frame(width:52,height:76)};Text("编辑封面");Spacer()}}
+        }
         Section("基本信息"){TextField("书名",text:$title);TextField("作者",text:$author)
-            LabeledContent("字数",value:wordCount.map(String.init) ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
-        Section("书籍资料"){TextField("书籍 ID",text:Binding(get:{localDetails.bookID ?? ""},set:{localDetails.bookID=$0.isEmpty ? nil:$0}));TextField("评价人数",text:Binding(get:{localDetails.ratingCount ?? ""},set:{localDetails.ratingCount=$0.isEmpty ? nil:$0}));TextField("评价记录数",text:Binding(get:{localDetails.reviewCount ?? ""},set:{localDetails.reviewCount=$0.isEmpty ? nil:$0}));TextField("好评率",text:Binding(get:{localDetails.approvalRate ?? ""},set:{localDetails.approvalRate=$0.isEmpty ? nil:$0}));TextField("类型",text:Binding(get:{localDetails.category ?? ""},set:{localDetails.category=$0.isEmpty ? nil:$0}));TextField("上架日期",text:Binding(get:{localDetails.listedDate ?? ""},set:{localDetails.listedDate=$0.isEmpty ? nil:$0}));TextField("连载状态",text:Binding(get:{localDetails.serialStatus ?? ""},set:{localDetails.serialStatus=$0.isEmpty ? nil:$0}));TextField("来源",text:Binding(get:{localDetails.sourceName ?? ""},set:{localDetails.sourceName=$0.isEmpty ? nil:$0}));TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.bookPage("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.bookPage("书评")}label:{MenuRow("书评","text.bubble")}}
+            LabeledContent("字数",value:wordCount.map(String.init) ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("章节数",value:chapterCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
+        Section("书籍资料"){TextField("原书评分",text:Binding(get:{localDetails.sourceRating ?? ""},set:{localDetails.sourceRating=$0.isEmpty ? nil:$0}));TextField("书籍 ID",text:Binding(get:{localDetails.bookID ?? ""},set:{localDetails.bookID=$0.isEmpty ? nil:$0}));TextField("评价人数",text:Binding(get:{localDetails.ratingCount ?? ""},set:{localDetails.ratingCount=$0.isEmpty ? nil:$0}));TextField("评价记录数",text:Binding(get:{localDetails.reviewCount ?? ""},set:{localDetails.reviewCount=$0.isEmpty ? nil:$0}));TextField("好评率",text:Binding(get:{localDetails.approvalRate ?? ""},set:{localDetails.approvalRate=$0.isEmpty ? nil:$0}));TextField("类型",text:Binding(get:{localDetails.category ?? ""},set:{localDetails.category=$0.isEmpty ? nil:$0}));TextField("上架日期",text:Binding(get:{localDetails.listedDate ?? ""},set:{localDetails.listedDate=$0.isEmpty ? nil:$0}));TextField("连载状态",text:Binding(get:{localDetails.serialStatus ?? ""},set:{localDetails.serialStatus=$0.isEmpty ? nil:$0}));TextField("来源",text:Binding(get:{localDetails.sourceName ?? ""},set:{localDetails.sourceName=$0.isEmpty ? nil:$0}));TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.bookPage("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.bookPage("书评")}label:{MenuRow("书评","text.bubble")}}
         Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
         Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:$includeDetails)}
-    }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;loaded=true}}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
-    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.includeDetails=include;return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
+        Section{Button("重新识别缺失资料",systemImage:"arrow.clockwise"){let d=draft;Task{if let found=await model.work(queueIfBusy:true,{try $0.recognizeMissingMetadata(d,force:true)}){if let info=found.details{localDetails.fillMissing(from:info)};if title.isEmpty || title==(d.filename as NSString).deletingPathExtension{title=found.title};if author.isEmpty{author=found.author}}}}}
+    }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;coverDesign=draft.design ?? BookDesign();loaded=true}}.task{let d=draft;originalCover=await model.work(queueIfBusy:true,{try $0.coverData(d)}) ?? nil}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
+    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;next.design=design};return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool

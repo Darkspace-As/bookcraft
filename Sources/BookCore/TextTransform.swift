@@ -143,7 +143,7 @@ public enum TextTransform {
                 return Chapter(title:c.title,text:c.text,volume:"第\(volume)卷（自动）")
             }
         }
-        let proposed=Book(title:book.title,author:book.author,chapters:chapters,format:.txt,source:book.source,resources:book.resources)
+        let proposed=Book(title:book.title,author:book.author,chapters:chapters,format:.txt,source:book.source,resources:book.resources,details:book.details)
         let reconstructed=chapters.map(\.text).joined(separator:"\n")
         guard reconstructed==text else { throw BookError.invalid("chapter split changed text") }
         return TextPreview(original:book,proposed:proposed,report:TextReport(originalCharacters:original.count,resultCharacters:text.count,chapterCount:chapters.count,volumeCount:Set(chapters.compactMap(\.volume)).count,changes:changes,warnings:warnings,requiresConfirmation:original != text || headingCount>0 || plan.chaptersPerVolume != nil || plan.charactersPerVolume != nil))

@@ -262,4 +262,37 @@ final class BookDesignTests:XCTestCase {
         let decoded=try JSONDecoder().decode(AutomationOptions.self,from:JSONEncoder().encode(options))
         XCTAssertEqual(decoded.matchedCovers?["book"],png)
     }
+    func testEPUBCompleteTemplateSkipsTXTOnlyCleanup()throws{
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at:root,withIntermediateDirectories:true)
+        defer{try? FileManager.default.removeItem(at:root)}
+        let source=root.appendingPathComponent("test.epub")
+        let book=try BookEngine.parse(Data("第一章\n正文".utf8),format:.txt,title:"测试")
+        try BookEngine.export(book,as:.epub).write(to:source)
+        let store=ProjectStore(root:root.appendingPathComponent("projects")),draft=try store.importFile(source)
+        var recipe=TemplateRecipe(),design=BookDesign()
+        recipe.plan=TextPlan();design.frontPages=[.qimaoPreset()];recipe.design=design
+        let template=try TemplateStore(root:root.appendingPathComponent("templates")).save(name:"混合模板",kind:.complete,recipe:recipe)
+        let applied=try TemplateEngine.prepare(template,for:draft,store:store)
+        XCTAssertNil(applied.draft.plan);XCTAssertEqual(applied.warnings.count,1)
+        let result=try BookEngine.load(store.export(applied.draft,format:.epub))
+        XCTAssertEqual(result.chapters.last?.text,try store.book(draft).chapters.last?.text)
+        XCTAssertNotNil(result.resourcePaths.first{$0.hasSuffix("/front-1.xhtml")})
+    }
+    func testLocalMetadataRecognitionAndAutomaticFrontBinding()throws{
+        let book=try BookEngine.parse(Data("书名：山海之间\n作者：测试作者\n类型：奇幻\n标签：冒险、幻想\n简介：远方的故事\n评分：9.2\n第一章\n正文".utf8),format:.txt,title:"文件")
+        XCTAssertEqual(book.title,"山海之间");XCTAssertEqual(book.author,"测试作者")
+        XCTAssertEqual(book.details?.category,"奇幻");XCTAssertEqual(book.details?.sourceRating,"9.2")
+        XCTAssertEqual(book.details?.synopsis,"远方的故事")
+        var details=BookDetails();details.synopsis="手动简介";details.fillMissing(from:try XCTUnwrap(book.details))
+        XCTAssertEqual(details.synopsis,"手动简介");XCTAssertEqual(details.tags,"冒险、幻想")
+        var page=FrontPage(),design=BookDesign()
+        page.blocks=[FrontBlock(.text,value:FrontValue(.title)),FrontBlock(.text,value:FrontValue(.author)),FrontBlock(.text,value:FrontValue(.synopsis)),FrontBlock(.text,value:FrontValue(.rating))]
+        design.frontPages=[page];design.frontDetails=details
+        let result=try BookEngine.parse(BookEngine.export(book,as:.epub,design:design),format:.epub)
+        let html=String(decoding:try XCTUnwrap(result.resources.first{$0.key.hasSuffix("/front-1.xhtml")}?.value),as:UTF8.self)
+        XCTAssertTrue(html.contains("手动简介"));XCTAssertTrue(html.contains("9.2"));XCTAssertTrue(html.contains("测试作者"))
+        let plain=try BookEngine.parse(Data("第一章\n作者：某人\n正文".utf8),format:.txt,title:"普通书")
+        XCTAssertEqual(plain.author,"")
+    }
 }

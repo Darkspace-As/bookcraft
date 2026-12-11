@@ -405,6 +405,10 @@ extension ProjectStore {
         if draft.format=="epub"{
             let p=try IndexedPublication.build(ZIP.index(file:source(draft)),title:(draft.filename as NSString).deletingPathExtension,verifyAll:false)
             sourceDetails=p.details
+            if (next.editorHistory?.cursor ?? 0)==0{
+                if next.author.isEmpty{next.author=p.author}
+                if next.title==(draft.filename as NSString).deletingPathExtension{next.title=p.title}
+            }
         }else{
             let b=try BookEngine.parse(AutomationQueue.readBounded(source(draft),limit:ZIP.entryLimit),format:.txt,title:(draft.filename as NSString).deletingPathExtension,encoding:draft.encoding)
             sourceDetails=b.details

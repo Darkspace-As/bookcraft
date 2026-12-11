@@ -252,9 +252,10 @@ struct FrontColorSetting:View{
 struct CoverView:View {
     @Environment(Workspace.self) private var model
     @Binding var design:BookDesign
+    var originalCover:Data?=nil
     @State private var photo:PhotosPickerItem?
     var body:some View{List{
-        if let data=design.coverImage,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)}
+        if let data=design.coverImage ?? originalCover,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)}
         Section{
             PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo.on.rectangle")}
             Button("从文件导入",systemImage:"folder"){model.chooseFiles(types:[.image],multiple:false,origin:"封面"){urls in

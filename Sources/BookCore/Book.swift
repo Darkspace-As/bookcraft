@@ -165,8 +165,8 @@ public enum BookEngine {
             if (item.attrs["properties"] ?? "").split(whereSeparator:{$0.isWhitespace}).contains("nav") { navPath=resolved }
         }
         var chapters=[Chapter](), seenSpine=Set<String>(), documentPaths=[String](); var textBytes=0,words=0,characters=0; let metadata=package.children.first(where:{$0.name=="metadata"})
-        let bookTitle=metadata?.all("title").first?.text ?? title, author=metadata?.all("creator").first?.text ?? ""
-        var early=BookDetails()
+        let opfTitle=BookMetadataRecognition.clean(metadata?.all("title").first?.text), opfAuthor=BookMetadataRecognition.clean(metadata?.all("creator").first?.text)
+        var early=BookMetadataRecognition.Found()
         for ref in spine.children where ref.name=="itemref" {
             try Task.checkCancellation()
             guard let id=ref.attrs["idref"], seenSpine.insert(id).inserted, let (p,type)=items[id], let content=try read(p) else { throw BookError.invalid("spine reference") }
@@ -174,7 +174,11 @@ public enum BookEngine {
             let doc=try XMLReader.parse(content,file:p); guard let body=doc.all("body").first else { throw BookError.invalid("\(p): XHTML body") }
             let name=body.all("h1").first?.text ?? doc.all("title").first?.text ?? p
             let text=body.plain; textBytes += text.utf8.count
-            if chapters.count<3, text.utf8.count<=24000 {early.fillMissing(from:BookMetadataRecognition.labeled(text).details)}
+            if chapters.count<3, text.utf8.count<=24000 {
+                let found=BookMetadataRecognition.labeled(text)
+                if early.title==nil{early.title=found.title};if early.author==nil{early.author=found.author}
+                early.details.fillMissing(from:found.details)
+            }
             guard textBytes<=ZIP.totalLimit else { throw BookError.limit("spine text") }
             for character in text{characters+=1;if !character.isWhitespace{words+=1}}
             chapters.append(Chapter(title:name,text:retainText ? text:""));documentPaths.append(p)
@@ -201,7 +205,8 @@ public enum BookEngine {
             }
         }
         var details=BookMetadataRecognition.opf(metadata,identifier:package.attrs["unique-identifier"])
-        details.fillMissing(from:early)
+        details.fillMissing(from:early.details)
+        let bookTitle=opfTitle ?? early.title ?? title, author=opfAuthor ?? early.author ?? ""
         return (Book(title:bookTitle,author:author,chapters:chapters,format:.epub,source:source,resources:resources,navigation:navigation,documentPaths:documentPaths,details:details),words,characters)
     }
     static func escape(_ s: String) throws -> String {
@@ -364,7 +369,7 @@ enum BookMetadataRecognition{
     }
     static func labeled(_ text:String)->Found{
         var f=Found(),recognized=0
-        for line in text.prefix(12000).components(separatedBy:.newlines).prefix(100){
+        for line in String(text.prefix(12000)).components(separatedBy:.newlines).prefix(100){
             let t=line.trimmingCharacters(in:.whitespacesAndNewlines)
             if TextTransform.isHeading(t),!t.isEmpty{break}
             guard let split=t.firstIndex(where:{$0==":" || $0=="："}),t.distance(from:t.startIndex,to:split)<=20 else{continue}

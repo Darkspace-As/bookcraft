@@ -497,7 +497,7 @@ struct ProjectLoader:View{
     @State private var failed=false
     var body:some View{
         Group{if let draft{ProjectView(model:model,initial:draft)}else if failed{ContentUnavailableView("项目无法打开",systemImage:"exclamationmark.triangle")}else{ProgressView("读取项目")}}
-            .task(id:id){draft=nil;failed=false;if let loaded=await model.work(queueIfBusy:true,{try $0.read(id)}){if !Task.isCancelled{draft=loaded}}else if !Task.isCancelled{failed=true}}
+            .task(id:id){draft=nil;failed=false;if let loaded=await model.work(queueIfBusy:true,{try $0.recognizeMissingMetadata($0.read(id))}){if !Task.isCancelled{draft=loaded}}else if !Task.isCancelled{failed=true}}
     }
 }
 
