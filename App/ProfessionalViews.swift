@@ -619,8 +619,18 @@ private struct NoticeReviewView: View {
             if let review {
                 Section {
                     LabeledContent("可逐处审核", value: "\(review.eligibleCount) 处")
+                    if review.eligibleCount > 0 {
+                        LabeledContent("当前范围", value: "\(review.offset + 1)–\(review.offset + review.candidates.count)")
+                    }
                     if review.eligibleCount > review.candidates.count {
-                        Text("本次展示前 \(review.candidates.count) 处；处理后可重新扫描。").font(.footnote).foregroundStyle(.secondary)
+                        HStack {
+                            Button("上一页", systemImage: "chevron.left") { Task { await scan(offset: max(0, review.offset - 200)) } }
+                                .disabled(!review.hasPrevious || !selected.isEmpty || model.busy)
+                            Spacer()
+                            Button("下一页", systemImage: "chevron.right") { Task { await scan(offset: review.offset + 200) } }
+                                .disabled(!review.hasNext || !selected.isEmpty || model.busy)
+                        }.buttonStyle(.borderless)
+                        if !selected.isEmpty { Text("应用或取消本页选择后可翻页。").font(.caption).foregroundStyle(.secondary) }
                     }
                     if review.isEPUB {
                         Text("仅处理阅读顺序中的纯文字段落，清空文字但保留段落与锚点。").font(.footnote).foregroundStyle(.secondary)
@@ -669,10 +679,12 @@ private struct NoticeReviewView: View {
             }
     }
 
-    private func scan() async {
+    private func scan(offset: Int = 0) async {
         let draft = context.draft.wrappedValue
-        review = nil; selected.removeAll(); preview = nil
-        review = await model.work(queueIfBusy: true) { try $0.reviewNotices(draft) }
+        selected.removeAll(); preview = nil
+        if let next = await model.work(queueIfBusy: true, { try $0.reviewNotices(draft, offset: offset) }) {
+            review = next
+        } else { review = nil }
     }
 
     private func prepare() async {

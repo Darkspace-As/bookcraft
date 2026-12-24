@@ -91,6 +91,29 @@ final class SmartRefinementTests: XCTestCase {
         }
     }
 
+    func testNoticePagingAndSelectionIsolation() throws {
+        let raw = Data(Array(repeating: "请记住本站域名\n正文", count: 205).joined(separator: "\n").utf8)
+        try withProject(raw, extension: "txt") { store, draft, _ in
+            let first = try store.reviewNotices(draft)
+            let next = try store.reviewNotices(draft, offset: 200)
+            XCTAssertEqual(first.eligibleCount, 205)
+            XCTAssertEqual(first.candidates.count, 200)
+            XCTAssertTrue(first.hasNext)
+            XCTAssertFalse(first.hasPrevious)
+            XCTAssertEqual(next.candidates.count, 5)
+            XCTAssertTrue(next.hasPrevious)
+            XCTAssertFalse(next.hasNext)
+            XCTAssertEqual(next.offset, 200)
+            let target = try XCTUnwrap(next.candidates.first?.id)
+            XCTAssertThrowsError(try store.previewNoticeRemoval(draft, review: first, selected: [target]))
+            let preview = try store.previewNoticeRemoval(draft, review: next, selected: [target])
+            let edited = try store.applyRefinement(preview, to: draft)
+            XCTAssertEqual(try store.reviewNotices(edited).eligibleCount, 204)
+            XCTAssertThrowsError(try store.reviewNotices(draft, offset: 400))
+            XCTAssertThrowsError(try store.reviewNotices(draft, offset: 1))
+        }
+    }
+
     func testNoticeTargetValidation() throws {
         let chapters = [Chapter(title: "书", text: "正文\n请记住本站域名\n结尾")]
         let target = RefinementNoticeTarget.line(chapter: 0, index: 1)

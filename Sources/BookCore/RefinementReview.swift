@@ -24,6 +24,9 @@ public struct RefinementNoticeCandidate: Sendable, Identifiable {
 public struct RefinementNoticeReview: Sendable {
     public let candidates: [RefinementNoticeCandidate]
     public let eligibleCount: Int
+    public let offset: Int
+    public var hasPrevious: Bool { offset > 0 }
+    public var hasNext: Bool { offset + candidates.count < eligibleCount }
     public let isEPUB: Bool
     let baseDigest: String
 }
@@ -45,14 +48,15 @@ enum NoticeRefinement {
         }
     }
 
-    static func scan(_ book: Book, digest: String) throws -> RefinementNoticeReview {
+    static func scan(_ book: Book, digest: String, offset: Int = 0) throws -> RefinementNoticeReview {
+        guard offset >= 0, offset % maxSelection == 0, offset <= ZIP.entryLimit else { throw BookError.invalid("notice page") }
         var candidates: [RefinementNoticeCandidate] = []
         var total = 0
         func add(_ target: RefinementNoticeTarget, title: String, position: String, text: String,
                  preceding: String?, following: String?) {
             guard eligible(text) else { return }
             total += 1
-            guard candidates.count < maxSelection else { return }
+            guard total > offset, candidates.count < maxSelection else { return }
             candidates.append(.init(title: title, position: position, text: text,
                                     preceding: preceding.map { String($0.suffix(120)) },
                                     following: following.map { String($0.prefix(120)) },
@@ -77,7 +81,8 @@ enum NoticeRefinement {
                     text: text, preceding: nil, following: nil)
             }
         }
-        return .init(candidates: candidates, eligibleCount: total, isEPUB: book.format == .epub, baseDigest: digest)
+        guard offset == 0 || offset < total else { throw BookError.invalid("notice page outside results") }
+        return .init(candidates: candidates, eligibleCount: total, offset: offset, isEPUB: book.format == .epub, baseDigest: digest)
     }
 
     static func applyTXT(_ edits: [RefinementNoticeEdit], chapters: [Chapter]) throws -> [Chapter] {
@@ -108,8 +113,8 @@ enum NoticeRefinement {
 }
 
 extension ProjectStore {
-    public func reviewNotices(_ draft: ProjectDraft) throws -> RefinementNoticeReview {
-        try NoticeRefinement.scan(book(draft), digest: SmartRefinement.digest(draft))
+    public func reviewNotices(_ draft: ProjectDraft, offset: Int = 0) throws -> RefinementNoticeReview {
+        try NoticeRefinement.scan(book(draft), digest: SmartRefinement.digest(draft), offset: offset)
     }
 
     /// A selected location, not a global match. Preview has no write side effects.

@@ -373,9 +373,10 @@ extension ProfessionalEditor {
     static func visitNoticeParagraphs(_ book: Book, _ visit: (String, Int, Int, String, String) throws -> Void) throws {
         let (path, package) = try opf(read: { book.resources[$0] })
         let types = try manifest(path, package)
+        var visited = Set<String>()
         for (chapterIndex, documentPath) in book.documentPaths.enumerated() {
             try Task.checkCancellation()
-            guard types[documentPath] == "application/xhtml+xml",
+            guard visited.insert(documentPath).inserted, types[documentPath] == "application/xhtml+xml",
                   book.chapters.indices.contains(chapterIndex), let data = book.resources[documentPath] else { continue }
             let (patch, list) = try leaves(data)
             let allowed = noticeParagraphStarts(patch)
