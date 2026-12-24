@@ -6,9 +6,17 @@ final class TextTransformTests: XCTestCase {
         let text="中文測試𠀀"
         for encoding in [TextEncoding.gb18030,.gbk,.big5] {
             let original=encoding == .gb18030 ? text : "中文測試"
-            let bytes=try XCTUnwrap(original.data(using:encoding.foundation))
+            let bytes=try XCTUnwrap(encoding.encode(original))
+            let gbk = Data([0xd6,0xd0,0xce,0xc4,0x9c,0x79,0xd4,0x87])
+            let expected = encoding == .big5 ? Data([0xa4,0xa4,0xa4,0xe5,0xb4,0xfa,0xb8,0xd5])
+                : encoding == .gbk ? gbk : gbk + Data([0x95,0x32,0x82,0x36])
+            XCTAssertEqual(bytes, expected)
             XCTAssertEqual(try TextImport.decode(bytes,encoding:encoding).text,original)
         }
+        let long = String(repeating: "中文測試𠀀", count: 8192)
+        let data = try XCTUnwrap(TextEncoding.gb18030.encode(long))
+        XCTAssertEqual(try TextImport.decode(data, encoding: .gb18030).text, long)
+        XCTAssertThrowsError(try TextImport.decode(data, encoding: .gbk))
         let ambiguous=Data([0xd6,0xd0]); XCTAssertTrue(try TextImport.candidates(ambiguous).contains(.big5)); XCTAssertThrowsError(try TextImport.decode(ambiguous))
         XCTAssertEqual(try TextImport.decode(ambiguous,encoding:.gbk).text,"中")
         XCTAssertThrowsError(try TextImport.decode(Data([0xff]),encoding:.gb18030))

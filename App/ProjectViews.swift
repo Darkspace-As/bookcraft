@@ -18,6 +18,7 @@ struct ProjectView:View {
     @State private var checkpointStatus=""
     @Environment(\.scenePhase) private var scenePhase
     @State private var changeToken:UInt64=0
+    private var editContext: EditContext { EditContext(model: model, draft: trackedDraft, dirty: $dirty, changeToken: $changeToken) }
     var trackedDraft:Binding<ProjectDraft>{Binding(get:{draft},set:{draft=$0;changeToken &+= 1})}
     @Environment(\.dismiss) private var dismiss
     init(model:Workspace,initial:ProjectDraft) { self.model=model;_draft=State(initialValue:initial) }
@@ -25,25 +26,25 @@ struct ProjectView:View {
         List {
             Section {HStack(alignment:.top,spacing:14){LibraryCover(draft:ProjectSummary(draft),store:model.store,width:64,height:92);VStack(alignment:.leading,spacing:6){Text(draft.title).font(.title3.weight(.semibold)).fixedSize(horizontal:false,vertical:true);if !draft.author.isEmpty{Text(draft.author).font(.subheadline).foregroundStyle(.secondary)};Text("\(draft.format.uppercased()) · \(documentCount ?? 0) 个章节/文档").font(.footnote).foregroundStyle(.secondary);if dirty{Label("有未保存的修改",systemImage:"pencil").font(.caption).foregroundStyle(.orange);Text(checkpointStatus).font(.caption).foregroundStyle(.secondary)}};Spacer(minLength:0)}.padding(.vertical,6)}
             Section("快速制作"){
-                NavigationLink{SmartRefinementView(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{PrimaryMenuRow("智能精修","wand.and.stars","检查问题、自动修复并比较修改前后",expanded:true)}
+                NavigationLink{SmartRefinementView(context:editContext)}label:{PrimaryMenuRow("智能精修","wand.and.stars","检查问题、自动修复并比较修改前后",expanded:true)}
                 NavigationLink{AutomationSetup(model:model,single:true,refinementMode:true,initialProject:draft.id)}label:{MenuRow("一键精修成品","sparkles","按方案生成副本")}.disabled(dirty || model.busy)
                 NavigationLink{PreviewExportView(model:model,draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("预览与导出","eye","查看实际排版、保存或分享成品")}
                 NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}
-                NavigationLink{ProfessionalSearch(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{MenuRow("查找与替换","magnifyingglass","搜索文字并确认修改")}
+                NavigationLink{ProfessionalSearch(context:editContext)}label:{MenuRow("查找与替换","magnifyingglass","搜索文字并确认修改")}
             }
             Section("详细编辑"){
                 NavigationLink{MetadataView(model:model,draft:trackedDraft,dirty:$dirty,wordCount:currentWordCount,chapterCount:documentCount)}label:{PrimaryMenuRow("书籍资料","info.circle","书名、作者、简介及出版资料",expanded:true)}
-                NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
+                NavigationLink{ContentView(draft:trackedDraft,dirty:$dirty,model:model,changeToken:$changeToken)}label:{PrimaryMenuRow("内容管理","list.bullet.rectangle","章节、目录、正文与搜索替换",expanded:true)}
                 NavigationLink{PageDesignView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("页面设计","doc.richtext","扉页、封面、书评与自定义页",expanded:true)}
                 NavigationLink{TypographyView(draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("排版设计","textformat","字体、段落、标题、边距及页面",expanded:true)}
-                if draft.format=="epub"{NavigationLink{ResourceManagementView(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{PrimaryMenuRow("资源管理","folder","图片、样式、字体与其他资源",expanded:true)}}
-                NavigationLink{QualityCenter(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{PrimaryMenuRow("质量检查","checkmark.shield","结构、链接与资源依赖",expanded:true)}
+                if draft.format=="epub"{NavigationLink{ResourceManagementView(context:editContext)}label:{PrimaryMenuRow("资源管理","folder","图片、样式、字体与其他资源",expanded:true)}}
+                NavigationLink{QualityCenter(context:editContext)}label:{PrimaryMenuRow("质量检查","checkmark.shield","结构、链接与资源依赖",expanded:true)}
                 NavigationLink{CaptureTemplateView(model:model,draft:draft)}label:{MenuRow("提取与保存模板","square.and.arrow.down")}
             }
             Section { Button("删除本地项目",role:.destructive){deleting=true}.disabled(model.busy) }
         }.bookPage("电子书编辑").toolbar(.hidden,for:.tabBar)
         .navigationBarBackButtonHidden(dirty)
-        .toolbar { if dirty { ToolbarItem(placement:.topBarLeading){Button("返回"){discarding=true}} };ToolbarItemGroup(placement:.topBarTrailing){NavigationLink{EditHistoryView(context:EditContext(model:model,draft:trackedDraft,dirty:$dirty))}label:{Image(systemName:"clock.arrow.circlepath")}.accessibilityLabel("编辑历史");Button("保存") { Task { await save() } }.disabled(!dirty || model.busy)} }
+        .toolbar { if dirty { ToolbarItem(placement:.topBarLeading){Button("返回"){discarding=true}} };ToolbarItemGroup(placement:.topBarTrailing){NavigationLink{EditHistoryView(context:editContext)}label:{Image(systemName:"clock.arrow.circlepath")}.accessibilityLabel("编辑历史");Button("保存") { Task { await save() } }.disabled(!dirty || model.busy)} }
         .confirmationDialog("放弃未保存的修改？",isPresented:$discarding,titleVisibility:.visible){Button("放弃",role:.destructive){Task{await discard()}};Button("取消",role:.cancel){}}
         .task { if !recoveryChecked {let id=draft.id;do{recovery=try await model.projectIO.run{try $0.recovery(id)};recovering=recovery != nil}catch{model.log("恢复草稿读取失败："+String(describing:error));model.error="暂时无法读取上次草稿，已保留原有项目。"};recoveryChecked=true};await reload() }
         .confirmationDialog("发现未提交的恢复草稿",isPresented:$recovering,titleVisibility:.visible){Button("恢复编辑"){if let recovery{draft=recovery;changeToken &+= 1;dirty=true;checkpointStatus="已恢复草稿";Task{await reload()}}};Button("丢弃恢复稿",role:.destructive){let id=draft.id;Task{do{try await model.projectIO.run{try $0.discardRecovery(id)};recovery=nil}catch{model.error="无法清除恢复草稿，请重试。"}}}}
@@ -113,7 +114,8 @@ struct MetadataView:View {
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
     let model:Workspace
-    var context:EditContext{EditContext(model:model,draft:$draft,dirty:$dirty)}
+    let changeToken: Binding<UInt64>
+    var context:EditContext{EditContext(model:model,draft:$draft,dirty:$dirty,changeToken:changeToken)}
     var body:some View{List{
         NavigationLink{if draft.format=="txt"{ProfessionalChapters(context:context)}else{EPUBChapterStructureView(context:context)}}label:{PrimaryMenuRow("章节管理","list.number","新增、重命名、拆分、合并和调整顺序",expanded:true)}
         NavigationLink{VisualBodyStudio(context:context)}label:{PrimaryMenuRow("可视化正文","text.alignleft","阅读章节与精确编辑",expanded:true)}

@@ -111,3 +111,9 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 - 第十四批 [CI](https://github.com/Darkspace-As/bookcraft/actions/runs/47841805808) 成功：95/95 核心、Apple SDK、EPUBCheck、release-smoke 通过；benchmark/publish skipped。
 - 最后一轮增加排版设计内即时文字样张、正文/段落/标题/配色分组控制，沿用共享预览 CSS，提供实际首章限长文本或示例，恢复本次修改、应用前检查点；标题/正文/背景改原生颜色选择器。新增样张安全与样式回归。
 - 样张非完整原书渲染，原书 CSS、图片、设备与读者兼容仍需验证；最新提交 CI 待实际结果。README 全面重写并保留余项计划。按用户要求阶段性封存，不打新标签、不发布、不改变 GitHub 权限。
+
+## 2026-12-24 接管复验
+
+- 以 `feature/smart-refinement` 为开发起点。`workflow_dispatch` 可运行 Xcode 26、SwiftPM、EPUBCheck、模拟器、无签名设备构建及 CLI 基准。发布任务还要求 push 事件及指定提交标题，手动验证不发布。
+- 检查 → 预览 → 确认 → 恢复 → 撤销/重做 → 保存 → 重开 → 导出见 SmartRefinementTests。新测试还覆盖旧操作 JSON、主动全文替换与冲突、封面图层跨项目重开与命名版本恢复。AutomationQueueTests 覆盖两本书分别确认、重启、冻结文件变化与分享报告。
+- 在 Windows 上使用 WSL Swift 6.1.2 和 zlib，脚本按仓库原始 LF 检出。Linux 仅运行核心测试和 SwiftUI 语法解析。证据与后续任务见 [V1.1 验收](V1.1_ACCEPTANCE.md)。

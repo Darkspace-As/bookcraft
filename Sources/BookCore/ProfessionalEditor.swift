@@ -12,6 +12,7 @@ public enum EditorOperation: Codable, Sendable {
     case replaceLines(chapter:Int,start:Int,count:Int,text:String)
     case replaceText(ReplaceRule)
     case refineText(RefinementPreset)
+    case refineProtectedWhitespace
     case refineNotices([RefinementNoticeEdit])
     case refineProtectedNotices([RefinementNoticeEdit])
     case refineLiteral(ReplaceRule)
@@ -22,7 +23,7 @@ public enum EditorOperation: Codable, Sendable {
     case addImage(chapter:Int,name:String,data:Data,alt:String)
     case renameImage(path:String,name:String)
     case deleteImage(path:String)
-    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText:"智能精修";case .refineNotices,.refineProtectedNotices:"逐处清理网页残留";case .refineLiteral:"正文安全替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
+    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText,.refineProtectedWhitespace:"智能精修";case .refineNotices,.refineProtectedNotices:"逐处清理网页残留";case .refineLiteral:"正文安全替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -159,9 +160,9 @@ public enum ProfessionalEditor {
             case let .refineProtectedNotices(edits):
                 guard edits.allSatisfy({ AnnotationMarkers.textKind($0.expected) == nil }) else { throw BookError.invalid("protected annotation") }
                 chapters = try NoticeRefinement.applyTXT(edits, chapters: chapters)
-            case .replaceText, .refineText:
+            case .replaceText, .refineText, .refineLiteral, .refineProtectedWhitespace:
                 var total=0
-                for i in chapters.indices {let c=chapters[i],text=try SmartRefinement.transform(op,in:c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
+                for i in chapters.indices {let c=chapters[i],text=try RefinementProtection.transformTXT(op, in: c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
             default:throw BookError.unsupported("EPUB-only edit")
             }
             guard chapters.count<ZIP.countLimit-8,chapters.reduce(0,{$0+$1.text.utf8.count+1})<=ZIP.entryLimit else {throw BookError.limit("edited text")}
@@ -240,6 +241,7 @@ public enum ProfessionalEditor {
                     var changes: [(NSRange, String)] = []
                     for (index, expected) in groups[p] ?? [:] {
                         guard list.indices.contains(index), allowed.contains(list[index].0.location),
+                              (!protectsAnnotations || AnnotationMarkers.textKind(expected) == nil),
                               list[index].1 == expected else { throw BookError.conflict }
                         changes.append((list[index].0, ""))
                     }
@@ -450,5 +452,38 @@ extension ProfessionalEditor {
                 try visit(titles[path] ?? "附加文档", text)
             }
         }
+    }
+}
+
+public struct ProfessionalReplacementPreview: Sendable {
+    public let changes: RefinementPreview
+    public let before: Int
+    public let after: Int
+}
+
+extension ProjectStore {
+    /// Manual replacement keeps its broader scope, but uses the same reviewed
+    /// snapshot, recovery write and revision check as smart refinement.
+    public func previewReplacement(_ draft: ProjectDraft, rule: ReplaceRule) throws -> ProfessionalReplacementPreview {
+        let original = try book(draft)
+        let candidate = try edit(draft, operation: .replaceText(rule))
+        let revised = try book(candidate)
+        var examples: [RefinementExample] = []
+        var changed = 0, before = 0, after = 0
+        for (old, new) in zip(original.chapters, revised.chapters) {
+            try Task.checkCancellation()
+            before += old.text.count
+            after += new.text.count
+            guard old.text != new.text else { continue }
+            changed += 1
+            if examples.count < 20 {
+                let pair = SmartRefinement.difference(old.text, new.text)
+                examples.append(.init(id: examples.count, title: old.title, before: pair.0, after: pair.1))
+            }
+        }
+        let changes = RefinementPreview(rules: [], changedUnits: changed, examples: examples,
+            isEPUB: original.format == .epub, baseDigest: try SmartRefinement.digest(draft),
+            candidate: changed > 0 ? candidate : nil)
+        return .init(changes: changes, before: before, after: after)
     }
 }

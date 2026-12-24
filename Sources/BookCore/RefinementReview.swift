@@ -170,12 +170,14 @@ public struct RefinementRecipe: Codable, Sendable, Identifiable {
               name == name.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.contains(where: { $0.isNewline }), Set(presets).count == presets.count,
               !presets.isEmpty || literal != nil else { throw BookError.invalid("refinement recipe") }
-        if let literal {
-            guard !literal.regex, !literal.pattern.isEmpty, literal.pattern != literal.replacement,
+        if let literal { try Self.validateLiteral(literal) }
+    }
+
+    static func validateLiteral(_ literal: ReplaceRule) throws {
+        guard !literal.regex, !literal.pattern.isEmpty, literal.pattern != literal.replacement,
                   literal.pattern.utf8.count <= 256, literal.replacement.utf8.count <= 4096,
                   !literal.pattern.contains("\0"), !literal.replacement.contains("\0") else {
-                throw BookError.invalid("recipe literal")
-            }
+            throw BookError.invalid("recipe literal")
         }
     }
 }

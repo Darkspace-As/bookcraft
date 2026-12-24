@@ -19,8 +19,9 @@ public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable 
 
     var operation: EditorOperation {
         switch self {
-        case .trailingWhitespace, .extraBlankLines, .joinWrappedLines: .refineText(self)
-        case .zeroWidthSpace: .replaceText(ReplaceRule("\u{200B}", ""))
+        case .trailingWhitespace: .refineProtectedWhitespace
+        case .extraBlankLines, .joinWrappedLines: .refineText(self)
+        case .zeroWidthSpace: .refineLiteral(ReplaceRule("\u{200B}", ""))
         }
     }
 }
@@ -264,6 +265,10 @@ enum SmartRefinement {
             for (index, part) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index % 128 == 0 { try Task.checkCancellation() }
                 let line = String(part)
+                if book.format == .txt, AnnotationMarkers.textKind(line) != nil {
+                    priorLine = nil
+                    continue
+                }
                 if book.format == .txt, let last = line.last, last == " " || last == "\t" || last == "　" {
                     record(.trailingWhitespace, title: title, text: String(line.suffix(160)))
                 }
@@ -359,16 +364,10 @@ extension ProjectStore {
         // Canonical order keeps previews reproducible regardless of toggle order.
         var named = RefinementPreset.allCases.filter { presets.contains($0) }.map { ($0.title, $0.operation) }
         if let literal {
-            guard !literal.regex, !literal.pattern.isEmpty, literal.pattern != literal.replacement else { throw BookError.invalid("literal refinement") }
-            named.append(("自定义文字替换", EditorOperation.replaceText(literal)))
+            try RefinementRecipe.validateLiteral(literal)
+            named.append(("自定义文字替换", EditorOperation.refineLiteral(literal)))
         }
         guard !named.isEmpty else { throw BookError.invalid("empty refinement") }
-        if format == .epub {
-            named = named.map { title, operation in
-                if case let .replaceText(rule) = operation { return (title, .refineLiteral(rule)) }
-                return (title, operation)
-            }
-        }
         let original = try book(draft)
         var counts = Array(repeating: 0, count: named.count)
         var examples: [RefinementExample] = []
@@ -377,7 +376,9 @@ extension ProjectStore {
             try Task.checkCancellation()
             var result = text
             for i in named.indices {
-                let (next, count) = try SmartRefinement.transform(named[i].1, in: result)
+                let (next, count) = try format == .txt
+                    ? RefinementProtection.transformTXT(named[i].1, in: result)
+                    : SmartRefinement.transform(named[i].1, in: result)
                 counts[i] += count
                 result = next
             }

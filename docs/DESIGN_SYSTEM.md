@@ -13,7 +13,7 @@
 BookPageStyle：统一导航标题与滚动边缘，书籍编辑路径隐藏 TabBar；BookMenuLabel：一级和普通菜单共享语义字号、动态字体、图标宽度、触控区域、短副标题；NavigationLink 自带箭头，按钮仅必要时补箭头。List/Form 使用系统分组。数值使用紧凑 Stepper、等宽数字与长按恢复默认；避免巨型滑块和重复说明。BookBusyIndicator 为单独控制层，透明度降低时使用实体背景。书库搜索继续用系统 searchable，放在导航抽屉；不自绘搜索框。现有系统警告、确认、文件选择及分享保持不变。
 
 ## 验收
-不以示意图或编译代替真机。CI 必须检查 iOS 26 SDK、核心回归、六份 EPUBCheck、模拟器启动/导入自检/原生选择器和设备 Release 构建；保存模拟器启动与选择器截图。额外手动检查四栏动画、列表滚动、深浅色、长标题、大字、降低透明度、减少动态效果、键盘及最底部删除行。真机与旧系统布局仍需实际复验。
+不以示意图或编译代替真机。CI 必须检查 iOS 26 SDK、核心回归、七份 EPUBCheck、模拟器启动/导入自检/原生选择器和设备 Release 构建；保存模拟器启动与选择器截图。额外手动检查四栏动画、列表滚动、深浅色、长标题、大字、降低透明度、减少动态效果、键盘及最底部删除行。真机与旧系统布局仍需实际复验。
 
 Apple 参考：
 - https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass

@@ -71,7 +71,7 @@ public struct ProjectStore: Sendable {
     private func blobs(_ id:UUID)->ProjectBlobStore{ProjectBlobStore(root:folder(id).appendingPathComponent("Assets-v1",isDirectory:true))}
     private func folder(_ id: UUID) -> URL { root.appendingPathComponent(id.uuidString,isDirectory:true) }
     private func manifest(_ id: UUID) -> URL { folder(id).appendingPathComponent("draft.json") }
-    private func source(_ d: ProjectDraft) throws -> URL {
+    func source(_ d: ProjectDraft) throws -> URL {
         guard let f=BookFormat(rawValue:d.format) else { throw BookError.invalid("project format") }
         return folder(d.id).appendingPathComponent("source.\(f.rawValue)")
     }

@@ -1,8 +1,62 @@
 import Foundation
 import CoreFoundation
+#if canImport(Glibc)
+import Glibc
+
+// swift-corelibs Foundation can advertise an encoding yet return nil in both
+// directions. These stateless codecs must consume every byte without loss.
+private func transcode(_ input: Data, from: String, to: String) -> Data? {
+    guard let converter = iconv_open(to, from), converter != UnsafeMutableRawPointer(bitPattern: -1) else { return nil }
+    defer { iconv_close(converter) }
+    if input.isEmpty { return Data() }
+    return input.withUnsafeBytes { bytes in
+        var source = UnsafeMutablePointer(mutating: bytes.bindMemory(to: CChar.self).baseAddress)
+        var remaining = input.count
+        var result = Data(), buffer = [CChar](repeating: 0, count: 65536)
+        while remaining > 0 {
+            let previous = remaining
+            var space = buffer.count
+            let status = buffer.withUnsafeMutableBufferPointer { chunk in
+                var destination = chunk.baseAddress
+                return iconv(converter, &source, &remaining, &destination, &space)
+            }
+            guard remaining < previous, status == 0 || (status == -1 && errno == E2BIG) else { return nil }
+            buffer.withUnsafeBytes { result.append(contentsOf: $0.prefix(buffer.count - space)) }
+        }
+        return result
+    }
+}
+#endif
 
 public enum TextEncoding: String, CaseIterable, Codable, Sendable {
     case utf8, utf16LE, utf16BE, gb18030, gbk, big5
+    #if canImport(Glibc)
+    private var legacyName: String? {
+        switch self {
+        case .gbk, .gb18030: "GB18030"
+        case .big5: "BIG5"
+        default: nil
+        }
+    }
+    #endif
+
+    func encode(_ text: String) -> Data? {
+        #if canImport(Glibc)
+        if let legacyName { return transcode(Data(text.utf8), from: "UTF-8", to: legacyName) }
+        #endif
+        return text.data(using: foundation)
+    }
+
+    func decode(_ bytes: Data) -> String? {
+        #if canImport(Glibc)
+        if let legacyName {
+            guard let data = transcode(bytes, from: legacyName, to: "UTF-8") else { return nil }
+            return String(data: data, encoding: .utf8)
+        }
+        #endif
+        return String(data: bytes, encoding: foundation)
+    }
+
     var foundation: String.Encoding {
         switch self {
         case .utf8: .utf8
@@ -36,7 +90,7 @@ public enum TextImport {
         return true
     }
     static func decodeExact(_ bytes: Data, _ encoding: TextEncoding) -> String? {
-        guard validLegacy(bytes,encoding), let text=String(data:bytes,encoding:encoding.foundation), !text.contains("\0"), !text.contains("\u{fffd}"), text.data(using:encoding.foundation)==bytes else { return nil }
+        guard validLegacy(bytes,encoding), let text=encoding.decode(bytes), !text.contains("\0"), !text.contains("\u{fffd}"), encoding.encode(text)==bytes else { return nil }
         return text
     }
     public static func candidates(_ bytes: Data) throws -> [TextEncoding] {

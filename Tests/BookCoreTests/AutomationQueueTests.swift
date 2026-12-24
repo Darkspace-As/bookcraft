@@ -218,3 +218,44 @@ import XCTest
         XCTAssertNil(read.jobs[0].outputDigest)
     }
 }
+
+extension AutomationQueueTests {
+    func testReviewSurvivesRestartButDoesNotApproveChangedSnapshotOrOtherJob() async throws {
+        let (root, store, queue) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("input.txt")
+        let raw = Data("私密原文\n【章评】私密原文".utf8)
+        try raw.write(to: source)
+        var options = AutomationOptions()
+        options.output = .txt
+        options.refinement = try RefinementRecipe(name: "整理", presets: [], literal: ReplaceRule("私密原文", "替换内容"))
+        let batch = try await queue.enqueue([.file(source, nil), .file(source, nil)], options: options)
+        try await queue.resume(batch.id)
+        while try await queue.runNext(batch.id) {}
+        let reviewed = try await queue.read(batch.id)
+        XCTAssertEqual(reviewed.jobs.map(\.status), [.needsConfirmation, .needsConfirmation])
+        let first = reviewed.jobs[0], second = reviewed.jobs[1]
+        try await queue.retry(batch.id, job: first.id, confirmChanges: true)
+        let dir = root.appendingPathComponent("queue")
+        let snapshot = dir.appendingPathComponent(batch.id.uuidString).appendingPathComponent(first.id.uuidString)
+            .appendingPathComponent("input/input.txt")
+        try Data("另一本私密原文".utf8).write(to: snapshot)
+        let resumed = AutomationQueue(root: dir, projects: store)
+        try await resumed.recover()
+        try await resumed.resume(batch.id)
+        _ = try await resumed.runNext(batch.id)
+        let stale = try await resumed.read(batch.id)
+        XCTAssertEqual(stale.jobs.map(\.status), [.needsConfirmation, .needsConfirmation])
+        let none = try await resumed.outputs(batch.id)
+        XCTAssertTrue(none.isEmpty)
+        try await resumed.retry(batch.id, job: second.id, confirmChanges: true)
+        _ = try await resumed.runNext(batch.id)
+        let files = try await resumed.outputs(batch.id)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(files.first)), Data("替换内容\n【章评】私密原文".utf8))
+        let report = try await resumed.reportFile(batch.id)
+        let shared = String(decoding: try Data(contentsOf: report), as: UTF8.self)
+        for secret in ["私密原文", "替换内容", "reviewDigest"] { XCTAssertFalse(shared.contains(secret)) }
+        XCTAssertEqual(try Data(contentsOf: source), raw)
+    }
+}

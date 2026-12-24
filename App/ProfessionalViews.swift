@@ -6,6 +6,19 @@ import BookCore
 
 @MainActor struct EditContext {
     let model:Workspace;let draft:Binding<ProjectDraft>;let dirty:Binding<Bool>
+    let changeToken: Binding<UInt64>
+    var generation: UInt64 { changeToken.wrappedValue }
+
+    func accept(_ next: ProjectDraft, generation expected: UInt64) -> Bool {
+        guard generation == expected else {
+            model.error = "草稿已变化，请重新检查后再应用。"
+            return false
+        }
+        draft.wrappedValue = next
+        dirty.wrappedValue = true
+        return true
+    }
+
     func apply(_ op:EditorOperation) async -> Bool {
         let d=draft.wrappedValue
         guard let next=await model.work({store in let next=try store.edit(d,operation:op);try store.checkpoint(next);return next}) else {return false}
@@ -110,11 +123,105 @@ struct ImageResourceEditor:View {
     let context:EditContext;let path:String;@State private var importing=false;@Environment(\.dismiss) private var dismiss
     var body:some View {List {Text((path as NSString).lastPathComponent);Button("选择替换图片",systemImage:"photo"){importing=true}}.bookPage("图片替换").fileImporter(isPresented:$importing,allowedContentTypes:[.png,.jpeg]){result in Task{do{let url=try result.get();let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};let d=context.draft.wrappedValue,p=path;if let next=await context.model.work({store in let h=try FileHandle(forReadingFrom:url);defer{try? h.close()};var bytes=Data();while let part=try h.read(upToCount:65536),!part.isEmpty {guard bytes.count+part.count<=16*1024*1024 else{throw BookError.limit("image size")};bytes.append(part)};return try store.edit(d,operation:.image(path:p,data:bytes))}){context.draft.wrappedValue=next;context.dirty.wrappedValue=true;dismiss()}}catch{context.model.log("技术详情："+String(describing:error));context.model.error=UserFacingError.message(error)}}} }
 }
-private struct ReplacementCandidate:Sendable {let draft:ProjectDraft;let changed:Int;let before:Int;let after:Int}
-struct ProfessionalSearch:View {
-    let context:EditContext;@State private var query="";@State private var replacement="";@State private var regex=false;@State private var hits:[EditorHit]=[];@State private var candidate:ReplacementCandidate?
-    var body:some View {List {Section("搜索（普通文字）"){TextField("搜索文字",text:$query);Button("查找"){let d=context.draft.wrappedValue,q=query;Task{if let found=await context.model.work({try ProfessionalEditor.search($0.book(d),query:q)}){hits=found}}}.disabled(query.isEmpty);Text("最多显示 500 条匹配。") .font(.caption)};Section("替换") {TextField("替换为（可留空）",text:$replacement);DisclosureGroup("高级匹配"){Toggle("使用匹配规则（正则表达式）",isOn:$regex)};Button("生成替换预览"){preview()}.disabled(query.isEmpty);if let candidate {LabeledContent("变化文档",value:"\(candidate.changed)");LabeledContent("字符数",value:"\(candidate.before) → \(candidate.after)");Button("确认应用替换"){context.draft.wrappedValue=candidate.draft;context.dirty.wrappedValue=true;self.candidate=nil;hits=[]}.disabled(candidate.changed==0)}};if context.draft.wrappedValue.format=="epub"{Text("EPUB 只替换纯文本段落/标题；搜索可能命中不可编辑的复杂段落。") .font(.caption)};Section("搜索结果"){ForEach(hits){hit in NavigationLink{SearchChapterView(context:context,chapter:hit.chapter,title:hit.title)}label:{VStack(alignment:.leading){Text(hit.title).font(.caption).foregroundStyle(.secondary);Text(hit.excerpt)}}}}}.bookPage("全文搜索与替换").onChange(of:query){hits=[];candidate=nil}.onChange(of:replacement){candidate=nil}.onChange(of:regex){candidate=nil} }
-    func preview(){let d=context.draft.wrappedValue,r=ReplaceRule(query,replacement,regex:regex);candidate=nil;Task{candidate=await context.model.work{store in let a=try store.book(d),next=try store.edit(d,operation:.replaceText(r)),b=try store.book(next);let n=zip(a.chapters,b.chapters).filter{$0.0.text != $0.1.text}.count;return ReplacementCandidate(draft:next,changed:n,before:a.chapters.reduce(0){$0+$1.text.count},after:b.chapters.reduce(0){$0+$1.text.count})}}}
+struct ProfessionalSearch: View {
+    let context: EditContext
+    @State private var query = ""
+    @State private var replacement = ""
+    @State private var regex = false
+    @State private var hits: [EditorHit] = []
+    @State private var candidate: ProfessionalReplacementPreview?
+    @State private var resultGeneration: UInt64?
+    @State private var searched = false
+
+    var body: some View {
+        List {
+            Section("搜索（普通文字）") {
+                TextField("搜索文字", text: $query)
+                    .submitLabel(.search)
+                    .onSubmit { if !query.isEmpty { Task { await search() } } }
+                Button("查找") { Task { await search() } }.disabled(query.isEmpty)
+                Text("最多显示 500 条匹配。").font(.caption)
+            }
+            Section("替换") {
+                TextField("替换为（可留空）", text: $replacement)
+                DisclosureGroup("高级匹配") { Toggle("使用匹配规则（正则表达式）", isOn: $regex) }
+                Text("全文替换可能修改评论和注释。要保留这些文字，请使用智能精修。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button("生成替换预览") { Task { await preview() } }.disabled(query.isEmpty)
+                if let candidate, resultGeneration == context.generation {
+                    LabeledContent("变化文档", value: "\(candidate.changes.changedUnits)")
+                    LabeledContent("字符数", value: "\(candidate.before) → \(candidate.after)")
+                    if candidate.changes.canApply {
+                        NavigationLink { RefinementComparisonView(preview: candidate.changes) }
+                            label: { MenuRow("修改前后", "rectangle.split.2x1") }
+                        Button("确认应用替换") { Task { await apply() } }
+                    } else {
+                        Text("没有可应用的文字变化。")
+                    }
+                }
+            }
+            if context.draft.wrappedValue.format == "epub" {
+                Text("EPUB 只替换纯文本段落和标题，搜索也可能找到无法直接编辑的段落。").font(.caption)
+            }
+            if searched, resultGeneration == context.generation {
+                Section("搜索结果") {
+                    if hits.isEmpty { Text("未找到匹配文字。") }
+                    ForEach(hits) { hit in
+                        NavigationLink { SearchChapterView(context: context, chapter: hit.chapter, title: hit.title) }
+                            label: {
+                                VStack(alignment: .leading) {
+                                    Text(hit.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(hit.excerpt)
+                                }
+                            }
+                    }
+                }
+            }
+        }
+        .bookPage("全文搜索与替换")
+        .disabled(context.model.busy)
+        .onChange(of: query) { invalidate() }
+        .onChange(of: replacement) { candidate = nil }
+        .onChange(of: regex) { candidate = nil }
+        .onChange(of: context.generation) { invalidate() }
+        .onAppear { if resultGeneration != context.generation { invalidate() } }
+    }
+
+    private func invalidate() {
+        hits = []
+        searched = false
+        candidate = nil
+        resultGeneration = nil
+    }
+
+    private func search() async {
+        let draft = context.draft.wrappedValue, value = query, token = context.generation
+        guard let found = await context.model.work({ try ProfessionalEditor.search($0.book(draft), query: value) }),
+              !Task.isCancelled, query == value, context.generation == token else { return }
+        hits = found
+        searched = true
+        resultGeneration = token
+    }
+
+    private func preview() async {
+        let draft = context.draft.wrappedValue, token = context.generation
+        let rule = ReplaceRule(query, replacement, regex: regex)
+        candidate = nil
+        let result = await context.model.work { try $0.previewReplacement(draft, rule: rule) }
+        guard !Task.isCancelled, query == rule.pattern, replacement == rule.replacement,
+              regex == rule.regex, context.generation == token else { return }
+        candidate = result
+        resultGeneration = token
+    }
+
+    private func apply() async {
+        guard let candidate, let token = resultGeneration, token == context.generation else { return }
+        let draft = context.draft.wrappedValue
+        if let next = await context.model.work({ try $0.applyRefinement(candidate.changes, to: draft) }) {
+            _ = context.accept(next, generation: token)
+        }
+        invalidate()
+    }
 }
 struct StructureCheckView:View {
     let context:EditContext;@State private var report:StructureReport?
@@ -479,7 +586,11 @@ struct SmartRefinementView: View {
                             } label: {
                                 MenuRow("自定义文字替换", "text.magnifyingglass", find.isEmpty ? "未设置" : "已设置")
                             }
-                                    }
+                        }
+                        Section {
+                            Text("精修会跳过明确标记的评论和注释。未标记的内容请在预览中核对。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }.bookPage("自动修复规则")
                 } label: {
                     MenuRow("自动修复规则", "slider.horizontal.3", "\(selected.count + (find.isEmpty || find == replacement ? 0 : 1)) 项")
@@ -546,7 +657,9 @@ struct SmartRefinementView: View {
     private func scan() async {
         let draft = context.draft.wrappedValue
         preview = nil
-        if let result = await model.work(queueIfBusy: true, { try $0.inspectRefinement(draft) }) {
+        let token = context.generation
+        if let result = await model.work(queueIfBusy: true, { try $0.inspectRefinement(draft) }),
+           !Task.isCancelled, context.generation == token {
             report = result
             if !initialized {
                 initialized = true
@@ -564,15 +677,19 @@ struct SmartRefinementView: View {
         let literal = find.isEmpty || find == replacement ? nil : ReplaceRule(find, replacement)
         preview = nil
         applied = false
-        preview = await model.work { try $0.previewRefinement(draft, presets: presets, literal: literal) }
+        let token = context.generation, pattern = find, value = replacement
+        let result = await model.work { try $0.previewRefinement(draft, presets: presets, literal: literal) }
+        guard !Task.isCancelled, token == context.generation, selected == Set(presets),
+              pattern == find, value == replacement else { return }
+        preview = result
     }
 
     private func apply() async {
         guard let preview else { return }
         let draft = context.draft.wrappedValue
-        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }) {
-            context.draft.wrappedValue = next
-            context.dirty.wrappedValue = true
+        let token = context.generation
+        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }),
+           context.accept(next, generation: token) {
             self.preview = nil
             applied = true
             await scan()
@@ -713,14 +830,18 @@ private struct NoticeReviewView: View {
         guard let review else { return }
         let draft = context.draft.wrappedValue, targets = selected
         preview = nil
-        preview = await model.work { try $0.previewNoticeRemoval(draft, review: review, selected: targets) }
+        let token = context.generation
+        let result = await model.work { try $0.previewNoticeRemoval(draft, review: review, selected: targets) }
+        guard !Task.isCancelled, token == context.generation, selected == targets else { return }
+        preview = result
     }
 
     private func apply() async {
         guard let preview else { return }
         let draft = context.draft.wrappedValue
-        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }) {
-            context.draft.wrappedValue = next; context.dirty.wrappedValue = true
+        let token = context.generation
+        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }),
+           context.accept(next, generation: token) {
             completed = true
             await scan()
             didApply()

@@ -42,6 +42,8 @@ public struct AutomationJob: Codable, Sendable, Identifiable {
     public var warnings: [String] = []
     public var error: String? = nil
     public var confirmed = false
+    // Local only. An approval is valid for this job's reviewed inputs and settings.
+    var reviewDigest: String? = nil
 }
 public struct AutomationBatch: Codable, Sendable, Identifiable {
     public let id: UUID
@@ -181,7 +183,9 @@ public actor AutomationQueue {
     public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
         var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
         if b.jobs[i].status == .needsConfirmation && !confirmChanges {throw BookError.invalid("confirm changes before retry")}
-        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;b.jobs[i].refinementReport=nil;try write(b)
+        guard !confirmChanges || b.jobs[i].status == .needsConfirmation else { throw BookError.conflict }
+        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges
+        b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;b.jobs[i].refinementReport=nil;try write(b)
     }
     public func runNext(_ id:UUID) async throws -> Bool {
         guard active==nil else {throw BookError.conflict}
@@ -205,6 +209,15 @@ public actor AutomationQueue {
         }
         return true
     }
+    private struct ReviewInputs: Encodable {
+        let job: UUID
+        let source: String
+        let project: ProjectDraft?
+        let encoding: TextEncoding?
+        let template: TemplateRevision?
+        let options: AutomationOptions
+    }
+
     private static func process(_ initial:AutomationJob,dir:URL,template:TemplateRevision?,options:AutomationOptions,progress:JobProgress)->AutomationJob {
         var j=initial;let fm=FileManager.default, work=dir.appendingPathComponent("work",isDirectory:true),out=dir.appendingPathComponent("output",isDirectory:true)
         defer {try? fm.removeItem(at:work)}
@@ -241,10 +254,20 @@ public actor AutomationQueue {
             // implicitly approves a new refinement recipe, even if it only has fixed rules.
             let templateNeedsReview = j.report?.requiresConfirmation == true && !options.confirmChanges
             let refinementNeedsReview = (j.refinementReport?.changedUnits ?? 0) > 0
-            if !j.confirmed && (templateNeedsReview || refinementNeedsReview) {
-                j.status = .needsConfirmation
-                j.error = "Review text changes before export"
-                return j
+            if templateNeedsReview || refinementNeedsReview {
+                // A file import creates a fresh project ID and timestamps on every
+                // attempt. Bind it to its actual imported bytes and encoding.
+                let inputs = ReviewInputs(job: j.id, source: try digestOutput(store.source(draft)),
+                    project: j.projectID == nil ? nil : draft, encoding: draft.encoding,
+                    template: template, options: options)
+                let digest = ContentDigest.sha256(try ProjectBlobStore.comparisonEncoder().encode(inputs))
+                guard j.confirmed, j.reviewDigest == digest else {
+                    j.confirmed = false
+                    j.reviewDigest = digest
+                    j.status = .needsConfirmation
+                    j.error = "Review text changes before export"
+                    return j
+                }
             }
             // Preserve each book's own cover rather than copying a template's unrelated cover.
             if options.preserveBookCover==true{
@@ -343,6 +366,7 @@ public actor AutomationQueue {
         // Do not export private book excerpts, recipe patterns, fonts or cover data.
         var sanitized = b.jobs
         for i in sanitized.indices {
+            sanitized[i].reviewDigest = nil
             sanitized[i].refinementReport = sanitized[i].refinementReport?.withoutExcerpts()
         }
         struct Report: Codable {let id:UUID;let templateName:String?;let templateRevision:Int?;let refinementName:String?;let jobs:[AutomationJob]}

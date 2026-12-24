@@ -1014,10 +1014,10 @@ private struct CoverCompositionStudio: View {
             }
             .confirmationDialog("生成并使用这张封面？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("应用封面") {
-                    guard let output, renderedCanvas == canvas else { return }
+                    guard let raster = output, renderedCanvas == canvas else { return }
                     do {
                         var next = design
-                        try next.setCoverComposition(canvas: canvas, background: backgroundBytes, raster: output)
+                        try next.setCoverComposition(canvas: canvas, background: backgroundBytes, raster: raster)
                         design = next; applied = true; dismiss()
                     } catch { failed = true; output = nil }
                 }

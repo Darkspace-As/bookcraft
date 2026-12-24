@@ -252,3 +252,152 @@ final class SmartRefinementTests: XCTestCase {
         }
     }
 }
+
+extension SmartRefinementTests {
+    func testProtectedTXTThroughRecoveryRedoAndBothExports() throws {
+        let notes = "  【书评】原文  \n[章评]原文\u{200B}\n【段评】最新网址\n[脚注]原文\n【尾注】原文\t"
+        let raw = Data(("原文  \n" + notes + "\n原\u{200B}文\n最新网址").utf8)
+        try withProject(raw, extension: "txt") { store, draft, url in
+            var original = draft, details = BookDetails()
+            details.review = "独立书评原文"
+            details.publisher = "示例出版社"
+            original.details = details
+            let issues = try store.inspectRefinement(original).findings
+            for issue in [RefinementIssue.trailingWhitespace, .zeroWidthSpace, .possibleNotice] {
+                XCTAssertEqual(issues.first { $0.issue == issue }?.count, 1)
+            }
+            let crossing = try store.previewRefinement(original, presets: [], literal: ReplaceRule("\n  【书评】", ""))
+            XCTAssertFalse(crossing.canApply)
+            let preview = try store.previewRefinement(original, presets: [.zeroWidthSpace, .trailingWhitespace],
+                                                       literal: ReplaceRule("原文", "修订"))
+            XCTAssertEqual(preview.rules.map(\.matches), [1, 1, 2])
+            XCTAssertNil(try store.recovery(draft.id))
+            let applied = try store.applyRefinement(preview, to: original)
+            let review = try store.reviewNotices(applied)
+            XCTAssertEqual(review.eligibleCount, 1)
+            let removal = try store.previewNoticeRemoval(applied, review: review, selected: [XCTUnwrap(review.candidates.first).id])
+            _ = try store.applyRefinement(removal, to: applied)
+            let reopenedStore = ProjectStore(root: store.root)
+            let recovered = try XCTUnwrap(reopenedStore.recovery(draft.id))
+            let undone = try reopenedStore.undoEdit(recovered)
+            XCTAssertTrue(try reopenedStore.book(undone).chapters[0].text.hasSuffix("\n最新网址"))
+            let saved = try reopenedStore.save(reopenedStore.undoEdit(undone, redo: true))
+            let reopened = try store.read(saved.id)
+            XCTAssertNil(try store.recovery(saved.id))
+            let expected = "修订\n" + notes + "\n修订"
+            XCTAssertEqual(try store.book(reopened).details, details)
+            XCTAssertEqual(try Data(contentsOf: store.export(reopened, format: .txt)), Data(expected.utf8))
+            let epub = try BookEngine.load(store.export(reopened, format: .epub))
+            XCTAssertTrue(epub.chapters[0].text.contains("【段评】最新网址"))
+            XCTAssertTrue(epub.chapters[0].text.contains("[脚注]原文"))
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+        }
+    }
+
+    func testLegacyTXTReplayAndInvalidRefinement() throws {
+        try withProject(Data("【脚注】原文  \n正文".utf8), extension: "txt") { store, draft, _ in
+            let legacy = Data(#"{"operations":[{"replaceText":{"_0":{"pattern":"原文","replacement":"改过","regex":false}}},{"refineText":{"_0":"trailingWhitespace"}}],"cursor":2}"#.utf8)
+            var old = draft
+            old.editorHistory = try JSONDecoder().decode(EditorHistory.self, from: legacy)
+            XCTAssertEqual(try store.book(old).chapters[0].text, "【脚注】改过\n正文")
+            XCTAssertThrowsError(try store.previewRefinement(draft, presets: []))
+            XCTAssertThrowsError(try store.previewRefinement(draft, presets: [], literal: ReplaceRule("", "内容")))
+            XCTAssertThrowsError(try store.previewRefinement(draft, presets: [], literal: ReplaceRule("\0", "内容")))
+            XCTAssertThrowsError(try store.previewRefinement(draft, presets: [.trailingWhitespace, .trailingWhitespace]))
+            XCTAssertNil(try store.recovery(draft.id))
+        }
+    }
+
+    func testEPUBRefinementReplayPreservesNestedNotesLinksAndResources() throws {
+        let source = try BookEngine.parse(Data("原书".utf8), format: .txt)
+        var files = try ZIP.read(BookEngine.export(source, as: .epub))
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+        <head><title>原书</title></head><body>
+        <p id="body">原文</p><p id="ad">最新网址</p>
+        <p><a id="ref" href="#n" epub:type="noteref">原文</a></p>
+        <section epub:type="endnotes"><div id="n" epub:type="endnote"><div><p>原文</p><p>最新网址</p></div><a href="#ref">返回</a></div></section>
+        <div role="doc-endnotes"><ol><li><p>原文</p></li></ol></div>
+        <section class="extra bookcraft-book-review"><div><p>原文</p></div></section>
+        <div role="doc-footnote"><section><p>最新网址</p></section></div>
+        <p>其他文字</p></body></html>
+        """
+        let path = "EPUB/c1.xhtml"
+        files[path] = Data(html.utf8)
+        let raw = try ZIP.write([("mimetype", BookEngine.mime)] + files.keys.filter { $0 != "mimetype" }.sorted().map { ($0, files[$0]!) })
+        try withProject(raw, extension: "epub") { store, draft, url in
+            XCTAssertEqual(try store.inspectRefinement(draft).findings.first { $0.issue == .possibleNotice }?.count, 1)
+            let preview = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("原文", "修订"))
+            XCTAssertEqual(preview.rules.first?.matches, 1)
+            let compared = try store.compareRefinementPublications(preview, to: draft)
+            let replaced = html.replacingOccurrences(of: "id=\"body\">原文", with: "id=\"body\">修订")
+            XCTAssertEqual(try compared.after.materialize().resourceData(at: path), Data(replaced.utf8))
+            let applied = try store.applyRefinement(preview, to: draft)
+            let review = try store.reviewNotices(applied)
+            XCTAssertEqual(review.eligibleCount, 1)
+            let removal = try store.previewNoticeRemoval(applied, review: review, selected: [XCTUnwrap(review.candidates.first).id])
+            _ = try store.applyRefinement(removal, to: applied)
+            let recovery = try XCTUnwrap(store.recovery(draft.id))
+            let undone = try store.undoEdit(recovery)
+            XCTAssertEqual(try store.book(undone).resourceData(at: path), Data(replaced.utf8))
+            let saved = try store.save(store.undoEdit(undone, redo: true))
+            let reopened = try ProjectStore(root: store.root).read(saved.id)
+            let expected = Data(replaced.replacingOccurrences(of: "id=\"ad\">最新网址", with: "id=\"ad\">").utf8)
+            XCTAssertEqual(try store.book(reopened).resourceData(at: path), expected)
+            let result = try BookEngine.load(store.export(reopened, format: .epub))
+            XCTAssertEqual(result.resourceData(at: path), expected)
+            let original = try BookEngine.parse(raw, format: .epub)
+            XCTAssertEqual(result.documentPaths, original.documentPaths)
+            XCTAssertEqual(result.navigation, original.navigation)
+            XCTAssertEqual(try ProfessionalEditor.validate(result).errors, [])
+            for (name, bytes) in files where name != path && !name.hasSuffix(".opf") {
+                XCTAssertEqual(result.resourceData(at: name), bytes, name)
+            }
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+        }
+    }
+}
+
+extension SmartRefinementTests {
+    func testProfessionalReplacementRejectsStaleDraftAndCheckpointsOnlyAfterConfirmation() throws {
+        let raw = Data("原文\n【书评】原文".utf8)
+        try withProject(raw, extension: "txt") { store, draft, url in
+            let preview = try store.previewReplacement(draft, rule: ReplaceRule("原文", "改写"))
+            XCTAssertTrue(preview.changes.canApply)
+            XCTAssertTrue(try XCTUnwrap(preview.changes.examples.first).after.contains("【书评】改写"))
+            let newer = try store.edit(draft, operation: .replaceChapter(chapter: 0, text: "另一份正文"))
+            XCTAssertThrowsError(try store.applyRefinement(preview.changes, to: newer))
+            XCTAssertNil(try store.recovery(draft.id))
+            let applied = try store.applyRefinement(preview.changes, to: draft)
+            XCTAssertEqual(try store.book(XCTUnwrap(store.recovery(draft.id))).chapters[0].text, "改写\n【书评】改写")
+            _ = try store.save(applied)
+            XCTAssertThrowsError(try store.applyRefinement(preview.changes, to: draft))
+            XCTAssertNil(try store.recovery(draft.id))
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+        }
+    }
+
+    func testCoverLayersSurviveRecoverySaveAndVersionRestore() throws {
+        let raw = Data("正文".utf8)
+        try withProject(raw, extension: "txt") { store, draft, _ in
+            let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII="))
+            var next = draft, design = BookDesign()
+            let canvas = CoverCanvas(title: "测试图层", author: "作者", usesPhoto: true)
+            try design.setCoverComposition(canvas: canvas, background: png, raster: png)
+            next.design = design
+            try store.checkpoint(next)
+            let recovered = try XCTUnwrap(store.recovery(draft.id))
+            XCTAssertEqual(recovered.design?.restorableCoverComposition?.canvas, canvas)
+            _ = try store.save(recovered)
+            let version = try store.createVersion(draft.id, name: "保存图层")
+            var reopened = try ProjectStore(root: store.root).read(draft.id)
+            XCTAssertEqual(reopened.design?.restorableCoverComposition?.backgroundImage, png)
+            reopened.design?.coverImage = nil
+            let cleared = try store.save(reopened)
+            XCTAssertNil(try store.read(draft.id).design?.savedCoverComposition)
+            let restored = try store.restoreVersion(draft.id, version: version.id, expectedModified: cleared.modified)
+            XCTAssertEqual(restored.design?.restorableCoverComposition?.canvas, canvas)
+            XCTAssertEqual(try store.coverData(restored), png)
+        }
+    }
+}
