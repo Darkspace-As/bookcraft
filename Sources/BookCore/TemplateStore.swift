@@ -103,9 +103,17 @@ public enum TemplateEngine {
         return result as String
     }
     public static func prepare(_ template:TemplateRevision, for draft:ProjectDraft, store:ProjectStore, confirmFont:Bool=false) throws -> TemplateApplication {
+        try prepare(template,for:draft,store:store,validate:store.validateOutput).0
+    }
+
+    // An actual proof already performs full rendering, reopening and resource verification.
+    // Both entry points must finish validating before exposing a candidate.
+    static func prepare<T>(_ template:TemplateRevision,for draft:ProjectDraft,store:ProjectStore,
+                           validate:(ProjectDraft)throws->T)throws->(TemplateApplication,T){
         var d=try store.recognizeMissingMetadata(draft)
         var r=merge(capture(d),template.recipe,kind:template.kind),warnings:[String]=[]
-        if template.kind == .complete, r.design?.edition != nil, r.plan == nil { r.plan=d.plan }
+        let inheritedPlan=template.kind == .complete && r.design?.edition != nil && r.plan == nil
+        if inheritedPlan { r.plan=d.plan }
         if template.kind == .complete, r.design?.coverImage==nil,let cover=d.design?.coverImage{var design=r.design ?? BookDesign();design.coverImage=cover;design.savedCoverComposition=d.design?.restorableCoverComposition;r.design=design}
         if draft.format=="txt",(draft.editorHistory?.operations.isEmpty == false) {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
@@ -119,9 +127,11 @@ public enum TemplateEngine {
         try EmbeddedFont.validate(r.design)
         var base=d;base.editorHistory=nil;base.plan=nil
         if d.format=="epub" {base=d}
-        let report=try r.plan.map { try store.previewPlan(base,plan:$0).report }
+        let report=try (inheritedPlan ? nil:r.plan).map { try store.previewPlan(base,plan:$0).report }
+        let fields=(r.design?.frontPages ?? []).flatMap{[$0.subtitle,$0.imprint,$0.sealText]} + [r.design?.infoPage?.synopsis,r.design?.infoPage?.edition]
         let count:Int
-        if let indexed=try store.indexedPublication(d){count=indexed.characterCount}
+        if !fields.contains(where:{$0?.contains("{{wordCount}}")==true}){count=0}
+        else if let indexed=try store.indexedPublication(d){count=indexed.characterCount}
         else if draft.editorHistory?.operations.isEmpty == false{count=try store.book(d).chapters.reduce(0){$0+$1.text.count}}
         else if let report{count=report.resultCharacters}
         else{count=try store.book(base).chapters.reduce(0){$0+$1.text.count}}
@@ -132,8 +142,9 @@ public enum TemplateEngine {
         if template.kind != .cover, r.design?.coverImage == d.design?.coverImage, let saved=d.design?.restorableCoverComposition { r.design?.savedCoverComposition=saved }
         d.design=r.design;d.plan=r.plan;d.preferredOutput=r.output;d.templateID=template.id;d.templateRevision=template.revision
         // Validate against actual source before offering confirmation, without writing a draft.
-        _=try store.validateOutput(d)
-        return TemplateApplication(draft:d,report:report,warnings:warnings)
+        try Task.checkCancellation()
+        let verified=try validate(d)
+        return (TemplateApplication(draft:d,report:report,warnings:warnings),verified)
     }
 }
 public struct TemplateStore: Sendable {

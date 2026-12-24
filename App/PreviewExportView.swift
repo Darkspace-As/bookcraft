@@ -37,6 +37,8 @@ struct OutputPreview:View{
     @State private var page:Int
     @State private var anchor:String?
     @State private var history:[Int]=[]
+    @State private var chapters=false
+    @State private var filter=""
     @State private var revision=0
     @State private var rendered:String?
     @State private var failed=false
@@ -45,6 +47,11 @@ struct OutputPreview:View{
     }
     init(publication:IndexedPublication){
         self.publication=publication;self.design=nil;_page=State(initialValue:0);_anchor=State(initialValue:nil)
+    }
+    private var visibleDocuments:[Int]{
+        let indexes=0..<publication.documentCount
+        if filter.isEmpty{return Array(indexes)}
+        return indexes.filter{publication.chapterTitle($0).localizedCaseInsensitiveContains(filter)}
     }
     var body:some View{VStack(spacing:0){
         HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(publication.documentCount)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=publication.documentCount)}.padding().labelStyle(.iconOnly)
@@ -63,13 +70,24 @@ struct OutputPreview:View{
         if let footer=design?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
     }.bookPage("成品排版预览").toolbar{
         ToolbarItem(placement:.topBarTrailing){
-            Menu("目录",systemImage:"list.bullet"){
-                ForEach(0..<publication.documentCount,id:\.self){i in
-                    Button(publication.chapterTitle(i).isEmpty ? "文档 "+String(i+1):publication.chapterTitle(i)){
-                        if history.count>=50{history.removeFirst()};history.append(page);page=i;anchor=nil;revision+=1
+            Button("目录",systemImage:"list.bullet"){filter="";chapters=true}
+        }
+    }.sheet(isPresented:$chapters){
+        NavigationStack{
+            List(visibleDocuments,id:\.self){i in
+                Button{
+                    if history.count>=50{history.removeFirst()}
+                    history.append(page);page=i;anchor=nil;revision+=1;chapters=false
+                }label:{
+                    HStack{
+                        Text(String(i+1)).monospacedDigit().foregroundStyle(.secondary)
+                        let label=publication.chapterTitle(i)
+                        Text(label.isEmpty ? "文档 "+String(i+1):label)
+                        if page==i{Image(systemName:"checkmark").accessibilityLabel("当前页面")}
                     }
                 }
-            }
+            }.searchable(text:$filter,prompt:"查找章节")
+            .bookPage("目录").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){chapters=false}}}
         }
     }.task(id:revision){
         rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=design

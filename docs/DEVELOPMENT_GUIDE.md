@@ -149,3 +149,5 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 仅在需要实测公网时执行 `bash Scripts/check-online.sh`，使用仓库两份公开 JSON、三个用户指定作品详情页、Open Library 查询和本地原创 TXT。脚本不读取个人项目，不抓取正文，不写入方案库，退出后清理临时样书。它不加入常规离线测试。观察到失败时记录状态与字段变化，不执行来源页脚本。应用只处理用户主动发起的书目请求与配置导入。
 
 macOS 15 两种架构排队且未分配运行器时，可用 `gh workflow run validation.yml --ref feature/smart-refinement -f macos26=true` 验证当前版本。仅切换手动运行的主机镜像。保持 Xcode 26、iOS 26 SDK、iOS 17 部署、真实 UI 测试、成品检查和签名限制。主分支和发行触发条件不变。
+
+使用 `bash Scripts/benchmark-preview.sh` 比较完整模板试排时间。脚本固定合成原创 TXT，再从同一 TXT 生成 EPUB。先核对文档数再比较同平台同优化级别三次中位数。

@@ -55,3 +55,39 @@ final class EditionTests:XCTestCase {
         XCTAssertEqual(try store.read(saved.id).design?.edition,.notes)
     }
 }
+
+extension EditionTests {
+    func testConservativeCleanupThenNotesEditionOnDisk()throws{
+        let lease=try PreviewArchiveLease(prefix:"annotated-")
+        let url=lease.directory.appendingPathComponent("illustrated.epub")
+        let store=ProjectStore(root:lease.directory)
+        var archive=try ZIP.read(BookShowcase.sample())
+        for (path,old,new) in [("EPUB/c2.xhtml","沿着","沿\u{200B}着"),("EPUB/c3.xhtml","较低","较\u{200B}低")] {
+            let xml=String(decoding:try XCTUnwrap(archive[path]),as:UTF8.self)
+            archive[path]=Data(xml.replacingOccurrences(of:old,with:new).utf8)
+        }
+        let bytes=try ZIP.write((["mimetype"]+archive.keys.filter{$0 != "mimetype"}.sorted()).map{($0,archive[$0]!)})
+        try bytes.write(to:url)
+        let d=try store.importFile(url)
+        let review=try store.previewRefinement(d,presets:[.zeroWidthSpace,.illustrationAudit])
+        let refined=try store.applyRefinement(review,to:d)
+        let proof=try store.proof(Edition.notes.template(),book:refined)
+        let output=try store.prepareEPUB(proof.draft)
+        let saved=try store.savePrepared(output,for:proof.draft)
+        let p=try IndexedPublication.open(output.url)
+        XCTAssertEqual(p.documentCount,7)
+        let body=try p.previewHTML(page:5,design:saved.effectiveDesign)
+        XCTAssertFalse(body.contains("沿\u{200B}着"))
+        XCTAssertTrue(body.contains("图一"))
+        let note=try XCTUnwrap(p.destination(URL(string:"bookcraft-preview://page/6#note")!))
+        let backlink=try XCTUnwrap(p.destination(URL(string:"bookcraft-preview://page/5#ref")!))
+        XCTAssertTrue(body.contains("bookcraft-preview://page/6#note"))
+        let end=try p.previewHTML(page:note.page,design:saved.effectiveDesign)
+        XCTAssertTrue(end.contains("较\u{200B}低"))
+        XCTAssertTrue(end.contains("bookcraft-preview://page/5#ref"))
+        XCTAssertEqual(backlink.page,5)
+        XCTAssertEqual(try p.resourceData(at:"EPUB/hills.png"),archive["EPUB/hills.png"])
+        XCTAssertEqual(try store.read(d.id).design?.edition,.notes)
+        XCTAssertEqual(try Data(contentsOf:url),bytes)
+    }
+}

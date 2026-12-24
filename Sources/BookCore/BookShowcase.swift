@@ -67,10 +67,14 @@ extension ProjectStore {
             store=ProjectStore(root:lease.directory.appendingPathComponent("projects"))
             base=try store.importFile(file)
         }
-        let change=try before ? nil : template.map {try TemplateEngine.prepare($0,for:base,store:store)}
-        let draft=change?.draft ?? base
+        if !before,let template {
+            let (change,ready)=try TemplateEngine.prepare(template,for:base,store:store) {
+                try store.prepareEPUB($0,lease:lease)
+            }
+            return TemplateProof(original:base,draft:change.draft,publication:ready.publication,warnings:change.warnings)
+        }
         try Task.checkCancellation()
-        let ready=try store.prepareEPUB(draft,lease:lease)
-        return TemplateProof(original:base,draft:draft,publication:ready.publication,warnings:change?.warnings ?? [])
+        let ready=try store.prepareEPUB(base,lease:lease)
+        return TemplateProof(original:base,draft:base,publication:ready.publication,warnings:[])
     }
 }
