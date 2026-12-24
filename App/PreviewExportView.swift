@@ -40,7 +40,11 @@ struct OutputPreview:View{
     @State private var chapters=false
     @State private var filter=""
     @State private var revision=0
-    @State private var rendered:String?
+    private struct RenderedPage {
+        let revision:Int
+        let html:String
+    }
+    @State private var rendered:RenderedPage?
     @State private var failed=false
     init(publication:IndexedPublication,draft:ProjectDraft,initialPage:Int=0,initialAnchor:String?=nil){
         self.publication=publication;self.design=draft.effectiveDesign;_page=State(initialValue:initialPage);_anchor=State(initialValue:initialAnchor)
@@ -58,12 +62,21 @@ struct OutputPreview:View{
         if !history.isEmpty{Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
         if let header=design?.typography?.previewHeader{PreviewFurniture(config:header,publication:publication,page:page)}
         Group{
-            if let rendered{SafePreview(html:rendered,navigate:{url in
-                let p=publication;Task{
-                    let target=await Task.detached{p.destination(url)}.value
-                    if let target{if history.count>=50{history.removeFirst()};history.append(page);page=target.page;anchor=target.fragment;revision+=1}
-                }
-            }).id(revision)}
+            // Never initialize the next WebKit view with the previous document.
+            if let rendered, rendered.revision == revision {
+                SafePreview(html:rendered.html,navigate:{url in
+                    let p=publication, request=rendered.revision
+                    Task {
+                        let target=await Task.detached{p.destination(url)}.value
+                        guard let target,request==revision else{return}
+                        if history.count>=50{history.removeFirst()}
+                        history.append(page)
+                        page=target.page
+                        anchor=target.fragment
+                        revision+=1
+                    }
+                }).id(rendered.revision)
+            }
             else if failed{ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle")}
             else{ProgressView("读取当前文档").frame(maxHeight:.infinity)}
         }
@@ -90,10 +103,16 @@ struct OutputPreview:View{
             .bookPage("目录").toolbar{ToolbarItem(placement:.cancellationAction){Button("关闭"){chapters=false}}}
         }
     }.task(id:revision){
-        rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=design
+        let request=revision,p=publication,i=page,a=anchor,d=design
+        failed=false
         let worker=Task.detached(priority:.userInitiated){try p.previewHTML(page:i,design:d,anchor:a)}
-        do{let html=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()});if !Task.isCancelled{rendered=html}}
-        catch{if !Task.isCancelled{failed=true}}
+        do {
+            let html=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()})
+            guard !Task.isCancelled,request==revision else{return}
+            rendered=RenderedPage(revision:request,html:html)
+        } catch {
+            if !Task.isCancelled,request==revision {failed=true}
+        }
     }}
 }
 private struct PreviewFurniture:View {
@@ -113,7 +132,8 @@ private struct PreviewFurniture:View {
 struct SafePreview:UIViewRepresentable {
     let html:String;let navigate:(URL)->Void
     final class Coordinator:NSObject,WKNavigationDelegate {
-        let navigate:(URL)->Void
+        var navigate:(URL)->Void
+        var loadedHTML:String?
         init(navigate:@escaping (URL)->Void){self.navigate=navigate}
         func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
             let url=navigationAction.request.url
@@ -125,9 +145,17 @@ struct SafePreview:UIViewRepresentable {
     func makeCoordinator()->Coordinator {Coordinator(navigate:navigate)}
     func makeUIView(context:Context)->WKWebView {
         let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.defaultWebpagePreferences.allowsContentJavaScript=false
-        let web=WKWebView(frame:.zero,configuration:config);web.navigationDelegate=context.coordinator;web.loadHTMLString(html,baseURL:nil);return web
+        let web=WKWebView(frame:.zero,configuration:config)
+        web.navigationDelegate=context.coordinator
+        return web
     }
-    func updateUIView(_ web:WKWebView,context:Context) {}
+    func updateUIView(_ web:WKWebView,context:Context) {
+        let coordinator=context.coordinator
+        coordinator.navigate=navigate
+        guard coordinator.loadedHTML != html else{return}
+        coordinator.loadedHTML=html
+        web.loadHTMLString(html,baseURL:nil)
+    }
 }
 
 struct ResourceAuditView:View {

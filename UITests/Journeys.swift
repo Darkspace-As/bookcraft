@@ -123,16 +123,22 @@ final class Journeys: XCTestCase {
         for i in 0...6 {
             let indicator=app.staticTexts["\(i+1) / 7"]
             XCTAssertTrue(indicator.waitForExistence(timeout:10))
+            if i==5 || i==6 {
+                let label=i==5 ? "[1]":"返回正文"
+                XCTAssertTrue(app.webViews.links.matching(NSPredicate(format:"label == %@",label)).firstMatch.waitForExistence(timeout:30))
+            }
             capture("book-\(i)",app)
             if i<6 { tap("下一页",in:app) }
         }
-        // The only links on these two original sample pages form a real note/backlink pair.
-        for page in [6,7] {
-            let link=app.webViews.links.firstMatch
+        // A visited fragment also has a local jump link. Select the actual note and backlink.
+        for (page,label) in [(6,"返回正文"),(7,"[1]")] {
+            let link=app.webViews.links.matching(NSPredicate(format:"label == %@",label)).firstMatch
             XCTAssertTrue(link.waitForExistence(timeout:25))
             if !link.isHittable {app.webViews.firstMatch.swipeUp()}
             link.tap()
             XCTAssertTrue(app.staticTexts["\(page) / 7"].waitForExistence(timeout:25))
+            let target=page==6 ? "[1]":"返回正文"
+            XCTAssertTrue(app.webViews.links.matching(NSPredicate(format:"label == %@",target)).firstMatch.waitForExistence(timeout:30))
             capture(page==6 ? "book-backlink":"book-footnote",app)
         }
     }
