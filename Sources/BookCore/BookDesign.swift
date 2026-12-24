@@ -521,12 +521,15 @@ public enum DesignEngine {
                     let actual=item.overrideText ?? (value.isEmpty ? item.fallback:value)
                     if actual.isEmpty{continue}
                     guard item.label.utf8.count<=256,actual.utf8.count<=65536 else{throw BookError.limit("info field")}
-                    rows += "<p style=\"text-align:left;white-space:pre-wrap\">\(try BookEngine.escape(item.label))：\(try BookEngine.escape(actual))</p>"
+                    let style=info.layout?.rowStyle(item.field) ?? "text-align:left;white-space:pre-wrap;text-indent:0"
+                    rows += "<p style=\"\(style)\">\(try BookEngine.escape(item.label))：\(try BookEngine.escape(actual))</p>"
                 }
                 if !rows.isEmpty {
                     let slot = design.edition?.jacket
                     let accent = slot?.foreground ?? "#33473C"
-                    try page("info","书籍信息","<body class=\"bc-component-page\" style=\"padding:8%;color:\(accent);background-color:#FFFFFF\"><h1>书籍信息</h1>\(rows)</body>")
+                    let paper=design.edition == .paper ? "#FAF4E6":"#FFFFFF"
+                    let heading=info.layout?.headingStyle ?? "font-size:1.4em;text-align:left"
+                    try page("info","书籍信息","<body class=\"bc-component-page\" style=\"padding:8%;color:\(accent);background-color:\(paper);overflow-wrap:anywhere\"><h1 style=\"\(heading)\">书籍信息</h1>\(rows)</body>")
                 }
             }else{
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")

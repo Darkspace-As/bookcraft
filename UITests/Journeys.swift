@@ -98,8 +98,14 @@ final class Journeys: XCTestCase {
         tap("设置",in:app)
         tap("粘贴 AI 返回内容",in:app)
         tap("试用纸感模板示例",in:app)
+        let proof=app.descendants(matching:.any).matching(NSPredicate(format:"label == '浏览套用后的成品'")).firstMatch
+        for _ in 0..<5 {
+            if proof.waitForExistence(timeout:5),proof.isHittable {break}
+            app.swipeUp()
+        }
+        XCTAssertTrue(proof.isHittable)
         capture("checked-template",app)
-        tap("浏览套用后的成品",in:app)
+        proof.tap()
         XCTAssertTrue(app.staticTexts["1 / 7"].waitForExistence(timeout:10))
         capture("config-proof",app)
     }
@@ -119,6 +125,15 @@ final class Journeys: XCTestCase {
             XCTAssertTrue(indicator.waitForExistence(timeout:10))
             capture("book-\(i)",app)
             if i<6 { tap("下一页",in:app) }
+        }
+        // The only links on these two original sample pages form a real note/backlink pair.
+        for page in [6,7] {
+            let link=app.webViews.links.firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout:25))
+            if !link.isHittable {app.webViews.firstMatch.swipeUp()}
+            link.tap()
+            XCTAssertTrue(app.staticTexts["\(page) / 7"].waitForExistence(timeout:25))
+            capture(page==6 ? "book-backlink":"book-footnote",app)
         }
     }
 

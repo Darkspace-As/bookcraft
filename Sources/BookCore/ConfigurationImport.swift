@@ -77,7 +77,7 @@ public enum ConfigurationImport {
     }
     public static func example(rules:Bool)throws->String {
         if rules { return try json(["schemaVersion":2,"type":"rules","name":"保留诗节的净化","purpose":"整理明确下载提示和异常空行，保留后记、书评与诗歌","operations":[RefinementPreset.downloadHints.rawValue,RefinementPreset.proseClean.rawValue]]) }
-        return try json(["schemaVersion":2,"type":"complete","name":"纸感小集","purpose":"书名作者扉页、来源简介和脚注分层","edition":Edition.paper.rawValue,"layout":SourceLayout.douban.rawValue,"bindings":["title","author"],"sizeEm":1.15,"headingAlignment":"center"])
+        return try json(["schemaVersion":2,"type":"complete","name":"纸感小集","purpose":"书名作者扉页、来源简介和脚注分层","edition":Edition.paper.rawValue,"layout":SourceLayout.douban.rawValue,"bindings":["title","author"],"sizeEm":NSDecimalNumber(mantissa:115,exponent:-2,isNegative:false),"headingAlignment":"center"])
     }
     public static func instructions(rules:Bool)throws->String {
         let ops=RefinementPreset.allCases.map{op in
@@ -87,7 +87,7 @@ public enum ConfigurationImport {
         let task=rules ? "清理 TXT 下载提示和异常空行，保留后记、书评、诗歌换行。":"制作纸感文学完整模板，标题居中，正文字号略大，扉页绑定书名作者，信息页显示来源和简介，保留脚注。"
         return """
         \(task)
-        仅输出一个符合以下 BookCraft v2 Schema 的 JSON 对象，无 Markdown、脚本、UUID 或网址。不能实现的要求请指出。格式由操作支持的交集决定。按规则注册顺序执行。replace 为最后一步纯文字替换（find 与 with 不同，UTF-8 上限分别为 256 和 4096 字节），不可用正则。，繁简转换只能选一个方向。保护依赖明确标记。
+        仅输出一个符合以下 BookCraft v2 Schema 的 JSON 对象，无 Markdown、脚本、UUID 或虚构的下载链接。不能实现的要求请指出。格式由操作支持的交集决定。按规则注册顺序执行。replace 为最后一步纯文字替换（find 与 with 不同，UTF-8 上限分别为 256 和 4096 字节），不可用正则。繁简转换只能选一个方向。保护依赖明确标记。
         \(ops)
         版式适用于 TXT 或可重排 EPUB，成品为 EPUB。edition 选择整书起点。layout 只调整信息页。bindings 按顺序指定扉页字段，必须含 title。字号、缩进、段距、页边距单位为 em，lineHeight 为倍数。
         \(fields.map{$0.rawValue+" "+$0.label}.joined(separator:"，"))

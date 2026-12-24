@@ -7,7 +7,7 @@ test -d "$app"; test -f "$plist"
 read_plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
 [[ "$(read_plist CFBundleIdentifier)" == com.darkspace.bookcraft ]]
 [[ "$(read_plist CFBundleShortVersionString)" == 1.0.7 ]]
-[[ "$(read_plist CFBundleVersion)" == 113 ]]
+[[ "$(read_plist CFBundleVersion)" == 114 ]]
 [[ "$(read_plist MinimumOSVersion)" == 17.0 ]]
 exe="$(read_plist CFBundleExecutable)"
 [[ "$(lipo -archs "$app/$exe")" == arm64 ]]
@@ -26,5 +26,5 @@ test ! -e "$ipa"
 unzip -tq "$ipa"
 unzip -Z1 "$ipa" | grep -x 'Payload/BookCraft.app/Info.plist' >/dev/null
 (cd "$out" && shasum -a 256 BookCraft-1.0.7-unsigned.ipa > SHA256SUMS.txt)
-printf 'Version: 1.0.7 (113)\nBundle: com.darkspace.bookcraft\nMinimum iOS: 17.0\nArchitecture: arm64\nSigning: unsigned; requires compatible signing before installation\nCommit: %s\n' "$(git rev-parse HEAD)" > "$out/BUILD-INFO.txt"
+printf 'Version: 1.0.7 (114)\nBundle: com.darkspace.bookcraft\nMinimum iOS: 17.0\nArchitecture: arm64\nSigning: unsigned; requires compatible signing before installation\nCommit: %s\n' "$(git rev-parse HEAD)" > "$out/BUILD-INFO.txt"
 ls -lh "$out"

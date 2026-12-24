@@ -29,6 +29,19 @@ import BookCore
             do{
                 let link=try provider.link(id)
                 let c=try await BookLookup.shared.lookup(link)
+                if CommandLine.arguments.contains("--covers"),c.values[.cover] != nil {
+                    // Probe the optional resource separately. Do not save, log the signed URL or redistribute it.
+                    do {
+                        let bytes=try await BookLookup.shared.cover(c)
+                        let prefix=Array(bytes.prefix(12))
+                        let kind:String
+                        if prefix.starts(with:[137,80,78,71,13,10,26,10]){kind="PNG"}
+                        else if prefix.starts(with:[255,216,255]){kind="JPEG"}
+                        else if prefix.starts(with:"RIFF".utf8),prefix.suffix(4).elementsEqual("WEBP".utf8){kind="WebP"}
+                        else{throw BookError.invalid("unknown cover type")}
+                        print(provider.title,"cover",kind,bytes.count)
+                    }catch{print(provider.title,"cover unavailable",error)}
+                }
                 let cached=try await BookLookup.shared.lookup(link)
                 guard c.fetched==cached.fetched,c.values[.title] != nil else{throw BookError.conflict}
                 var d=try store.importFile(file)

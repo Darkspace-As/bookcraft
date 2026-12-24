@@ -151,3 +151,5 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 macOS 15 两种架构排队且未分配运行器时，可用 `gh workflow run validation.yml --ref feature/smart-refinement -f macos26=true` 验证当前版本。仅切换手动运行的主机镜像。保持 Xcode 26、iOS 26 SDK、iOS 17 部署、真实 UI 测试、成品检查和签名限制。主分支和发行触发条件不变。
 
 使用 `bash Scripts/benchmark-preview.sh` 比较完整模板试排时间。脚本固定合成原创 TXT，再从同一 TXT 生成 EPUB。先核对文档数再比较同平台同优化级别三次中位数。
+
+需要独立检查封面网络可用性时运行 `bash Scripts/check-online.sh --covers`。另检查响应类型及文件签名，输出格式和字节数，失败独立记录。未保存或分享作品封面，也不代表已通过 UIKit 解码、图片替换或真机网络验证。

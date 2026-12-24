@@ -21,7 +21,7 @@ public struct ReadingStyle: Codable, Sendable {
         if numbered { s += ".bc-number{display:block;font-size:0.68em;letter-spacing:0.16em;margin-bottom:0.65em;}" }
         s += "h1.bc-volume,.volume-title{margin-top:\(volumeSpace)%;text-align:center;break-before:page;}"
         if ornateVolume { s += ".bc-volume::after,.volume-title::after{display:block;content:'◇';font-size:0.7em;margin-top:1.6em;}" }
-        if verse { s += ".poem,.verse,.stanza,.bc-verse,.poem p,.verse p{white-space:pre-wrap;text-indent:0;line-height:2;}" }
+        if verse { s += ".poem,.verse,.stanza,.bc-verse,.poem p,.verse p{white-space:pre-wrap;text-indent:0;line-height:2;}.bc-verse:empty{min-height:2em;margin:0;}" }
         s += "hr,.bc-scene{border:0;margin:2em auto;width:33%;text-align:center;text-indent:0;}"
         switch separator {
         case .line: s += "hr,.bc-scene{border-top:1px solid currentColor;}"
@@ -42,6 +42,33 @@ public enum SourceLayout: String, CaseIterable, Codable, Sendable {
     public var title: String {
         switch self {case .qidian:"起点";case .fanqie:"番茄";case .qimao:"七猫";case .weRead:"微信读书";case .douban:"豆瓣读书";case .kindle:"亚马逊 / Kindle"}
     }
+    // Use the edition's ink and paper. These are editorial layouts, not source attribution.
+    var headingStyle: String {
+        switch self {
+        case .qidian: "font-size:1.45em;text-align:center;letter-spacing:0.2em"
+        case .fanqie: "font-size:1.6em;text-align:left;font-family:sans-serif"
+        case .qimao: "font-size:1.3em;text-align:center;border:1px solid currentColor;padding:0.6em"
+        case .weRead: "font-size:1.2em;text-align:left;letter-spacing:0.1em;font-family:sans-serif"
+        case .douban: "font-size:1.5em;text-align:left;font-family:serif;border-top:3px double currentColor;padding:0.5em 0"
+        case .kindle: "font-size:1.35em;text-align:center;font-family:serif;font-weight:400"
+        }
+    }
+    func rowStyle(_ field: InfoField) -> String {
+        let lead = field == .title || field == .author || field == .subtitle
+        var rules = "text-indent:0;white-space:pre-wrap;line-height:1.65;"
+        rules += lead && (self == .qidian || self == .kindle || self == .qimao) ? "text-align:center;" : "text-align:left;"
+        if field == .title { rules += "font-size:1.15em;font-weight:600;" }
+        if field == .synopsis { return rules + "border-top:1px solid currentColor;padding:1em 0;margin:1.5em 0;" }
+        switch self {
+        case .qidian: return rules + "margin:0.65em 0;"
+        case .qimao: return rules + "margin:0.5em 0;padding:0 0.6em;"
+        case .fanqie: return rules + (field == .serialStatus || field == .category ? "font-weight:700;" : "margin:0.75em 0;")
+        case .weRead: return rules + "font-family:sans-serif;margin:0.9em 0;"
+        case .douban: return rules + "font-family:serif;margin:0.35em 0;"
+        case .kindle: return rules + (field == .asin || field == .isbn ? "font-family:monospace;" : "margin:0.8em 0;")
+        }
+    }
+
     public var page: InfoPage {
         var fields: [InfoField] = [.title,.subtitle,.author]
         switch self {

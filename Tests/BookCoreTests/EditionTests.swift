@@ -19,7 +19,11 @@ final class EditionTests:XCTestCase {
             XCTAssertNil(proof.draft.details?.sourceName)
             for i in 0..<p.documentCount {
                 let html=try p.previewHTML(page:i,design:proof.draft.effectiveDesign)
-                if i==2 { XCTAssertFalse(html.contains(layout.title)) }
+                if i==1 { XCTAssertFalse(html.contains("译者")) }
+                if i==2 {
+                    XCTAssertFalse(html.contains(layout.title))
+                    XCTAssertTrue(html.contains(layout.headingStyle))
+                }
                 if i==3 { XCTAssertTrue(html.contains("bookcraft-preview")) }
                 if i==5 { XCTAssertTrue(html.contains("data:image/png"));XCTAssertTrue(html.contains("doc-noteref"));XCTAssertTrue(html.contains("figcaption")) }
                 if i==6 { XCTAssertTrue(html.contains("doc-backlink")) }
@@ -34,6 +38,30 @@ final class EditionTests:XCTestCase {
         }
         XCTAssertEqual(try Data(contentsOf:url),data)
         XCTAssertEqual(try store.proof(Edition.paper.template(),book:nil).publication.documentCount,7)
+    }
+
+    func testBoundTitlePageResolvesMetadataAndOmitsEmptyLabels()throws {
+        var context=FrontPageContext(title:"星空",author:"青山")
+        let titlePage=try XCTUnwrap(Edition.song.template().recipe.design?.frontPages?.first)
+        context.details.translator="　"
+        XCTAssertFalse(try FrontPageRenderer.preview(titlePage,context:context).contains("译者"))
+        let field=FrontValue(.translator,fallback:"未署名",prefix:"译者　")
+        XCTAssertEqual(try field.resolve(context),"译者　未署名")
+        context.details.translator="南星"
+        XCTAssertTrue(try FrontPageRenderer.preview(titlePage,context:context).contains("译者　南星"))
+        let data=Data(#"{"type":"frontPages","name":"扉页","purpose":"书目字段","schemaVersion":2,"edition":"song","bindings":["title","subtitle","isbn","asin","sourceURL","platformID","updated","language"]}"#.utf8)
+        let page=try XCTUnwrap(ConfigurationImport.check(data).template?.recipe.design?.frontPages?.first)
+        context.details.subtitle="河岸短篇集"
+        context.details.platformID="189001"
+        context.details.isbn="9780140328721"
+        context.details.asin="B123456789"
+        context.details.updated="2025-01"
+        context.details.sourceURL="https://example.org/a?b=c&d=e"
+        context.details.language="zh-Hans"
+        let preview=try FrontPageRenderer.preview(page,context:context)
+        for text in ["河岸短篇集","189001","9780140328721","B123456789","2025-01","a?b=c&amp;d=e","zh-Hans"] {
+            XCTAssertTrue(preview.contains(text),text)
+        }
     }
 
     func testTemplateFollowsTXTPlanAndRejectsStaleOutput()throws{

@@ -77,7 +77,7 @@ public enum PreviewRenderer {
     }
     private static func componentStyle(_ raw:String?)throws->String {
         guard let raw,raw.utf8.count<=2048 else{return ""}
-        let allowed:Set<String>=["width","height","margin","padding","box-sizing","font-family","font-size","font-weight","line-height","letter-spacing","white-space","text-indent","text-align","color","background-color","display","border","border-top","border-radius","box-shadow","vertical-align","table-layout","border-collapse","object-fit"]
+        let allowed:Set<String>=["width","height","margin","padding","box-sizing","font-family","font-size","font-weight","line-height","letter-spacing","white-space","text-indent","text-align","color","background-color","display","border","border-top","border-radius","box-shadow","vertical-align","table-layout","border-collapse","object-fit","overflow-wrap"]
         let rules=raw.split(separator:";").compactMap{rule -> String? in
             let p=rule.split(separator:":",maxSplits:1);guard p.count==2 else{return nil}
             let k=p[0].trimmingCharacters(in:.whitespaces),v=p[1].trimmingCharacters(in:.whitespaces)
