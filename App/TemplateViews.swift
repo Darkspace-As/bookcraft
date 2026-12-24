@@ -17,6 +17,9 @@ struct TemplateHome:View {
             NavigationLink{TemplateImportView(model:model)}label:{PrimaryMenuRow("导入模板文件","square.and.arrow.down")}
 
         }
+        Section {
+            NavigationLink { List { SceneChoices() }.bookPage("内置精修方案") } label: { MenuRow("内置精修方案","wand.and.stars") }
+        }
         Section{NavigationLink{AssetLibraryView(model:model)}label:{PrimaryMenuRow("导入文件管理","folder")}}
     }.bookPage("模板",root:true)}
 
@@ -29,8 +32,8 @@ struct TemplateImportView:View {
         if !imported.isEmpty{Text(imported).foregroundStyle(.secondary)}
     }.bookPage("导入模板文件")}
     func receive(_ url:URL){
-        let scope=url.startAccessingSecurityScopedResource(),allowed=model.preferences.fontRights,store=model.templates
-        Task{defer{if scope{url.stopAccessingSecurityScopedResource()}};if let item=await model.work(queueIfBusy:true,{_ in try store.importArchive(ImportFileAccess.read(url,limit:96*1024*1024),confirmFont:allowed)}){imported="已导入：\(item.name)"}}
+        let scope=url.startAccessingSecurityScopedResource(),store=model.templates
+        Task{defer{if scope{url.stopAccessingSecurityScopedResource()}};if let item=await model.work(queueIfBusy:true,{_ in try store.importArchive(ImportFileAccess.read(url,limit:96*1024*1024))}){imported="已导入：\(item.name)"}}
     }
 }
 struct TemplateList:View {
@@ -147,8 +150,8 @@ struct TemplateCleanup:View {
 struct ApplyTemplateView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var catalog=TemplateCatalog();@State private var application:TemplateApplication?;@State private var selectedName=""
-    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){ForEach(Array(a.warnings.enumerated()),id:\.offset){_,w in Text(w)};if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){guard a.draft.design?.fontData==nil || model.preferences.fontRights else{model.error="请在设置 → 权限与说明中确认字体授权。";application=nil;return};draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}
-    func prepare(_ t:TemplateRevision){let d=draft,rights=model.preferences.fontRights;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0,confirmFont:rights)}}}
+    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){ForEach(Array(a.warnings.enumerated()),id:\.offset){_,w in Text(w)};if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}
+    func prepare(_ t:TemplateRevision){let d=draft;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0)}}}
 }
 
 struct CaptureTemplateView:View {

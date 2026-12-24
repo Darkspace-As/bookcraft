@@ -152,8 +152,8 @@ public struct RefinementRecipe: Codable, Sendable, Identifiable {
     public let presets: [RefinementPreset]
     public let literal: ReplaceRule?
 
-    public init(name: String, presets: [RefinementPreset], literal: ReplaceRule? = nil) throws {
-        self.id = UUID()
+    public init(name: String, presets: [RefinementPreset], literal: ReplaceRule? = nil, id: UUID = UUID()) throws {
+        self.id = id
         self.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         self.presets = RefinementPreset.allCases.filter { presets.contains($0) }
         self.literal = literal
@@ -166,7 +166,8 @@ public struct RefinementRecipe: Codable, Sendable, Identifiable {
     }
 
     func validate() throws {
-        guard !name.isEmpty, name.count <= 64, name.utf8.count <= 256,
+        guard supports(.txt) || supports(.epub), !(presets.contains(.simplify) && presets.contains(.traditionalize)),
+              !name.isEmpty, name.count <= 64, name.utf8.count <= 256,
               name == name.trimmingCharacters(in: .whitespacesAndNewlines),
               !name.contains(where: { $0.isNewline }), Set(presets).count == presets.count,
               !presets.isEmpty || literal != nil else { throw BookError.invalid("refinement recipe") }

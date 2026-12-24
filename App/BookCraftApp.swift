@@ -8,8 +8,30 @@ import ImageIO
 
 @main struct BookCraftApp: App {
     @State private var model = Workspace()
-    var body: some Scene { WindowGroup { RootView(model:model).environment(model).modifier(AppAppearance(model:model)) } }
+    var body: some Scene {
+        WindowGroup {
+            #if targetEnvironment(simulator)
+            let args = ProcessInfo.processInfo.arguments
+            RootView(model:model).environment(model).modifier(AppAppearance(model:model))
+                .modifier(SimulatorDisplay(arguments:args))
+            #else
+            RootView(model:model).environment(model).modifier(AppAppearance(model:model))
+            #endif
+        }
+    }
 }
+#if targetEnvironment(simulator)
+private struct SimulatorDisplay: ViewModifier {
+    let arguments:[String]
+    @ViewBuilder func body(content:Content) -> some View {
+        if arguments.contains("--test-large") {
+            content.dynamicTypeSize(.accessibility3).preferredColorScheme(.light)
+        } else if arguments.contains("--test-dark") { content.preferredColorScheme(.dark) }
+        else if arguments.contains("--test-light") { content.preferredColorScheme(.light) }
+        else { content }
+    }
+}
+#endif
 
 @MainActor @Observable final class Workspace {
     let store: ProjectStore
@@ -564,6 +586,8 @@ enum UserFacingError {
             switch e {
             case .conflict:return "当前内容已变化，或文件已存在。请重新打开当前项目后重试。"
             case .lossyConversion:return "此转换会丢失图片或排版，请确认后再继续。"
+            case .unsupported(let reason) where reason.contains("font"):return "此字体不支持嵌入，请换用其他字体。"
+            case .invalid(let reason) where reason.contains("font"):return "字体缺失或文件损坏，请重新选择可用的字体。"
             case .limit:return "文件或编辑内容过大，请减少本次处理的内容。"
             case .invalid(let reason):
                 if reason.contains("referenced"){return "这张图片仍被书籍使用，不能删除。请先移除对应引用。"}

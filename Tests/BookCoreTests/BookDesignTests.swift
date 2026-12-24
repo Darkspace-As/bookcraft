@@ -35,8 +35,9 @@ final class BookDesignTests:XCTestCase {
     func testAssetAndCSSValidation() throws {
         let book=try BookEngine.parse(Data("正文".utf8),format:.txt); var d=BookDesign(), t=Typography()
         t.foreground="red;}@import url(x)"; d.typography=t; XCTAssertThrowsError(try DesignEngine.export(book,design:d))
-        d.typography=nil; d.fontData=Data([0,1,0,0]+Array(repeating:0,count:8)); XCTAssertThrowsError(try DesignEngine.export(book,design:d)); d.fontEmbeddingAuthorized=true
-        // A synthetic sfnt header tests registration only, not actual glyph rendering.
+        d.typography=nil; d.fontData=Data([0,1,0,0]+Array(repeating:0,count:8)); XCTAssertThrowsError(try DesignEngine.export(book,design:d)); d.fontEmbeddingAuthorized=false
+        // Original one-glyph font. The old false preference cannot block valid bytes.
+        d.fontData = fixtureFont
         let result=try ZIP.read(DesignEngine.export(book,design:d)); XCTAssertEqual(result.first{$0.key.hasSuffix("font.ttf")}?.value,d.fontData)
         d.fontData=Data("bad font".utf8); XCTAssertThrowsError(try DesignEngine.export(book,design:d)); d.fontData=nil; d.coverImage=Data("bad image".utf8); XCTAssertThrowsError(try DesignEngine.export(book,design:d))
         XCTAssertThrowsError(try BookEngine.export(book,as:.txt,design:BookDesign()))
@@ -320,3 +321,6 @@ final class BookDesignTests:XCTestCase {
         XCTAssertEqual(try Data(contentsOf:source),bytes)
     }
 }
+
+// Original U+4E00 horizontal stroke built with FontBuilder, with embedding enabled.
+let fixtureFont = Data(base64Encoded:"AAEAAAAKAIAAAwAgT1MvMo7ymSwAAAEoAAAAYGNtYXAADE5TAAABkAAAADRnbHlm+JvjhwAAAcwAAAAaaGVhZDGkJFoAAACsAAAANmhoZWEHbgPCAAAA5AAAACRobXR4BCQAPAAAAYgAAAAGbG9jYQANAAAAAAHEAAAABm1heHAABAAGAAABCAAAACBuYW1lczNMYwAAAegAAAFBcG9zdAAYAAAAAAMsAAAAJgABAAAAAQAANT4bhl8PPPUAAwPoAAAAAOdS7/sAAAAA51Lv+wA8AZADrAH0AAAAAwACAAAAAAAAAAEAAAOE/5wAAAPoADwAPAOsAAEAAAAAAAAAAAAAAAAAAAABAAEAAAACAAQAAQAAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAwPoAZAABQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAPz8/PwAATgBOAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAAAD6AA8ADwAAAAAAAIAAAADAAAAFAADAAEAAAAUAAQAIAAAAAQABAABAABOAP//AABOAP//sgEAAQAAAAAAAAAAAA0AAAABADwBkAOsAfQAAwAAEzUhFTwDcAGQZGQAAAAAAAAIAGYAAQAAAAAAAQARAAAAAQAAAAAAAgAHABEAAQAAAAAABAAZABgAAQAAAAAABgAYADEAAwABBAkAAQAiAEkAAwABBAkAAgAOAGsAAwABBAkABAAyAHkAAwABBAkABgAwAKtCb29rQ3JhZnQgRml4dHVyZVJlZ3VsYXJCb29rQ3JhZnQgRml4dHVyZSBSZWd1bGFyQm9va0NyYWZ0Rml4dHVyZS1SZWd1bGFyAEIAbwBvAGsAQwByAGEAZgB0ACAARgBpAHgAdAB1AHIAZQBSAGUAZwB1AGwAYQByAEIAbwBvAGsAQwByAGEAZgB0ACAARgBpAHgAdAB1AHIAZQAgAFIAZQBnAHUAbABhAHIAQgBvAG8AawBDAHIAYQBmAHQARgBpAHgAdAB1AHIAZQAtAFIAZQBnAHUAbABhAHIAAAAAAgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAAAFAAA")!

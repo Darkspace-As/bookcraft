@@ -145,7 +145,6 @@ struct AutomationSetup:View{
             NavigationLink{Form{
                 Toggle("预先确认模板的文本修改",isOn:$options.confirmChanges)
                 Toggle("允许 EPUB 转 TXT 丢失样式资源",isOn:$options.allowLossy)
-                Toggle("确认字体嵌入授权",isOn:$options.confirmFont)
             }.bookPage("安全与确认")}label:{MenuRow("处理权限","checkmark.shield")}
         }
         Section("封面"){
@@ -246,6 +245,8 @@ private struct BatchRefinementPicker: View {
                     HStack { Text("不使用精修方案"); Spacer(); if selection == nil { Image(systemName: "checkmark") } }
                 }
             }
+            SceneChoices { recipe in selection = recipe; dismiss() }
+            Section("我的方案") {
             if let recipes {
                 if recipes.isEmpty {
                     ContentUnavailableView("暂无已保存方案", systemImage: "wand.and.stars",
@@ -256,7 +257,7 @@ private struct BatchRefinementPicker: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(recipe.name).foregroundStyle(.primary)
-                                Text(recipe.supports(.epub) ? "TXT / EPUB" : "TXT").font(.caption).foregroundStyle(.secondary)
+                                Text(recipe.formats).font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
                             if selection?.id == recipe.id { Image(systemName: "checkmark") }
@@ -264,6 +265,7 @@ private struct BatchRefinementPicker: View {
                     }
                 }
             } else { Text("无法读取方案，原有数据仍保留。").foregroundStyle(.secondary) }
+            }
         }.bookPage("选择精修方案")
     }
 }

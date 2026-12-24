@@ -555,6 +555,15 @@ struct SmartRefinementView: View {
                 } label: {
                     PrimaryMenuRow("逐处审核网页残留", "list.bullet.clipboard", "只处理选中的位置", expanded: true)
                 }
+                if let report {
+                    let suggested = RefinementScene.recommended(report)
+                    Button("推荐 · " + suggested.recipe.name) {
+                        selected = Set(suggested.recipe.presets)
+                        find = ""; replacement = ""; preview = nil
+                        Task { await prepare() }
+                    }
+                    Text(suggested.purpose).font(.footnote).foregroundStyle(.secondary)
+                }
                 NavigationLink {
                     RefinementRecipesView(format: format,
                         presets: RefinementPreset.allCases.filter { selected.contains($0) },
@@ -572,7 +581,11 @@ struct SmartRefinementView: View {
                                 Toggle(preset.title, isOn: Binding(
                                     get: { selected.contains(preset) },
                                     set: { value in
-                                        if value { selected.insert(preset) } else { selected.remove(preset) }
+                                        if value {
+                                            if preset == .simplify { selected.remove(.traditionalize) }
+                                            if preset == .traditionalize { selected.remove(.simplify) }
+                                            selected.insert(preset)
+                                        } else { selected.remove(preset) }
                                         preview = nil
                                     }
                                 ))
@@ -594,6 +607,10 @@ struct SmartRefinementView: View {
                     }.bookPage("自动修复规则")
                 } label: {
                     MenuRow("自动修复规则", "slider.horizontal.3", "\(selected.count + (find.isEmpty || find == replacement ? 0 : 1)) 项")
+                }
+                if !selected.isEmpty {
+                    Text(RefinementPreset.allCases.filter { selected.contains($0) }.map(\.title).joined(separator:"、"))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button("生成精修预览", systemImage: "eye") { Task { await prepare() } }
                     .disabled(!hasRules || model.busy)
@@ -862,6 +879,7 @@ private struct RefinementRecipesView: View {
 
     var body: some View {
         List {
+            SceneChoices(format:format) { recipe in select(recipe); dismiss() }
             if let catalog {
                 Section("我的方案") {
                     if catalog.isEmpty { Text("暂无方案").foregroundStyle(.secondary) }
@@ -1573,5 +1591,47 @@ private struct AnnotationStyleStudio: View {
         if let next = await model.work({ try $0.applyAnnotationStyles(preview, to: draft) }) {
             context.draft.wrappedValue = next; context.dirty.wrappedValue = true; dismiss()
         } else { applying = false; self.preview = nil }
+    }
+}
+
+struct SceneChoices: View {
+    var format: BookFormat? = nil
+    var choose: ((RefinementRecipe) -> Void)? = nil
+    @AppStorage("BookCraft.refinementRecipes.v1") private var stored = Data()
+    @State private var notice: String?
+    var body: some View {
+        Section("内置方案") {
+            ForEach(RefinementScene.all) { item in
+                let recipe = item.recipe
+                DisclosureGroup {
+                    Text(item.purpose)
+                    Text(recipe.presets.map(\.title).joined(separator:"、")).font(.subheadline)
+                    Text(item.example).font(.callout).padding(.vertical,4)
+                    Text(item.review + " · 第 \(item.version) 版").font(.footnote).foregroundStyle(.secondary)
+                    if let choose {
+                        if let format, !recipe.supports(format) { Text("不适用于当前格式").foregroundStyle(.secondary) }
+                        else { Button("选用此方案") { choose(recipe) } }
+                    }
+                    Button("复制到我的方案") { copy(recipe) }
+                } label: {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(recipe.name).foregroundStyle(.primary)
+                        Text(recipe.formats).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }.alert("精修方案",isPresented:Binding(get:{notice != nil},set:{if !$0 { notice = nil }})) {
+            Button("好") { notice = nil }
+        } message: { Text(notice ?? "") }
+    }
+    private func copy(_ recipe: RefinementRecipe) {
+        do {
+            var list = try RefinementRecipeCatalog.decode(stored)
+            var name = recipe.name + " 副本", n = 1
+            while list.contains(where: { $0.name == name }) { n += 1; name = recipe.name + " 副本 \(n)" }
+            list.append(try RefinementRecipe(name:name,presets:recipe.presets,literal:recipe.literal))
+            stored = try RefinementRecipeCatalog.encode(list)
+            notice = "已保存“\(name)”。在智能精修中选用后，可调整规则并另存为个人方案。"
+        } catch { notice = "请检查已有方案和可用空间，最多可保存 30 个方案。" }
     }
 }

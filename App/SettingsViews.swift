@@ -11,7 +11,6 @@ struct AppPreferences:Codable {
     var minimizeTabsOnScroll:Bool? = nil
     var blurWorkbenchHeader:Bool? = nil
     var fontAsset:UUID?
-    var fontRights=false
     var script="none",collapseBlankLines=false,trimWhitespace=false,joinWrappedLines=false,hyphenation=false,wrapLongWords=false
     static func load()->Self{guard let data=UserDefaults.standard.data(forKey:"BookCraft.preferences"),let p=try? JSONDecoder().decode(Self.self,from:data) else{return Self()};return p}
     func save(){if let data=try? JSONEncoder().encode(self){UserDefaults.standard.set(data,forKey:"BookCraft.preferences")}}
@@ -191,9 +190,34 @@ struct TypographyDefaultsSettings:View {
     @Bindable var model:Workspace
     var body:some View{Form{Toggle("英文连字符断词",isOn:$model.preferences.hyphenation);Toggle("长单词自动换行",isOn:$model.preferences.wrapLongWords)}.bookPage("排版增强")}
 }
-struct PermissionsSettings:View {
-    @Bindable var model:Workspace
-    var body:some View{Form{Toggle("确认有权使用导入字体",isOn:$model.preferences.fontRights);NavigationLink{UsageGuideView()}label:{MenuRow("使用说明","book")};NavigationLink("文件访问说明"){ScrollView{Text("使用系统文件选择器授权读取文件，复制到本地工作区。原文件默认不修改。").padding()}.bookPage("文件访问")};NavigationLink("资源与版权"){ScrollView{Text("仅导入、嵌入和分享自己有权使用的字体、图片和其他资源。").padding()}.bookPage("资源与版权")};NavigationLink("隐私说明"){ScrollView{Text("书籍、模板、任务及日志保存在本机。主动分享时由系统接收端处理。").padding()}.bookPage("隐私说明")}}.bookPage("权限与说明")}
+struct SettingsRow: View {
+    let name: String
+    let image: String
+    var value: String?
+    var external = false
+    var body: some View {
+        HStack(spacing: 8) {
+            MenuRow(name, image).layoutPriority(1)
+            if let value { Text(value).foregroundStyle(.secondary).fixedSize(horizontal: true, vertical: false) }
+            if external { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+        }.contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+}
+struct PermissionsSettings: View {
+    let model: Workspace
+    var body: some View {
+        List {
+            NavigationLink { UsageGuideView() } label: { SettingsRow(name: "使用说明", image: "book") }
+            explanation("文件访问说明", "folder", "使用系统文件选择器读取所选文件，并复制到本地工作区。默认保留原文件。")
+            explanation("资源说明", "textformat", "请使用有权嵌入和分享的字体与图片。字体需支持对应文字，缺字时阅读器可能改用备用字体。")
+            explanation("隐私说明", "hand.raised", "书籍、模板、任务及日志保存在本机。主动分享时由系统接收端处理。")
+        }.bookPage("权限与说明")
+    }
+    private func explanation(_ name: String, _ icon: String, _ text: String) -> some View {
+        NavigationLink {
+            ScrollView { Text(text).frame(maxWidth: .infinity, alignment: .leading).padding() }.bookPage(name)
+        } label: { SettingsRow(name: name, image: icon) }
+    }
 }
 struct ActivityLogView:View {
     let model:Workspace
@@ -211,9 +235,18 @@ struct ActivityLogView:View {
     }
     func export(){do{model.log("生成日志分享文件");let dir=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true);try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true);let url=dir.appendingPathComponent("BookCraft-log.txt");try Data(model.logText.utf8).write(to:url,options:.withoutOverwriting);exported=url}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}
 }
-struct AboutSettings:View {
-    let model:Workspace
-    var body:some View{List{NavigationLink{ActivityLogView(model:model)}label:{MenuRow("日志","doc.text.magnifyingglass")};LabeledContent("版本",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.0.6");LabeledContent("构建",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "106");Link("项目仓库",destination:URL(string:"https://github.com/Darkspace-As/bookcraft")!)}.bookPage("关于书匠")}
+struct AboutSettings: View {
+    let model: Workspace
+    var body: some View {
+        List {
+            NavigationLink { ActivityLogView(model:model) } label: { SettingsRow(name:"日志", image:"doc.text.magnifyingglass") }
+            SettingsRow(name:"版本", image:"tag", value: Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "—")
+            SettingsRow(name:"构建", image:"hammer", value: Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "—")
+            Link(destination: URL(string:"https://github.com/Darkspace-As/bookcraft")!) {
+                SettingsRow(name:"项目仓库", image:"chevron.left.forwardslash.chevron.right", external:true)
+            }.buttonStyle(.plain).accessibilityLabel("项目仓库").accessibilityHint("在浏览器中打开 GitHub")
+        }.bookPage("关于书匠")
+    }
 }
 struct UsageGuideView:View{
     var body:some View{List{

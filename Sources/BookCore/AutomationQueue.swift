@@ -172,7 +172,6 @@ public actor AutomationQueue {
         if let covers=options.matchedCovers{
             guard covers.count<=50,covers.values.reduce(0,{$0+$1.count})<=16*1024*1024,covers.values.allSatisfy(FrontPageRenderer.acceptsImage) else{throw BookError.limit("matched covers")}
         }
-        if template?.recipe.design?.fontData != nil && !options.confirmFont { throw BookError.invalid("confirm font rights") }
         let id=UUID(), base=folder(id);try fm.createDirectory(at:base,withIntermediateDirectories:true)
         var b=AutomationBatch(id:id,created:Date(),template:template,options:options,jobs:[]); var total=0
         do {
@@ -301,8 +300,8 @@ public actor AutomationQueue {
                     recipe.design?.coverImage=draft.design?.coverImage;recipe.design?.savedCoverComposition=nil
                     selected=TemplateRevision(id:template.id,revision:template.revision,name:template.name,kind:template.kind,recipe:recipe,created:template.created)
                 }
-                let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.warnings+(applied.report?.warnings ?? [])
-            } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
+                let applied=try TemplateEngine.prepare(selected,for:draft,store:store);d=applied.draft;j.report=applied.report;j.warnings=applied.warnings+(applied.report?.warnings ?? [])
+            }
             // A batch recipe uses the identical preview/staging path as single-book refinement.
             // Do not save/checkpoint the frozen input or mutate the user's project.
             if let recipe = options.refinement {

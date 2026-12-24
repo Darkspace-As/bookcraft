@@ -72,6 +72,24 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  ui-journeys:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ inputs.intel && 'macos-15-intel' || 'macos-15' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash Scripts/select-native-sdk.sh
+      - name: Exercise native controls and capture screenshots
+        env:
+          BOOKCRAFT_UI_CAPTURE_DIR: ${{ runner.temp }}/bookcraft-journeys
+        run: bash Scripts/verify-ui.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BookCraft-journeys
+          path: ${{ runner.temp }}/bookcraft-journeys/
+          if-no-files-found: error
+
   publish-candidate:
     if: >-
       github.event_name == 'push' && startsWith(github.event.head_commit.message, 'release: BookCraft v1.0.7-rc.3')

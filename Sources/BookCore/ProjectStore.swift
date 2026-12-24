@@ -641,7 +641,6 @@ extension ProjectStore{
             try compare("扉页",current.design?.frontPages,old.design?.frontPages,"\((current.design?.frontPages?.count ?? 0)) 页","\((old.design?.frontPages?.count ?? 0)) 页")
             try compare("封面",current.design?.coverImage,old.design?.coverImage,current.design?.coverImage==nil ? "原封面":"自定义",old.design?.coverImage==nil ? "原封面":"自定义")
             try compare("字体",current.design?.fontData,old.design?.fontData)
-            try compare("字体授权",current.design?.fontEmbeddingAuthorized,old.design?.fontEmbeddingAuthorized)
             try compare("信息页",current.design?.infoPage,old.design?.infoPage)
             try compare("书评页",current.design?.reviewPage,old.design?.reviewPage)
             try compare("自定义页",current.design?.customPages,old.design?.customPages)

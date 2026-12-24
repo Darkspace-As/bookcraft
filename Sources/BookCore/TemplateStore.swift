@@ -115,8 +115,7 @@ public enum TemplateEngine {
             r.plan=nil
             warnings.append("此书为 EPUB，已跳过仅适用于 TXT 的文本整理，其他模板配置继续应用。")
         }
-        if r.design?.fontData != nil && !confirmFont { throw BookError.invalid("confirm font embedding rights") }
-        if r.design?.fontData != nil { r.design?.fontEmbeddingAuthorized=true }
+        try EmbeddedFont.validate(r.design)
         var base=d;base.editorHistory=nil;base.plan=nil
         if d.format=="epub" {base=d}
         let report=try r.plan.map { try store.previewPlan(base,plan:$0).report }
@@ -175,8 +174,7 @@ public struct TemplateStore: Sendable {
     public func importArchive(_ data:Data,confirmFont:Bool=false) throws -> TemplateRevision {
         guard data.count<=Self.limit else { throw BookError.limit("template import") }
         let a=try JSONDecoder().decode(TemplateArchive.self,from:data);guard a.schemaVersion==1 else { throw BookError.unsupported("template schema") }
-        var r=a.template.recipe
-        if r.design?.fontData != nil { guard confirmFont else {throw BookError.invalid("confirm imported font embedding rights")};r.design?.fontEmbeddingAuthorized=true }
+        let r=a.template.recipe
         return try save(name:a.template.name,kind:a.template.kind,recipe:r)
     }
 }

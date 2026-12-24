@@ -44,7 +44,7 @@ public enum PreviewRenderer {
         var typography=design?.typography ?? Typography()
         var embedded:String?=nil
         if typography.font == .embedded || typography.headingFont == .embedded || (typography.font == nil && design?.fontData != nil) {
-            if design?.fontEmbeddingAuthorized==true,let data=design?.fontData,data.count<=4*1024*1024,data.count>=12 {
+            if let data=design?.fontData, (try? EmbeddedFont.check(data)) != nil {
                 let media=data.starts(with:[0,1,0,0]) ? "font/ttf" : data.starts(with:Data("OTTO".utf8)) ? "font/otf" : data.starts(with:Data("wOF2".utf8)) ? "font/woff2" : nil
                 if let media {embedded="data:\(media);base64,\(data.base64EncodedString())";if typography.font==nil{typography.font = .embedded}}
             }

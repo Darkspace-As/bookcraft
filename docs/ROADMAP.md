@@ -143,3 +143,7 @@
 [第十轮应用提交 7728342](https://github.com/Darkspace-As/bookcraft/commit/77283425f2af6421623bd06f822651a5193d09f5) 在 Swift 6.1.2 Linux 和 Apple Swift 6.2.4 上均通过 158 项 XCTest。Xcode 26.3 和 iOS 26.2 SDK 的 Debug 模拟器构建成功。已复验进程中断、TXT 与 EPUB 的完整编辑和导出、11 份 EPUBCheck 样本。见 [验收与测量](V1.1_ACCEPTANCE.md)。小屏、动态字体、键盘、VoiceOver、真实阅读器和 iOS 后台终止仍待实测。
 
 [ARM64](https://github.com/Darkspace-As/bookcraft/actions/runs/51596408721) 和 [Intel](https://github.com/Darkspace-As/bookcraft/actions/runs/51598387936) 在重试未分配执行器的作业后均通过四项手动验证，包括 Release 模拟器冒烟及无签名设备构建。发布作业跳过。10 万行未编辑 TXT 的新进程重开实测中，Linux 进程驻留内存峰值从约 206 MiB 降至 24 MiB，首次导入仍约 195 MiB。优先为分块导入建立等价性和内存基准。
+
+## 成书体验 M1–M5
+
+M1 已实现设置行、字体兼容、八个场景及共享选择入口。M2 接续完整模板、来源信息页和分级预览。M3 为外部 AI 声明配置。M4 和 M5 分别验证首个在线补全流程和各来源。构建 108 集中验证 M1 与 M2。

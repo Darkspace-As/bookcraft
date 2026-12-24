@@ -3,9 +3,18 @@ import Foundation
 /// Conservative, user-selected repairs. No rule removes suspected advertisements automatically.
 public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable {
     case trailingWhitespace, extraBlankLines, zeroWidthSpace, joinWrappedLines
+    case downloadHints, proseClean, proseJoin, simplify, traditionalize, outline, epubAudit, illustrationAudit
 
     public var title: String {
         switch self {
+        case .downloadHints: "清除独立下载与翻页提示"
+        case .proseClean: "净化正文空白与零宽空格"
+        case .proseJoin: "保留诗节和列表并合并断行"
+        case .outline: "识别章节与分卷目录"
+        case .simplify: "繁体转简体"
+        case .traditionalize: "简体转繁体"
+        case .epubAudit: "检查 EPUB 资源与链接"
+        case .illustrationAudit: "核对插图、注释与回链"
         case .trailingWhitespace: "清除行尾空白"
         case .extraBlankLines: "压缩连续空行"
         case .zeroWidthSpace: "移除零宽空格"
@@ -14,14 +23,14 @@ public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable 
     }
 
     public func supports(_ format: BookFormat) -> Bool {
-        format == .txt || self == .zeroWidthSpace
+        isAudit ? format == .epub : (format == .txt || self == .zeroWidthSpace)
     }
 
     var operation: EditorOperation {
         switch self {
         case .trailingWhitespace: .refineProtectedWhitespace
-        case .extraBlankLines, .joinWrappedLines: .refineText(self)
         case .zeroWidthSpace: .refineLiteral(ReplaceRule("\u{200B}", ""))
+        default: .refineText(self)
         }
     }
 }
@@ -132,7 +141,7 @@ enum SmartRefinement {
     private static let notices = ["请记住本站域名", "請記住本站域名", "手机用户请浏览", "手機用戶請瀏覽", "本章未完，点击下一页", "本章未完，點擊下一頁", "最新网址", "最新網址"]
 
     static func isNotice(_ text: String) -> Bool {
-        notices.contains { text.contains($0) }
+        SceneText.notices.contains(text.trimmingCharacters(in:.whitespaces)) || notices.contains { text.contains($0) }
     }
 
     /// Fixed, linear TXT rules are independent of generic regex size and line limits.
@@ -140,6 +149,9 @@ enum SmartRefinement {
         switch operation {
         case let .replaceText(rule), let .refineLiteral(rule): return try TextTransform.replacement(rule, in: text)
         case let .refineText(preset):
+            if [.proseClean,.downloadHints,.proseJoin,.simplify,.traditionalize].contains(preset) {
+                return try SceneText.transform(preset,text)
+            }
             if preset == .joinWrappedLines { return try TextQualityHints.joinWrapped(text) }
             guard preset == .trailingWhitespace || preset == .extraBlankLines else {
                 throw BookError.invalid("TXT refinement operation")
@@ -359,29 +371,42 @@ extension ProjectStore {
 
     public func previewRefinement(_ draft: ProjectDraft, presets: [RefinementPreset], literal: ReplaceRule? = nil) throws -> RefinementPreview {
         guard let format = BookFormat(rawValue: draft.format),
-              Set(presets).count == presets.count,
+              Set(presets).count == presets.count, !(presets.contains(.simplify) && presets.contains(.traditionalize)),
               presets.allSatisfy({ $0.supports(format) }) else { throw BookError.invalid("refinement presets") }
         // Canonical order keeps previews reproducible regardless of toggle order.
-        var named = RefinementPreset.allCases.filter { presets.contains($0) }.map { ($0.title, $0.operation) }
+        var named = RefinementPreset.allCases.filter { presets.contains($0) && !$0.isAudit && $0 != .outline }.map { ($0.title, $0.operation) }
         if let literal {
             try RefinementRecipe.validateLiteral(literal)
             named.append(("自定义文字替换", EditorOperation.refineLiteral(literal)))
         }
-        guard !named.isEmpty else { throw BookError.invalid("empty refinement") }
+        guard !presets.isEmpty || literal != nil else { throw BookError.invalid("empty refinement") }
         let original = try book(draft)
         var counts = Array(repeating: 0, count: named.count)
         var examples: [RefinementExample] = []
-        var changed = 0
+        var changed = 0, singleText: String?
         try ProfessionalEditor.visitRefinementText(original) { title, text in
             try Task.checkCancellation()
             var result = text
             for i in named.indices {
-                let (next, count) = try format == .txt
-                    ? RefinementProtection.transformTXT(named[i].1, in: result)
-                    : SmartRefinement.transform(named[i].1, in: result)
+                let next: String, count: Int
+                if case .refineText(.downloadHints) = named[i].1 {
+                    var removed: [String] = []
+                    (next,count) = try SceneText.transform(.downloadHints,result) { n, line in
+                        if removed.count < 20 { removed.append("第 \(n+1) 行 · " + line) }
+                    }
+                    if count > 0 && examples.count < 20 {
+                        examples.append(.init(id:examples.count,title:title+" · 仅独立提示行",
+                            before:removed.joined(separator:"\n"),after:"删除 \(count) 处，最多列出前 20 处"))
+                    }
+                } else {
+                    (next,count) = try format == .txt
+                        ? RefinementProtection.transformTXT(named[i].1, in: result)
+                        : SmartRefinement.transform(named[i].1, in: result)
+                }
                 counts[i] += count
                 result = next
             }
+            if original.chapters.count == 1 { singleText = result }
             if result != text {
                 changed += 1
                 if examples.count < 20 {
@@ -392,9 +417,35 @@ extension ProjectStore {
         }
         // Use the existing validated edit path (including EPUB structure/link protection).
         // Do not stage zero-match rules or write anything during preview.
-        let operations = named.indices.filter { counts[$0] > 0 }.map { named[$0].1 }
+        var operations = named.indices.filter { counts[$0] > 0 }.map { named[$0].1 }
+        var summaries = named.indices.map { RefinementRuleResult(id: $0, title: named[$0].0, matches: counts[$0]) }
+        func summarize(_ label:String, _ value:Int) {
+            summaries.append(.init(id:summaries.count,title:label,matches:value))
+        }
+        if presets.contains(.outline) {
+            if original.chapters.count == 1, original.chapters[0].volume == nil, let text = singleText {
+                let c = original.chapters[0]
+                let chapters = try SceneText.outline(.init(title:c.title,text:text))
+                if chapters.count > 1 || chapters.first?.title != c.title || chapters.first?.volume != nil {
+                    operations.append(.refineOutline(count:chapters.count))
+                    changed = max(1,changed)
+                    examples.append(.init(id:examples.count,title:"目录 · 正文不变",before:c.title,
+                        after:chapters.prefix(10).map(\.title).joined(separator:"\n")))
+                    summarize("生成目录条目",chapters.count)
+                } else { summarize("未发现新的章节边界",0) }
+            } else { summarize("保留已有章节",original.chapters.count) }
+        }
+        if presets.contains(where:\.isAudit) {
+            let graph = try PublicationGraph.inspect(original)
+            summarize("资源或链接错误",graph.errorCount)
+            summarize("需检查的提示",graph.warningCount)
+            if presets.contains(.illustrationAudit) {
+                summarize("图片引用",graph.edges.filter { $0.kind == .image }.count)
+                summarize("注释引用",graph.edges.filter { $0.kind == .noteReference }.count)
+                summarize("返回链接",graph.edges.filter { $0.kind == .backlink }.count)
+            }
+        }
         let candidate = changed > 0 ? try stageRefinement(draft, on: original, operations: operations) : nil
-        let summaries = named.indices.map { RefinementRuleResult(id: $0, title: named[$0].0, matches: counts[$0]) }
         return RefinementPreview(rules: summaries, changedUnits: changed, examples: examples,
                                  isEPUB: format == .epub, baseDigest: try SmartRefinement.digest(draft), candidate: candidate)
     }

@@ -12,6 +12,7 @@ public enum EditorOperation: Codable, Sendable {
     case replaceLines(chapter:Int,start:Int,count:Int,text:String)
     case replaceText(ReplaceRule)
     case refineText(RefinementPreset)
+    case refineOutline(count:Int)
     case refineProtectedWhitespace
     case refineNotices([RefinementNoticeEdit])
     case refineProtectedNotices([RefinementNoticeEdit])
@@ -23,7 +24,7 @@ public enum EditorOperation: Codable, Sendable {
     case addImage(chapter:Int,name:String,data:Data,alt:String)
     case renameImage(path:String,name:String)
     case deleteImage(path:String)
-    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText,.refineProtectedWhitespace:"智能精修";case .refineNotices,.refineProtectedNotices:"逐处清理网页残留";case .refineLiteral:"正文安全替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
+    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineOutline,.refineText,.refineProtectedWhitespace:"智能精修";case .refineNotices,.refineProtectedNotices:"逐处清理网页残留";case .refineLiteral:"正文安全替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -59,6 +60,9 @@ extension EditorHistory{
             try Task.checkCancellation()
             let next=ChapterIdentity(id:"edit:"+ids[i].uuidString,index:0)
             switch operations[i]{
+            case let .refineOutline(count):
+                guard rows.count == 1, count > 0, count < ZIP.countLimit-8 else { throw BookError.invalid("outline identity") }
+                for j in 1..<count { rows.append(.init(id:next.id+":\(j)",index:j)) }
             case .appendChapter:rows.append(next)
             case let .split(chapter,_,_),let .epubSplit(chapter,_,_):
                 guard rows.indices.contains(chapter)else{throw BookError.invalid("split identity")};rows.insert(next,at:chapter+1)
@@ -158,6 +162,10 @@ public enum ProfessionalEditor {
                 try check(i);let c=chapters[i];var lines=c.text.components(separatedBy:"\n")
                 guard start>=0,count>0,count<=200,start<lines.count,count<=lines.count-start,text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.invalid("line block")}
                 lines.replaceSubrange(start..<start+count,with:text.components(separatedBy:"\n"));chapters[i]=Chapter(title:c.title,text:lines.joined(separator:"\n"),volume:c.volume)
+            case let .refineOutline(count):
+                guard chapters.count == 1, chapters[0].volume == nil else { throw BookError.conflict }
+                chapters = try SceneText.outline(chapters[0])
+                guard chapters.count == count else { throw BookError.conflict }
             case let .refineNotices(edits):
                 chapters = try NoticeRefinement.applyTXT(edits, chapters: chapters)
             case let .refineProtectedNotices(edits):

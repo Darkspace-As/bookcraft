@@ -408,8 +408,8 @@ public enum DesignEngine {
             return target
         }
         var embedded:String?=nil
+        try EmbeddedFont.validate(design)
         if let data=design.fontData {
-            guard design.fontEmbeddingAuthorized==true else { throw BookError.invalid("font embedding permission") }
             let (ext,media)=try font(data), name="font."+ext; _=try add(name,data,media,prefix+"-font"); embedded=name
         }
         var typography=design.typography ?? Typography(); if design.fontData != nil && typography.font==nil { typography.font = .embedded }
