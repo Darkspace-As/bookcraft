@@ -263,11 +263,16 @@ struct CoverView:View {
     @Environment(Workspace.self) private var model
     @Binding var design:BookDesign
     var originalCover:Data?=nil
+    var title: String = ""
+    var author: String = ""
     @State private var photo:PhotosPickerItem?
     var body:some View{List{
         if let data=design.coverImage ?? originalCover,let image=UIImage(data:data){
             Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)
             NavigationLink{CoverCropStudio(design:$design,source:data)}label:{PrimaryMenuRow("裁切与旋转","crop.rotate","调整封面比例及构图",expanded:true)}
+        }
+        Section {
+            NavigationLink { CoverCompositionStudio(design: $design, source: design.coverImage ?? originalCover, title: title, author: author) } label: { PrimaryMenuRow("图文封面设计", "square.on.square", "背景、书名及文字图层", expanded: true) }
         }
         Section{
             PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo.on.rectangle")}
@@ -634,7 +639,7 @@ private struct ProjectCoverStudio: View {
     let draft: ProjectDraft
     @State private var original: Data?
     var body: some View {
-        CoverView(design: $design, originalCover: original)
+        CoverView(design: $design, originalCover: original, title: draft.title, author: draft.author)
             .task {
                 var d = draft; d.design?.coverImage = nil
                 let snapshot = d
@@ -783,5 +788,271 @@ private struct CoverCropStudio: View {
             if let bytes = result.jpegData(compressionQuality: quality), FrontPageRenderer.acceptsImage(bytes) { return bytes }
         }
         throw BookError.limit("cover output")
+    }
+}
+
+
+// MARK: - Layered cover composition
+
+private struct CoverCompositionStudio: View {
+    @Binding var design: BookDesign
+    let source: Data?
+    let initial: CoverCanvas
+    @State private var canvas: CoverCanvas
+    @State private var selected: UUID?
+    @State private var photo: UIImage?
+    @State private var photoReady = false
+    @State private var image: UIImage?
+    @State private var renderedCanvas: CoverCanvas?
+    @State private var output: Data?
+    @State private var failed = false
+    @State private var confirming = false
+    @State private var applied = false
+    @Environment(\.dismiss) private var dismiss
+
+    init(design: Binding<BookDesign>, source: Data?, title: String, author: String) {
+        _design = design; self.source = source
+        let value = CoverCanvas(title: title, author: author, usesPhoto: source != nil)
+        initial = value; _canvas = State(initialValue: value)
+        _selected = State(initialValue: value.layers.first?.id)
+    }
+
+    private var selectedIndex: Int? { canvas.layers.firstIndex(where: { $0.id == selected }) }
+    private var changed: Bool { canvas != initial }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                let ratio = CGFloat(canvas.ratio.ratio)
+                let width = min(geometry.size.width, geometry.size.height * ratio)
+                let height = width / ratio
+                VStack {
+                    if let image {
+                        Image(uiImage: image).resizable().scaledToFit()
+                            .accessibilityLabel("封面成品预览")
+                    } else if failed {
+                        ContentUnavailableView("当前文字或图片无法排版", systemImage: "photo.badge.exclamationmark")
+                    } else { ProgressView("生成封面") }
+                }
+                .frame(width: width, height: height)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 5).onEnded { value in
+                    guard let selected, width > 0, height > 0 else { return }
+                    try? canvas.translate(selected, dx: Double(value.translation.width / width), dy: Double(value.translation.height / height))
+                })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(height: 250).padding(.vertical, 8)
+            List {
+                Section("背景") {
+                    Picker("封面比例", selection: $canvas.ratio) {
+                        ForEach(CoverCanvasRatio.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    Picker("底色", selection: $canvas.background) {
+                        ForEach(CoverCanvasColor.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    if photo != nil {
+                        Toggle("使用当前封面图片", isOn: $canvas.usesPhoto)
+                        if canvas.usesPhoto {
+                            LabeledContent("遮罩", value: "\(Int(canvas.shade * 100))%")
+                            Slider(value: $canvas.shade, in: 0...0.85, step: 0.05).accessibilityLabel("图片遮罩")
+                        }
+                    }
+                }
+                Section("文字图层（\(canvas.layers.count)/\(CoverCanvas.layerLimit)）") {
+                    ForEach(canvas.layers) { layer in
+                        Button { selected = layer.id } label: {
+                            HStack {
+                                Image(systemName: layer.visible ? "textformat" : "eye.slash").foregroundStyle(.secondary)
+                                Text(layer.text).lineLimit(1).foregroundStyle(.primary)
+                                Spacer()
+                                if selected == layer.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
+                            }
+                        }.buttonStyle(.plain)
+                    }.onDelete { offsets in
+                        canvas.layers.remove(atOffsets: offsets)
+                        if selectedIndex == nil { selected = canvas.layers.last?.id }
+                    }
+                    if let index = selectedIndex {
+                        NavigationLink {
+                            CoverLayerForm(layer: layerBinding(canvas.layers[index].id, fallback: canvas.layers[index]))
+                        } label: { MenuRow("编辑所选图层", "slider.horizontal.3") }
+                        HStack {
+                            Button("向后", systemImage: "chevron.down") { move(-1) }.disabled(index == 0)
+                            Spacer()
+                            Button("向前", systemImage: "chevron.up") { move(1) }.disabled(index + 1 >= canvas.layers.count)
+                        }.buttonStyle(.borderless)
+                        Button("复制所选图层", systemImage: "plus.square.on.square") {
+                            guard canvas.layers.count < CoverCanvas.layerLimit else { return }
+                            let copy = canvas.layers[index].duplicated()
+                            canvas.layers.insert(copy, at: index + 1); selected = copy.id
+                        }.disabled(canvas.layers.count >= CoverCanvas.layerLimit)
+                    }
+                    Button("添加文字", systemImage: "plus") {
+                        guard canvas.layers.count < CoverCanvas.layerLimit else { return }
+                        let layer = CoverTextLayer(text: "自定义文字")
+                        canvas.layers.append(layer); selected = layer.id
+                    }.disabled(canvas.layers.count >= CoverCanvas.layerLimit)
+                }
+                Section {
+                    Button("重置画布") {
+                        canvas = initial
+                        if photo == nil { canvas.usesPhoto = false }
+                        selected = canvas.layers.first?.id
+                    }.disabled(!changed)
+                    if failed { Text("请检查文字长度、图层大小及字号。").font(.caption).foregroundStyle(.secondary) }
+                }
+            }
+        }.bookPage("图文封面")
+            .guardUnapplied(changed && !applied)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("应用") { confirming = true }
+                        .disabled(output == nil || renderedCanvas != canvas || !photoReady)
+                }
+            }
+            .task {
+                if let source { photo = try? CoverCompositionRenderer.thumbnail(source) }
+                if photo == nil { canvas.usesPhoto = false }
+                photoReady = true
+            }
+            .task(id: RenderKey(canvas: canvas, ready: photoReady)) {
+                guard photoReady else { return }
+                let snapshot = canvas
+                renderedCanvas = nil; failed = false
+                do {
+                    try await Task.sleep(for: .milliseconds(180))
+                    let result = try CoverCompositionRenderer.render(snapshot, photo: photo)
+                    guard !Task.isCancelled, canvas == snapshot else { return }
+                    image = UIImage(data: result); output = result; renderedCanvas = snapshot
+                } catch {
+                    if !Task.isCancelled { image = nil; output = nil; failed = true }
+                }
+            }
+            .confirmationDialog("生成并使用这张封面？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("应用封面") {
+                    guard let output, renderedCanvas == canvas else { return }
+                    design.coverImage = output; applied = true; dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("图层将合成为 JPEG 图片；原书不受影响。")
+            }
+    }
+
+    private struct RenderKey: Hashable { let canvas: CoverCanvas; let ready: Bool }
+
+    private func layerBinding(_ id: UUID, fallback: CoverTextLayer) -> Binding<CoverTextLayer> {
+        Binding(get: { canvas.layers.first(where: { $0.id == id }) ?? fallback },
+                set: { value in if let index = canvas.layers.firstIndex(where: { $0.id == id }) { canvas.layers[index] = value } })
+    }
+
+    private func move(_ delta: Int) {
+        guard let index = selectedIndex, canvas.layers.indices.contains(index + delta) else { return }
+        canvas.layers.swapAt(index, index + delta)
+    }
+}
+
+private struct CoverLayerForm: View {
+    @Binding var layer: CoverTextLayer
+
+    var body: some View {
+        Form {
+            Section("文字") {
+                TextField("文字", text: $layer.text, axis: .vertical).lineLimit(2...6)
+                Toggle("显示", isOn: $layer.visible)
+                Picker("颜色", selection: $layer.color) {
+                    ForEach(CoverCanvasColor.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                Toggle("加粗", isOn: $layer.bold)
+                Toggle("衬线字体", isOn: $layer.serif)
+                Picker("对齐", selection: $layer.alignment) {
+                    ForEach(CoverTextAlignment.allCases, id: \.self) { Text($0.label).tag($0) }
+                }.pickerStyle(.segmented)
+                LabeledContent("字号", value: "\(Int(layer.fontScale * 1000))")
+                Slider(value: $layer.fontScale, in: 0.025...0.16, step: 0.005).accessibilityLabel("相对字号")
+            }
+            Section("位置和尺寸") {
+                Text("水平位置").font(.caption)
+                Slider(value: $layer.horizontal, in: 0...1).accessibilityLabel("水平位置")
+                Text("垂直位置").font(.caption)
+                Slider(value: $layer.vertical, in: 0...1).accessibilityLabel("垂直位置")
+                Text("文字框宽度").font(.caption)
+                Slider(value: $layer.width, in: 0.15...1).accessibilityLabel("文字框宽度")
+                Text("文字框高度").font(.caption)
+                Slider(value: $layer.height, in: 0.06...0.8).accessibilityLabel("文字框高度")
+            }
+        }.bookPage("编辑文字图层")
+    }
+}
+
+@MainActor private enum CoverCompositionRenderer {
+    static func thumbnail(_ data: Data) throws -> UIImage {
+        guard data.count <= 32 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
+              let w = props[kCGImagePropertyPixelWidth] as? NSNumber, let h = props[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.doubleValue > 0, h.doubleValue > 0, w.doubleValue * h.doubleValue <= 80_000_000,
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1800
+              ] as CFDictionary) else { throw BookError.invalid("cover composition image") }
+        return UIImage(cgImage: image)
+    }
+
+    static func render(_ canvas: CoverCanvas, photo: UIImage?) throws -> Data {
+        try canvas.validate()
+        let size = CGSize(width: (1800 * canvas.ratio.ratio).rounded(), height: 1800)
+        let bounds = CGRect(origin: .zero, size: size)
+        if canvas.usesPhoto && photo == nil { throw BookError.invalid("missing cover photo") }
+        // Prepare text layouts before drawing: no clipping or silently truncated text.
+        let layouts = try canvas.layers.filter(\.visible).map { layer -> (NSAttributedString, CGRect) in
+            let normalized = try layer.rectangle()
+            let rect = CGRect(x: CGFloat(normalized.x) * size.width, y: CGFloat(normalized.y) * size.height,
+                              width: CGFloat(normalized.width) * size.width, height: CGFloat(normalized.height) * size.height)
+            let inset = rect.insetBy(dx: 4, dy: 4)
+            let paragraph = NSMutableParagraphStyle()
+            switch layer.alignment { case .left: paragraph.alignment = .left; case .center: paragraph.alignment = .center; case .right: paragraph.alignment = .right }
+            paragraph.lineBreakMode = .byCharWrapping
+            let weight: UIFont.Weight = layer.bold ? .bold : .regular
+            var points = size.width * CGFloat(layer.fontScale)
+            let options: NSStringDrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+            while points >= 12 {
+                let base = UIFont.systemFont(ofSize: points, weight: weight)
+                let font = layer.serif ? UIFont(descriptor: base.fontDescriptor.withDesign(.serif) ?? base.fontDescriptor, size: points) : base
+                let text = NSAttributedString(string: layer.text, attributes: [.font: font, .foregroundColor: color(layer.color), .paragraphStyle: paragraph])
+                let measured = text.boundingRect(with: CGSize(width: inset.width, height: .greatestFiniteMagnitude), options: options, context: nil)
+                if measured.height.rounded(.up) <= inset.height && measured.width.rounded(.up) <= inset.width + 1 {
+                    return (text, CGRect(x: inset.minX, y: inset.midY - measured.height / 2, width: inset.width, height: measured.height.rounded(.up) + 1))
+                }
+                points *= 0.9
+            }
+            throw BookError.invalid("cover text does not fit")
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1; format.opaque = true
+        let raster = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            color(canvas.background).setFill(); context.fill(bounds)
+            if canvas.usesPhoto, let photo {
+                let scale = max(size.width / photo.size.width, size.height / photo.size.height)
+                let w = photo.size.width * scale, h = photo.size.height * scale
+                photo.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
+                UIColor.black.withAlphaComponent(CGFloat(canvas.shade)).setFill(); context.fill(bounds)
+            }
+            for (text, rect) in layouts {
+                text.draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+            }
+        }
+        for quality: CGFloat in [0.9, 0.8, 0.68, 0.55] {
+            if let data = raster.jpegData(compressionQuality: quality), FrontPageRenderer.acceptsImage(data) { return data }
+        }
+        throw BookError.limit("cover composition output")
+    }
+
+    private static func color(_ value: CoverCanvasColor) -> UIColor {
+        let n = value.rgb
+        return UIColor(red: CGFloat((n >> 16) & 255) / 255, green: CGFloat((n >> 8) & 255) / 255,
+                       blue: CGFloat(n & 255) / 255, alpha: 1)
     }
 }
