@@ -131,9 +131,25 @@ private struct PreviewFurniture:View {
 }
 struct SafePreview:UIViewRepresentable {
     let html:String;let navigate:(URL)->Void
+    var onThumbnailLoad:((Bool)->Void)? = nil
+    // Only bundled sample jackets share this ephemeral store. User books stay isolated.
+    @MainActor private static let galleryData = WKWebsiteDataStore.nonPersistent()
     final class Coordinator:NSObject,WKNavigationDelegate {
         var navigate:(URL)->Void
         var loadedHTML:String?
+        var thumbnailResult:((Bool)->Void)?
+        func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
+            thumbnailResult?(true)
+        }
+        func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
+            thumbnailResult?(false)
+        }
+        func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
+            thumbnailResult?(false)
+        }
+        func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
+            thumbnailResult?(false)
+        }
         init(navigate:@escaping (URL)->Void){self.navigate=navigate}
         func webView(_ webView:WKWebView,decidePolicyFor navigationAction:WKNavigationAction,decisionHandler:@escaping (WKNavigationActionPolicy)->Void) {
             let url=navigationAction.request.url
@@ -144,14 +160,18 @@ struct SafePreview:UIViewRepresentable {
     }
     func makeCoordinator()->Coordinator {Coordinator(navigate:navigate)}
     func makeUIView(context:Context)->WKWebView {
-        let config=WKWebViewConfiguration();config.websiteDataStore = .nonPersistent();config.defaultWebpagePreferences.allowsContentJavaScript=false
+        let config=WKWebViewConfiguration()
+        config.websiteDataStore = onThumbnailLoad == nil ? .nonPersistent() : Self.galleryData
+        config.defaultWebpagePreferences.allowsContentJavaScript=false
         let web=WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate=context.coordinator
+        if onThumbnailLoad != nil {web.scrollView.isScrollEnabled=false}
         return web
     }
     func updateUIView(_ web:WKWebView,context:Context) {
         let coordinator=context.coordinator
         coordinator.navigate=navigate
+        coordinator.thumbnailResult=onThumbnailLoad
         guard coordinator.loadedHTML != html else{return}
         coordinator.loadedHTML=html
         web.loadHTMLString(html,baseURL:nil)

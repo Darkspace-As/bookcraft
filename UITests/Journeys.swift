@@ -29,11 +29,18 @@ final class Journeys: XCTestCase {
             let content=app.webViews.staticTexts.firstMatch
             XCTAssertTrue(content.waitForExistence(timeout:35),"Empty rendered page: "+name)
         }
-        sleep(name=="gallery" ? 8:2)
+        sleep(2)
         let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         item.name = name
         item.lifetime = .keepAlways
         add(item)
+    }
+
+    @MainActor private func waitForCovers(_ ids:[String],in app:XCUIApplication) {
+        for id in ids {
+            let ready=app.descendants(matching:.any).matching(identifier:"edition-"+id).firstMatch
+            XCTAssertTrue(ready.waitForExistence(timeout:55),"Cover not rendered: "+id)
+        }
     }
 
     @MainActor func testSettings() {
@@ -56,6 +63,10 @@ final class Journeys: XCTestCase {
         let app=launch("illustrated-project")
         tap("应用模板",in:app)
         tap("用本书预览整书风格",in:app)
+        XCTAssertTrue(app.navigationBars["整书风格库"].waitForExistence(timeout:25))
+        app.swipeUp()
+        waitForCovers(["large","paper","notes"],in:app)
+        capture("gallery-more",app)
         tap("edition-notes",in:app)
         tap("原样",in:app)
         let read=app.descendants(matching:.any).matching(identifier:"read-proof").firstMatch
@@ -114,6 +125,7 @@ final class Journeys: XCTestCase {
         let app=launch()
         tap("模板",in:app)
         tap("整书风格库",in:app)
+        waitForCovers(["serial","song","modern","large"],in:app)
         capture("gallery",app)
         tap("edition-serial",in:app)
         let read=app.descendants(matching:.any).matching(identifier:"read-proof").firstMatch

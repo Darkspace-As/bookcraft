@@ -190,25 +190,48 @@ struct EditionGallery:View {
         List {
             Section("用原创样书或本书查看成品"){
                 ForEach(Edition.allCases,id:\.self){edition in
-                    NavigationLink{
-                        EditionBrowser(model:model,initial:edition,project:project,dirty:dirty)
-                    }label:{
-                        HStack(spacing:16){
-                            if let html=try? BookShowcase.thumbnail(edition) {
-                                SafePreview(html:html,navigate:{_ in}).frame(width:92,height:121)
-                                    .clipShape(RoundedRectangle(cornerRadius:6))
-                                    .allowsHitTesting(false).accessibilityHidden(true)
-                            }
-                            VStack(alignment:.leading,spacing:6){
-                                Text(edition.title).font(.headline)
-                                Text(description(edition)).font(.subheadline).foregroundStyle(.secondary)
-                            }
-                        }.padding(.vertical,4)
-                    }.accessibilityIdentifier("edition-"+edition.rawValue)
+                    EditionRow(edition:edition,model:model,project:project,dirty:dirty)
                 }
             }
         }.bookPage("整书风格库")
     }
+}
+
+private struct EditionRow:View {
+    let edition:Edition
+    let model:Workspace
+    let project:Binding<ProjectDraft>?
+    let dirty:Binding<Bool>?
+    @State private var loaded:Bool?
+
+    var body:some View {
+        NavigationLink {
+            EditionBrowser(model:model,initial:edition,project:project,dirty:dirty)
+        } label: {
+            HStack(spacing:16) {
+                ZStack {
+                    if let html=try? BookShowcase.thumbnail(edition),loaded != false {
+                        SafePreview(html:html,navigate:{_ in},onThumbnailLoad:{loaded=$0})
+                        if loaded == nil {ProgressView().tint(Color.secondary)}
+                    } else {
+                        Image(systemName:"book.closed").foregroundStyle(.secondary)
+                    }
+                }
+                .frame(width:92,height:121)
+                .clipShape(RoundedRectangle(cornerRadius:6))
+                .allowsHitTesting(false).accessibilityHidden(true)
+                VStack(alignment:.leading,spacing:6) {
+                    Text(edition.title).font(.headline)
+                    Text(description(edition)).font(.subheadline).foregroundStyle(.secondary)
+                    if loaded == false {
+                        Text("缩略图未载入，轻点可查看成品").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }.padding(.vertical,4)
+        }
+        .accessibilityIdentifier("edition-"+edition.rawValue+(loaded == true ? "" : "-pending"))
+    }
+
     private func description(_ e:Edition)->String {
         switch e {
         case .serial:"分明的章号与舒展段距"
