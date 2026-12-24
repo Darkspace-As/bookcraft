@@ -46,6 +46,7 @@ struct AutomationSetup:View{
     let model:Workspace
     let single:Bool
     var refinementMode:Bool = false
+    var initialProject: UUID? = nil
     @AppStorage("BookCraft.refinementRecipes.v1") private var storedRecipes = Data()
     @State private var projects=Set<UUID>()
     @State private var templates:[TemplateRevision]=[]
@@ -61,6 +62,18 @@ struct AutomationSetup:View{
         return model.projects.contains { projects.contains($0.id) && !(BookFormat(rawValue: $0.format).map { recipe.supports($0) } ?? false) }
     }
     var body:some View{Form{
+        Section {
+            NavigationLink {
+                CombinedRefinementPlansView(templates: templates, currentTemplate: templates.first { $0.id == selection }, options: options) { plan in
+                    do {
+                        let template = try plan.resolve(in: templates)
+                        let next = try plan.options()
+                        selection = template?.id; options = next
+                    } catch { model.queue.error = "方案引用的模板已变更，请重新配置并保存。" }
+                }
+            } label: { PrimaryMenuRow("完整精修方案", "square.stack.3d.up", "复用清洗、排版与封面设置", expanded: true) }
+            .disabled(!initialized)
+        }
         Section("输入"){
             NavigationLink{ConversionProjectPicker(model:model,single:single,projects:$projects)}label:{
                 HStack{MenuRow("输入项目","books.vertical");Text("\(count) 本").foregroundStyle(.secondary).monospacedDigit()}
@@ -108,7 +121,7 @@ struct AutomationSetup:View{
             Button(refinementMode ? "开始批量精修" : (single ? "开始转换":"开始批量转换"),systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized || (refinementMode && options.refinement == nil) || incompatibleInput)
         }
     }.bookPage(refinementMode ? "批量智能精修" : (single ? "单本转换":"批量转换")).disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
-    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=refinementMode ? nil:c.defaultID;options.preserveBookCover=true;if refinementMode{options.output = .epub};initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
+    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=refinementMode ? nil:c.defaultID;options.preserveBookCover=true;if refinementMode{options.output = .epub};if let initialProject, model.projects.contains(where:{$0.id==initialProject}){projects=[initialProject]};initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
     .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}}}
     func create(){
         staging=true
@@ -116,6 +129,75 @@ struct AutomationSetup:View{
         Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;model.queue.start(b.id)}}
     }
 }
+private struct CombinedRefinementPlansView: View {
+    let templates: [TemplateRevision]
+    let currentTemplate: TemplateRevision?
+    let options: AutomationOptions
+    let select: (CombinedRefinementPlan) -> Void
+    @AppStorage("BookCraft.combinedRefinementPlans.v1") private var stored = Data()
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var error: String?
+    private var plans: [CombinedRefinementPlan]? { try? CombinedRefinementCatalog.decode(stored) }
+
+    var body: some View {
+        List {
+            if let plans {
+                Section("已保存方案") {
+                    if plans.isEmpty { Text("暂无方案").foregroundStyle(.secondary) }
+                    ForEach(plans) { plan in
+                        let available = (try? plan.validateForSelection(templates)) == true
+                        Button {
+                            select(plan); dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(plan.name).foregroundStyle(.primary)
+                                Text(plan.refinement.name + " · " + (plan.templateName ?? "保留原设计"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !available { Text("模板已更新或删除").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }.disabled(!available)
+                    }.onDelete { offsets in
+                        var values = plans; values.remove(atOffsets: offsets); write(values)
+                    }
+                }
+                Section("保存当前组合") {
+                    LabeledContent("清洗规则", value: options.refinement?.name ?? "未选择")
+                    LabeledContent("完整模板", value: currentTemplate?.name ?? "不使用")
+                    LabeledContent("封面", value: options.preserveBookCover == true ? "保留原封面" : "按模板")
+                    TextField("方案名称", text: $name)
+                    Button("保存 EPUB 精修方案") { save(plans) }
+                        .disabled(options.refinement == nil || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            } else {
+                ContentUnavailableView("方案无法读取", systemImage: "exclamationmark.triangle",
+                                       description: Text("已保存数据保持不变。"))
+            }
+        }.bookPage("完整精修方案")
+            .alert("无法保存方案", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+    }
+    private func save(_ plans: [CombinedRefinementPlan]) {
+        guard let recipe = options.refinement else { return }
+        do {
+            let plan = try CombinedRefinementPlan(name: name, refinement: recipe,
+                template: currentTemplate, preserveCover: options.preserveBookCover == true)
+            write(plans + [plan])
+            if error == nil { name = "" }
+        } catch { self.error = "请检查方案名称和配置。" }
+    }
+    private func write(_ values: [CombinedRefinementPlan]) {
+        do { stored = try CombinedRefinementCatalog.encode(values) }
+        catch { self.error = "名称重复或超出方案限制，原数据未修改。" }
+    }
+}
+private extension CombinedRefinementPlan {
+    func validateForSelection(_ templates: [TemplateRevision]) throws -> Bool {
+        _ = try resolve(in: templates); return true
+    }
+}
+
 private struct BatchRefinementPicker: View {
     @Binding var selection: RefinementRecipe?
     let recipes: [RefinementRecipe]?
