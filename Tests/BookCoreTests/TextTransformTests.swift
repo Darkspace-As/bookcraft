@@ -57,3 +57,22 @@ final class TextTransformTests: XCTestCase {
         let b=try BookEngine.parse(Data("第1章\n甲\n第2章\n乙".utf8),format:.txt); XCTAssertEqual(try TextTransform.preview(b,plan:plan).report.volumeCount,2)
     }
 }
+
+extension TextTransformTests {
+    func testDetectionAndExplicitDecodingAgreeOnBOMAndLineEndings() throws {
+        let original = "甲\r\n乙\r丙\n丁"
+        let samples: [(TextEncoding, [UInt8])] = [(.utf8, [0xef,0xbb,0xbf]), (.utf16LE, [0xff,0xfe]), (.utf16BE, [0xfe,0xff])]
+        for (encoding, bom) in samples {
+            let bytes = Data(bom) + (try XCTUnwrap(original.data(using: encoding.foundation)))
+            XCTAssertEqual(try TextImport.candidates(bytes), [encoding])
+            XCTAssertEqual(try TextImport.decode(bytes).text, "甲\n乙\n丙\n丁")
+            XCTAssertEqual(try TextImport.decode(bytes, encoding: encoding).text, "甲\n乙\n丙\n丁")
+            XCTAssertThrowsError(try TextImport.decode(bytes, encoding: .big5))
+        }
+        let slice = Data([1,2] + Array("正文\n".utf8)).dropFirst(2)
+        XCTAssertEqual(try TextImport.decode(slice).text, "正文\n")
+        XCTAssertThrowsError(try TextImport.decode(Data([0xef,0xbb,0xbf,0x80])))
+        XCTAssertThrowsError(try TextImport.decode(Data([0x41,0x00]), encoding: .utf8))
+        XCTAssertEqual(try TextImport.decode(Data()).text, "")
+    }
+}

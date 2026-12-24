@@ -213,9 +213,16 @@ struct XMLPatch {
     let text: String
     let tags: [Tag]
     init(_ data: Data) throws {
-        let data=try XMLReader.sanitized(data)
-        _ = try XMLReader.parse(data)
-        guard let text=String(data:data,encoding:.utf8) else { throw BookError.invalid("XML encoding") }
+        self = try Self.parsed(data).patch
+    }
+    /// The tree is available during editing without retaining it in the patch.
+    static func parsed(_ input: Data) throws -> (patch: XMLPatch, root: XMLNode) {
+        let data = try XMLReader.sanitized(input)
+        let root = try XMLReader.parse(data)
+        guard let text = String(data: data, encoding: .utf8) else { throw BookError.invalid("XML encoding") }
+        return (try XMLPatch(validated: text), root)
+    }
+    private init(validated text: String) throws {
         self.text=text
         let pattern = #"<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|</?[A-Za-z_][A-Za-z0-9_.:-]*(?:"[^"]*"|'[^']*'|[^'"<>])*>"#
         let regex=try NSRegularExpression(pattern:pattern), ns=text as NSString

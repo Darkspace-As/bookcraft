@@ -393,7 +393,7 @@ extension ProjectStore {
         // Use the existing validated edit path (including EPUB structure/link protection).
         // Do not stage zero-match rules or write anything during preview.
         let operations = named.indices.filter { counts[$0] > 0 }.map { named[$0].1 }
-        let candidate = changed > 0 ? try edit(draft, operations: operations) : nil
+        let candidate = changed > 0 ? try stageRefinement(draft, on: original, operations: operations) : nil
         let summaries = named.indices.map { RefinementRuleResult(id: $0, title: named[$0].0, matches: counts[$0]) }
         return RefinementPreview(rules: summaries, changedUnits: changed, examples: examples,
                                  isEPUB: format == .epub, baseDigest: try SmartRefinement.digest(draft), candidate: candidate)

@@ -144,7 +144,7 @@ struct FrontLivePreview:View{
         let rendered = html
         VStack(spacing:4){
             HStack{Text("实时扉页").font(.caption).foregroundStyle(.secondary);Spacer();Button{expanded=true}label:{Image(systemName:"arrow.up.left.and.arrow.down.right").accessibilityLabel("全屏预览")}.disabled(rendered==nil)}
-            if let html=rendered{SafePreview(html:html,navigate:{_ in}).id(html).frame(height:220).clipShape(RoundedRectangle(cornerRadius:8))}
+            if let html=rendered{SafePreview(html:html,navigate:{_ in}).id(html).modifier(BookProofHeight(regular: 220)).clipShape(RoundedRectangle(cornerRadius:8))}
             else{Text(context==nil ? "正在读取书籍资料…" : "当前设置无法预览，请检查组件").font(.caption).foregroundStyle(.secondary).frame(height:120)}
         }.padding(.horizontal).padding(.vertical,6).sheet(isPresented:$expanded){
             NavigationStack{if let html=rendered{SafePreview(html:html,navigate:{_ in}).id(html).navigationTitle("扉页预览").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){expanded=false}}}}}
@@ -471,7 +471,7 @@ private struct QuickTypographyStudio:View {
         }.pickerStyle(.segmented).padding(.horizontal)
         if let html = rendered {
             SafePreview(html: html, navigate: { _ in }).id(html)
-                .frame(minHeight: 170, maxHeight: 240)
+                .modifier(BookProofHeight(regular: 220))
                 .accessibilityLabel("真实章节排版预览")
         } else if failed {
             ContentUnavailableView("章节暂时无法预览", systemImage: "book").frame(height: 170)
@@ -761,7 +761,7 @@ private struct CoverCropStudio: View {
         VStack(spacing: 0) {
             if let output, let image = UIImage(data: output) {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 280).padding(10)
+                    .frame(maxWidth: .infinity).modifier(BookProofHeight(regular: 250)).padding(10)
                     .accessibilityLabel("裁切封面预览")
             } else if failed {
                 ContentUnavailableView("无法处理此图片", systemImage: "photo.badge.exclamationmark")
@@ -774,11 +774,11 @@ private struct CoverCropStudio: View {
                     Picker("封面比例", selection: $settings.aspect) {
                         ForEach(CoverAspect.allCases) { aspect in Text(aspect.rawValue).tag(aspect) }
                     }
-                    HStack {
+                    BookActionRow {
                         Button("向左旋转", systemImage: "rotate.left") { settings.turns = (settings.turns + 3) % 4 }
                         Spacer()
                         Button("向右旋转", systemImage: "rotate.right") { settings.turns = (settings.turns + 1) % 4 }
-                    }.buttonStyle(.borderless)
+                    }
                 }
                 Section("裁切区域") {
                     LabeledContent("缩放", value: String(format: "%.2f×", settings.zoom))
@@ -916,7 +916,7 @@ private struct CoverCompositionStudio: View {
                     try? canvas.translate(selected, dx: Double(value.translation.width / width), dy: Double(value.translation.height / height))
                 })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }.frame(height: 250).padding(.vertical, 8)
+            }.modifier(BookProofHeight(regular: 250)).padding(.vertical, 8)
             List {
                 Section("背景") {
                     Picker("封面比例", selection: $canvas.ratio) {
@@ -938,11 +938,14 @@ private struct CoverCompositionStudio: View {
                         Button { selected = layer.id } label: {
                             HStack {
                                 Image(systemName: layer.visible ? "textformat" : "eye.slash").foregroundStyle(.secondary)
-                                Text(layer.text).lineLimit(1).foregroundStyle(.primary)
+                                Text(layer.text.isEmpty ? "空白文字层" : layer.text).lineLimit(2).foregroundStyle(.primary)
                                 Spacer()
                                 if selected == layer.id { Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor) }
                             }
                         }.buttonStyle(.plain)
+                            .accessibilityLabel(layer.text.isEmpty ? "空白文字层" : layer.text)
+                            .accessibilityValue(layer.visible ? "已显示" : "已隐藏")
+                            .accessibilityAddTraits(selected == layer.id ? .isSelected : [])
                     }.onDelete { offsets in
                         canvas.layers.remove(atOffsets: offsets)
                         if selectedIndex == nil { selected = canvas.layers.last?.id }
@@ -951,11 +954,11 @@ private struct CoverCompositionStudio: View {
                         NavigationLink {
                             CoverLayerForm(layer: layerBinding(canvas.layers[index].id, fallback: canvas.layers[index]))
                         } label: { MenuRow("编辑所选图层", "slider.horizontal.3") }
-                        HStack {
+                        BookActionRow {
                             Button("向后", systemImage: "chevron.down") { move(-1) }.disabled(index == 0)
                             Spacer()
                             Button("向前", systemImage: "chevron.up") { move(1) }.disabled(index + 1 >= canvas.layers.count)
-                        }.buttonStyle(.borderless)
+                        }
                         Button("复制所选图层", systemImage: "plus.square.on.square") {
                             guard canvas.layers.count < CoverCanvas.layerLimit else { return }
                             let copy = canvas.layers[index].duplicated()
@@ -1069,7 +1072,7 @@ private struct CoverLayerForm: View {
                 Text("文字框高度").font(.caption)
                 Slider(value: $layer.height, in: 0.06...0.8).accessibilityLabel("文字框高度")
             }
-        }.bookPage("编辑文字图层")
+        }.bookPage("编辑文字图层").scrollDismissesKeyboard(.interactively)
     }
 }
 

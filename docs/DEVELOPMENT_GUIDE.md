@@ -117,3 +117,9 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 - 以 `feature/smart-refinement` 为开发起点。`workflow_dispatch` 可运行 Xcode 26、SwiftPM、EPUBCheck、模拟器、无签名设备构建及 CLI 基准。发布任务还要求 push 事件及指定提交标题，手动验证不发布。
 - 检查 → 预览 → 确认 → 恢复 → 撤销/重做 → 保存 → 重开 → 导出见 SmartRefinementTests。新测试还覆盖旧操作 JSON、主动全文替换与冲突、封面图层跨项目重开与命名版本恢复。AutomationQueueTests 覆盖两本书分别确认、重启、冻结文件变化与分享报告。
 - 在 Windows 上使用 WSL Swift 6.1.2 和 zlib，脚本按仓库原始 LF 检出。Linux 仅运行核心测试和 SwiftUI 语法解析。证据与后续任务见 [V1.1 验收](V1.1_ACCEPTANCE.md)。
+
+### 精修性能与成品复查
+
+在 Linux SwiftPM 的仓库根目录运行 `bash Scripts/benchmark-refinement.sh`，使用 Release BookCore 生成百万字、万行的合成样本。每组第 0 次预热，记录其余三次的中位数，同时检查字节数、匹配数与候选数。它补充现有 `Scripts/benchmark-foundation.sh`，不替代原基准。
+
+安装项目指定的 EPUBCheck 并配置 EPUBCHECK_JAR 后，除原 `bash Scripts/check-epub.sh` 外，可在 Linux SwiftPM 运行 `bash Scripts/check-refinement.sh`。后者链接完整 BookCore，生成带 SVG 与脚注的 EPUB，经过两次预览确认、保存重开与导出，比较源文件、正文变化、资源、阅读顺序及导航，再交给 EPUBCheck。独立脚本使用 Linux SwiftPM 的对象文件路径，未接入 Apple 工作流。

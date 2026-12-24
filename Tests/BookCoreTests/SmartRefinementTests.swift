@@ -401,3 +401,52 @@ extension SmartRefinementTests {
         }
     }
 }
+
+extension SmartRefinementTests {
+    func testRefinementAfterUndoBranchesWithoutReplayingDiscardedEdits() throws {
+        let raw = Data("第一行\n第二行\n【段评】第二行".utf8)
+        try withProject(raw, extension: "txt") { store, draft, _ in
+            let staged = try store.edit(draft, operations: [
+                .split(chapter: 0, line: 1, title: "第二节"),
+                .replaceLines(chapter: 1, start: 0, count: 1, text: "中间结果"),
+                .replaceText(ReplaceRule("中间结果","已撤销"))
+            ])
+            let base = try store.undoEdit(staged)
+            let preview = try store.previewRefinement(base, presets: [], literal: ReplaceRule("中间结果", "最终结果"))
+            let revised = try store.applyRefinement(preview, to: base)
+            XCTAssertThrowsError(try store.undoEdit(revised, redo: true))
+            let saved = try store.save(revised)
+            let reopened = try store.read(saved.id)
+            XCTAssertEqual(try store.book(reopened).chapters.map(\.text), ["第一行","最终结果\n【段评】第二行"])
+            XCTAssertEqual(try store.book(store.undoEdit(reopened)).chapters, try store.book(base).chapters)
+        }
+    }
+}
+
+extension SmartRefinementTests {
+    func testLeafCoordinatesWithEntitiesCommentsAndMixedMarkup() throws {
+        let source = try BookEngine.parse(Data("示例".utf8), format: .txt)
+        var files = try ZIP.read(BookEngine.export(source, as: .epub))
+        let path = "EPUB/c1.xhtml"
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>原书</title></head><body>
+        <h1>章节</h1><p>甲<!--保留-->乙</p><p><![CDATA[甲乙]]></p><p>甲<em>乙</em></p>
+        <div class="paragraph-comment"><p>甲&amp;乙</p></div><p></p>
+        <p id="body">甲&#38;乙</p><p>最新网址</p></body></html>
+        """
+        files[path] = Data(html.utf8)
+        let raw = try ZIP.write([("mimetype", BookEngine.mime)] + files.keys.filter { $0 != "mimetype" }.sorted().map { ($0, files[$0]!) })
+        try withProject(raw, extension: "epub") { store, draft, _ in
+            let manual = try ProfessionalEditor.paragraphs(store.book(draft), path: path)
+            XCTAssertEqual(manual.map(\.text), ["章节", "甲&乙", "", "甲&乙", "最新网址"])
+            let review = try store.reviewNotices(draft)
+            XCTAssertEqual(review.candidates.first?.id, .paragraph(path: path, index: 4))
+            let preview = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("甲&乙", "正文"))
+            XCTAssertEqual(preview.rules.first?.matches, 1)
+            let applied = try store.applyRefinement(preview, to: draft)
+            let exported = try BookEngine.load(store.export(applied, format: .epub))
+            let expected = html.replacingOccurrences(of: "甲&#38;乙", with: "正文")
+            XCTAssertEqual(exported.resourceData(at: path), Data(expected.utf8))
+        }
+    }
+}

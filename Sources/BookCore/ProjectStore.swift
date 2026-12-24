@@ -354,6 +354,13 @@ public struct ProjectStore: Sendable {
     /// Stage a sequence against one immutable base; no partial draft is returned on failure.
     /// Existing per-operation undo/redo semantics are preserved.
     public func edit(_ draft:ProjectDraft,operations:[EditorOperation])throws->ProjectDraft{
+        let staged = try appendingHistory(draft, operations: operations)
+        let resolved = try resolveEdit(staged)
+        try Task.checkCancellation()
+        return resolved
+    }
+
+    private func appendingHistory(_ draft: ProjectDraft, operations: [EditorOperation]) throws -> ProjectDraft {
         try Task.checkCancellation()
         var d=draft,h=d.editorHistory ?? EditorHistory()
         guard (0...h.operations.count).contains(h.cursor) else{throw BookError.invalid("history cursor")}
@@ -362,10 +369,25 @@ public struct ProjectStore: Sendable {
         guard ids.count==h.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
         ids=Array(ids.prefix(h.cursor));ids.append(contentsOf:operations.map{_ in UUID()});h.operationIDs=ids
         h.operations=Array(h.operations.prefix(h.cursor));h.operations.append(contentsOf:operations);h.cursor=h.operations.count;d.editorHistory=h
-        let resolved=try resolveEdit(d)
-        try Task.checkCancellation()
-        return resolved
+        return d
     }
+
+    /// This book was loaded for the same preview, including its active history.
+    /// Check the whole persisted history, then validate only the new suffix on
+    /// that immutable value. No snapshot or cache survives the preview call.
+    func stageRefinement(_ draft: ProjectDraft, on original: Book, operations: [EditorOperation]) throws -> ProjectDraft {
+        guard original.format == .txt else { return try edit(draft, operations: operations) }
+        let staged = try appendingHistory(draft, operations: operations)
+        guard let history = staged.editorHistory else { throw BookError.invalid("missing edit history") }
+        try ProfessionalEditor.validateHistory(history)
+        var suffix = EditorHistory()
+        suffix.operations = operations
+        suffix.cursor = operations.count
+        _ = try ProfessionalEditor.apply(original, history: suffix)
+        try Task.checkCancellation()
+        return staged
+    }
+
     /// Validate and commit a sequence under the existing project revision lock.
     /// Failure leaves the previous manifest/source intact; assets may be reclaimed by explicit cleanup.
     public func commitEdits(_ draft:ProjectDraft,operations:[EditorOperation])throws->ProjectDraft{

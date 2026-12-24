@@ -160,6 +160,33 @@ private struct BookEditorActiveKey:EnvironmentKey {static let defaultValue=false
 extension EnvironmentValues {
     var bookEditorActive:Bool{get{self[BookEditorActiveKey.self]}set{self[BookEditorActiveKey.self]=newValue}}
 }
+/// Keep labels readable when navigation controls no longer fit in one row.
+struct BookActionRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { content() }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 8) { content() }.fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity)
+        .buttonStyle(.borderless)
+    }
+}
+
+/// Reserve room for controls below an embedded proof on short screens.
+struct BookProofHeight: ViewModifier {
+    let regular: CGFloat
+    @Environment(\.verticalSizeClass) private var vertical
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        let height = vertical == .compact ? min(regular, 104) :
+            typeSize.isAccessibilitySize ? min(regular, 150) : regular
+        content.frame(height: height)
+    }
+}
+
 struct BookPageStyle:ViewModifier {
     let title:String
     var root:Bool=false

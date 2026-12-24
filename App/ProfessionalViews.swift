@@ -756,13 +756,13 @@ private struct NoticeReviewView: View {
                         LabeledContent("当前范围", value: "\(review.offset + 1)–\(review.offset + review.candidates.count)")
                     }
                     if review.eligibleCount > review.candidates.count {
-                        HStack {
+                        BookActionRow {
                             Button("上一页", systemImage: "chevron.left") { Task { await scan(offset: max(0, review.offset - 200)) } }
                                 .disabled(!review.hasPrevious || !selected.isEmpty || model.busy)
                             Spacer()
                             Button("下一页", systemImage: "chevron.right") { Task { await scan(offset: review.offset + 200) } }
                                 .disabled(!review.hasNext || !selected.isEmpty || model.busy)
-                        }.buttonStyle(.borderless)
+                        }
                         if !selected.isEmpty { Text("应用或取消本页选择后可翻页。").font(.caption).foregroundStyle(.secondary) }
                     }
                     if review.isEPUB {
@@ -1095,7 +1095,7 @@ private struct VisualChapterScreen: View {
                     }
                     if page.totalBlocks > 0 {
                         Section {
-                            HStack {
+                            BookActionRow {
                                 Button("上一组", systemImage: "chevron.left") { offset = max(0, offset - 20) }
                                     .disabled(!page.hasPrevious || model.busy)
                                 Spacer()
@@ -1104,7 +1104,7 @@ private struct VisualChapterScreen: View {
                                 Spacer()
                                 Button("下一组", systemImage: "chevron.right") { offset += 20 }
                                     .disabled(!page.hasNext || model.busy)
-                            }.buttonStyle(.borderless)
+                            }
                         }
                     }
                     if page.isEPUB {
@@ -1144,6 +1144,7 @@ private struct VisualBlockEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
     @State private var preview: VisualBlockPreview?
+    @FocusState private var editingText: Bool
     @State private var after = true
     @State private var applying = false
     @State private var confirming = false
@@ -1159,24 +1160,33 @@ private struct VisualBlockEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let preview, preview.proposedText == text {
+            if let preview, preview.proposedText == text, !editingText {
                 Picker("样张", selection: $after) {
                     Text("修改前").tag(false); Text("修改后").tag(true)
                 }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
                 let html = after ? preview.afterHTML : preview.beforeHTML
-                SafePreview(html: html, navigate: { _ in }).id(html).frame(minHeight: 130, maxHeight: 210)
+                SafePreview(html: html, navigate: { _ in }).id(html).modifier(BookProofHeight(regular: 180))
                 Text("差异附近的文字样张 · 最多 3000 字符").font(.caption2).foregroundStyle(.secondary)
             }
             TextEditor(text: $text).padding(8).disabled(model.busy)
+                .focused($editingText)
+                .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("编辑文字")
-            Button("生成修改预览", systemImage: "eye") { Task { await prepare() } }
+            Button("生成修改预览", systemImage: "eye") {
+                editingText = false
+                Task { await prepare() }
+            }
                 .buttonStyle(.borderedProminent).disabled(!valid || model.busy).padding()
         }.bookPage(page.isEPUB ? "编辑段落" : "编辑正文行")
             .guardUnapplied(changed && !applying)
             .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("完成输入") { editingText = false }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("应用") { confirming = true }
-                        .disabled(preview?.proposedText != text || !valid || model.busy || applying)
+                        .disabled(editingText || preview?.proposedText != text || !valid || model.busy || applying)
                 }
             }
             .onChange(of: text) { preview = nil }

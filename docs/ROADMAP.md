@@ -123,3 +123,7 @@
 ## 2026-12-24 接管验证
 
 在 `feature/smart-refinement` 核查交接 SHA 后，补齐精修保护、专业替换确认和队列重试边界。详细复现及验证见[第八轮记录](SMART_REFINEMENT.md)和[V1.1 验收](V1.1_ACCEPTANCE.md)。后续先测量大书读取、重放和预览，再评估分块与缓存。iPhone 交互及阅读器仍须实测。
+
+### 第九轮 · 2026-12-24
+
+已减少 TXT 检测、预览重放和 EPUB 文字叶的重复解析，新增[可复现基准](../Scripts/benchmark-refinement.sh)与[精修导出检查](../Scripts/check-refinement.sh)。下一项是用同批含图长书实测 iPhone 峰值内存、取消延迟与翻页响应，继续评估 TXT 按需读取。设备、真实样本与阅读器门禁保持开放。

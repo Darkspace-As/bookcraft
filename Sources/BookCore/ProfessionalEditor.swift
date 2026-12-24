@@ -98,11 +98,14 @@ public enum ProfessionalEditor {
             }
         };return result
     }
-    static func apply(_ book:Book,history:EditorHistory) throws -> Book {
+    static func validateHistory(_ history: EditorHistory) throws {
         guard history.operations.count<=32,(0...history.operations.count).contains(history.cursor),try JSONEncoder().encode(history).count<=24*1024*1024 else {throw BookError.limit("edit history")}
         if let ids=history.operationIDs{
             guard ids.count==history.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}
         }
+    }
+    static func apply(_ book:Book,history:EditorHistory) throws -> Book {
+        try validateHistory(history)
         try Task.checkCancellation()
         if history.cursor==0 {return book}
         if book.format == .epub {
@@ -177,13 +180,31 @@ public enum ProfessionalEditor {
     private static func manifest(_ path:String,_ package:XMLNode) throws -> [String:String] {
         var result=[String:String]();for item in package.children.first(where:{$0.name=="manifest"})?.children ?? [] where item.name=="item" {guard let href=item.attrs["href"],let media=item.attrs["media-type"] else {throw BookError.invalid("manifest")};let p=try BookEngine.path(href,relativeTo:path);guard result[p]==nil else {throw BookError.unsupported("duplicate manifest path")};result[p]=media};return result
     }
-    private static func leaves(_ data:Data) throws -> (XMLPatch,[(NSRange,String)]) {
-        let root=try XMLReader.parse(data);guard root.name=="html",root.attrs["xmlns"]=="http://www.w3.org/1999/xhtml" else {throw BookError.unsupported("XHTML namespace")};let patch=try XMLPatch(data),ns=patch.text as NSString;var list=[(NSRange,String)]()
-        // Only text-only paragraphs/headings, never nested links, IDs or markup.
-        for (a,b) in zip(patch.tags,patch.tags.dropFirst()) where !a.closing && !a.empty && b.closing && a.name==b.name && a.parents==b.parents && a.parents.first=="html" && a.parents.contains("body") && !a.parents.contains(where:{["script","style","svg","math","a"].contains($0)}) && ["p","h1","h2","h3","h4"].contains(a.name) {
-            let start=NSMaxRange(a.range),r=NSRange(location:start,length:b.range.location-start),raw=ns.substring(with:r)
-            guard !raw.contains("<") else {continue};let decoded=try XMLReader.parse(Data(("<p>"+raw+"</p>").utf8)).text;list.append((r,decoded))
-        };return (patch,list)
+    private static func leaves(_ data: Data, protecting: Bool = false) throws
+        -> (XMLPatch, [(NSRange, String)], Set<Int>) {
+        let (patch, root) = try XMLPatch.parsed(data)
+        guard root.name == "html", root.attrs["xmlns"] == "http://www.w3.org/1999/xhtml" else {
+            throw BookError.unsupported("XHTML namespace")
+        }
+        let ns = patch.text as NSString
+        var list: [(NSRange, String)] = [], protected = Set<Int>()
+        try RefinementProtection.walk(patch, root: root, protecting: protecting) { index, node, blocked in
+            let tag = patch.tags[index]
+            guard !tag.empty, ["p","h1","h2","h3","h4"].contains(tag.name),
+                  tag.parents.first == "html", tag.parents.contains("body"),
+                  !tag.parents.contains(where: { ["script","style","svg","math","a"].contains($0) }),
+                  patch.tags.indices.contains(index + 1) else { return }
+            let close = patch.tags[index + 1]
+            guard close.closing, close.name == tag.name, close.parents == tag.parents else { return }
+            let start = NSMaxRange(tag.range)
+            let range = NSRange(location: start, length: close.range.location - start)
+            // Comments, processing instructions and CDATA are not editable leaves.
+            guard ns.range(of: "<", options: .literal, range: range).location == NSNotFound else { return }
+            guard node.children.isEmpty else { throw BookError.invalid("text leaf alignment") }
+            if blocked { protected.insert(start) }
+            list.append((range, node.text))
+        }
+        return (patch, list, protected)
     }
     public static func paragraphs(_ book:Book,path:String) throws -> [EditableParagraph] {
         guard book.format == .epub,let data=book.resources[path],path.lowercased().hasSuffix(".xhtml") else {throw BookError.invalid("XHTML resource")}
@@ -222,7 +243,7 @@ public enum ProfessionalEditor {
                     let start=NSMaxRange(tags[0].range);edits.append((NSRange(location:start,length:tags[1].range.location-start),try BookEngine.escape(value)))
                 };try put(patch.applying(edits),path)
             case let .paragraph(p,index,text):
-                guard types[p]=="application/xhtml+xml",text.utf8.count<=500_000,let data=try read(p) else {throw BookError.invalid("paragraph target")};let (patch,list)=try leaves(data);guard list.indices.contains(index) else {throw BookError.invalid("paragraph index")};try put(patch.applying([(list[index].0,try BookEngine.escape(text))]),p)
+                guard types[p]=="application/xhtml+xml",text.utf8.count<=500_000,let data=try read(p) else {throw BookError.invalid("paragraph target")};let (patch,list,_)=try leaves(data);guard list.indices.contains(index) else {throw BookError.invalid("paragraph index")};try put(patch.applying([(list[index].0,try BookEngine.escape(text))]),p)
             case let .refineNotices(edits), let .refineProtectedNotices(edits):
                 try NoticeRefinement.validate(edits)
                 let protectsAnnotations: Bool
@@ -235,9 +256,8 @@ public enum ProfessionalEditor {
                 }
                 for p in groups.keys.sorted() {
                     try Task.checkCancellation()
-                    let (patch, list) = try leaves(required(p))
-                    var allowed = noticeParagraphStarts(patch)
-                    if protectsAnnotations { allowed.subtract(try RefinementProtection.protectedStarts(patch)) }
+                    let (patch, list, protected) = try leaves(required(p), protecting: protectsAnnotations)
+                    let allowed = noticeParagraphStarts(patch).subtracting(protected)
                     var changes: [(NSRange, String)] = []
                     for (index, expected) in groups[p] ?? [:] {
                         guard list.indices.contains(index), allowed.contains(list[index].0.location),
@@ -252,8 +272,7 @@ public enum ProfessionalEditor {
                 for p in types.keys.sorted() where types[p] == "application/xhtml+xml" {
                     try Task.checkCancellation()
                     guard let data = try read(p) else { continue }
-                    let (patch, list) = try leaves(data)
-                    let protected = try RefinementProtection.protectedStarts(patch)
+                    let (patch, list, protected) = try leaves(data, protecting: true)
                     var edits: [(NSRange, String)] = [], expanded = 0
                     for (range, text) in list where !protected.contains(range.location) {
                         try Task.checkCancellation()
@@ -269,7 +288,7 @@ public enum ProfessionalEditor {
                 }
             case let .replaceText(rule):
                 for p in types.keys.sorted() where types[p]=="application/xhtml+xml" {
-                    guard let data=try read(p) else {continue};let (patch,list)=try leaves(data);var edits=[(NSRange,String)](), expanded=0;for (r,text) in list {let next=try TextTransform.replacement(rule,in:text).0;if next != text {let escaped=try BookEngine.escape(next);expanded += escaped.utf8.count;guard expanded<=ZIP.entryLimit else {throw BookError.limit("replacement expansion")};edits.append((r,escaped))}};if !edits.isEmpty {try put(patch.applying(edits),p)}
+                    guard let data=try read(p) else {continue};let (patch,list,_)=try leaves(data);var edits=[(NSRange,String)](), expanded=0;for (r,text) in list {let next=try TextTransform.replacement(rule,in:text).0;if next != text {let escaped=try BookEngine.escape(next);expanded += escaped.utf8.count;guard expanded<=ZIP.entryLimit else {throw BookError.limit("replacement expansion")};edits.append((r,escaped))}};if !edits.isEmpty {try put(patch.applying(edits),p)}
                 }
             case let .stylesheet(p,css):
                 // Conservative local-only CSS subset: no functions, escapes, imports, comments or URLs.
@@ -310,8 +329,8 @@ public enum ProfessionalEditor {
     /// Replay local batches and structural operations into verified disk candidates.
     /// The original remains immutable; only the final candidate is published.
     static func saveDisk(_ original:IndexedPublication,history:EditorHistory,to destination:URL)throws{
-        guard supportsDiskHistory(history),history.operations.count<=32,try JSONEncoder().encode(history).count<=24*1024*1024 else{throw BookError.limit("disk edit history")}
-        if let ids=history.operationIDs{guard ids.count==history.operations.count,Set(ids).count==ids.count else{throw BookError.invalid("history operation identity")}}
+        guard supportsDiskHistory(history) else { throw BookError.limit("disk edit history") }
+        try validateHistory(history)
         let fm=FileManager.default
         guard !fm.fileExists(atPath:destination.path)else{throw BookError.conflict}
         let dir=destination.deletingLastPathComponent().appendingPathComponent(".editor-"+UUID().uuidString,isDirectory:true)
@@ -417,8 +436,8 @@ extension ProfessionalEditor {
             try Task.checkCancellation()
             guard visited.insert(documentPath).inserted, types[documentPath] == "application/xhtml+xml",
                   book.chapters.indices.contains(chapterIndex), let data = book.resources[documentPath] else { continue }
-            let (patch, list) = try leaves(data)
-            let allowed = try noticeParagraphStarts(patch).subtracting(RefinementProtection.protectedStarts(patch))
+            let (patch, list, protected) = try leaves(data, protecting: true)
+            let allowed = noticeParagraphStarts(patch).subtracting(protected)
             for (index, entry) in list.enumerated() where allowed.contains(entry.0.location) {
                 try Task.checkCancellation()
                 try visit(documentPath, chapterIndex, index, book.chapters[chapterIndex].title, entry.1)
@@ -445,8 +464,7 @@ extension ProfessionalEditor {
         for path in types.keys.sorted() where types[path] == "application/xhtml+xml" {
             try Task.checkCancellation()
             guard let bytes = book.resources[path] else { continue }
-            let (patch, list) = try leaves(bytes)
-            let protected = try RefinementProtection.protectedStarts(patch)
+            let (_, list, protected) = try leaves(bytes, protecting: true)
             for (range, text) in list where !protected.contains(range.location) {
                 try Task.checkCancellation()
                 try visit(titles[path] ?? "附加文档", text)
