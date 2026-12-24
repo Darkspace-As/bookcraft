@@ -40,7 +40,9 @@ public enum BookShowcase {
     public static func thumbnail(_ edition:Edition)throws->String {
         var jacket=edition.jacket
         jacket.blocks?.removeAll{$0.kind == .cover}
+        // Let WebKit lay out the jacket at reading width without enlarging the List row.
         return try FrontPageRenderer.preview(jacket,context:.init(title:title,author:author))
+            .replacingOccurrences(of:"width=device-width,initial-scale=1",with:"width=270,initial-scale=0.34")
     }
 }
 

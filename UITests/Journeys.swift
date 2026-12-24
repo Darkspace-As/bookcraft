@@ -12,15 +12,24 @@ final class Journeys: XCTestCase {
 
     @MainActor private func tap(_ label: String, in app: XCUIApplication) {
         let item = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@ OR identifier == %@",label,label)).firstMatch
-        for _ in 0..<5 {
-            if item.waitForExistence(timeout:2),item.isHittable {item.tap();return}
+        for attempt in 0..<6 {
+            if item.waitForExistence(timeout:attempt==0 ? 8:3) {
+                if item.isHittable && item.isEnabled {item.tap();return}
+                if !item.isEnabled {sleep(1);continue}
+                if item.frame.midY < app.frame.midY {app.swipeDown();continue}
+            }
             app.swipeUp()
         }
         XCTFail("Missing control "+label)
     }
 
     @MainActor private func capture(_ name: String, _ app: XCUIApplication) {
-        sleep(1)
+        // A document counter alone is visible before WebKit loads the XHTML.
+        if name.hasPrefix("book-") || ["proof","config-proof","local-original","local-notes","local-applied","typography"].contains(name) {
+            let content=app.webViews.staticTexts.firstMatch
+            XCTAssertTrue(content.waitForExistence(timeout:35),"Empty rendered page: "+name)
+        }
+        sleep(name=="gallery" ? 8:2)
         let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         item.name = name
         item.lifetime = .keepAlways
@@ -56,11 +65,28 @@ final class Journeys: XCTestCase {
         XCTAssertTrue(read.waitForExistence(timeout:40))
         capture("local-notes",app)
         tap("确认应用到当前草稿",in:app)
-        sleep(1)
-        app.navigationBars.buttons.firstMatch.tap()
-        sleep(1)
-        app.navigationBars.buttons.firstMatch.tap()
+        for title in ["整书风格库","应用模板"] {
+            let bar=app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout:25))
+            bar.buttons.firstMatch.tap()
+        }
+        let editor=app.navigationBars["电子书编辑"]
+        XCTAssertTrue(editor.waitForExistence(timeout:30))
+        let save=editor.buttons["保存"]
+        XCTAssertTrue(save.waitForExistence(timeout:20))
+        for _ in 0..<30 {
+            if save.isEnabled {break}
+            sleep(1)
+        }
+        XCTAssertTrue(save.isEnabled,"Template edits must survive returning to the book")
+        capture("local-draft",app)
         tap("预览与导出",in:app)
+        XCTAssertTrue(app.navigationBars["预览与导出"].waitForExistence(timeout:20))
+        tap("查看排版效果",in:app)
+        XCTAssertTrue(app.staticTexts["1 / 7"].waitForExistence(timeout:45))
+        capture("local-applied",app)
+        app.navigationBars["成品排版预览"].buttons.firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["预览与导出"].waitForExistence(timeout:20))
         tap("保存草稿并生成新文件",in:app)
         let share=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '分享或存储成品'")).firstMatch
         XCTAssertTrue(share.waitForExistence(timeout:45))

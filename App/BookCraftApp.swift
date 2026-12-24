@@ -592,8 +592,27 @@ struct ProjectLoader:View{
     @State private var draft:ProjectDraft?
     @State private var failed=false
     var body:some View{
-        Group{if let draft{ProjectView(model:model,initial:draft)}else if failed{ContentUnavailableView("项目无法打开",systemImage:"exclamationmark.triangle")}else{ProgressView("读取项目")}}
-            .task(id:id){draft=nil;failed=false;if let loaded=await model.work(queueIfBusy:true,{try $0.recognizeMissingMetadata($0.read(id))}){if !Task.isCancelled{draft=loaded}}else if !Task.isCancelled{failed=true}}
+        Group {
+            if let draft, draft.id == id {
+                ProjectView(model:model,initial:draft).id(id)
+            } else if failed {
+                ContentUnavailableView("项目无法打开",systemImage:"exclamationmark.triangle")
+            } else {
+                ProgressView("读取项目")
+            }
+        }
+        .task(id:id) {
+            // A navigation pop restarts this task. The live editor owns the unsaved state.
+            guard draft?.id != id else { return }
+            draft=nil
+            failed=false
+            let loaded=await model.work(queueIfBusy:true) { store in
+                try store.recognizeMissingMetadata(store.read(id))
+            }
+            guard !Task.isCancelled else { return }
+            draft=loaded
+            failed=loaded == nil
+        }
     }
 }
 

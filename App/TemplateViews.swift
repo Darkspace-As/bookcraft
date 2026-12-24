@@ -195,8 +195,9 @@ struct EditionGallery:View {
                     }label:{
                         HStack(spacing:16){
                             if let html=try? BookShowcase.thumbnail(edition) {
-                                SafePreview(html:html,navigate:{_ in}).frame(width:270,height:354)
-                                    .scaleEffect(0.34).frame(width:92,height:121).clipped().allowsHitTesting(false).accessibilityHidden(true)
+                                SafePreview(html:html,navigate:{_ in}).frame(width:92,height:121)
+                                    .clipShape(RoundedRectangle(cornerRadius:6))
+                                    .allowsHitTesting(false).accessibilityHidden(true)
                             }
                             VStack(alignment:.leading,spacing:6){
                                 Text(edition.title).font(.headline)
