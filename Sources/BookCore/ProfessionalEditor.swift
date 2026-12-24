@@ -336,3 +336,32 @@ public enum ProfessionalEditor {
         return StructureReport(documents:documents,resources:paths.count,links:links.count,errors:errors.sorted(),warnings:warnings.sorted())
     }
 }
+
+extension ProfessionalEditor {
+    /// Visit exactly the units the existing replaceText operation can modify.
+    /// In EPUB this uses the same manifest and text-only leaf parser, never linked or nested markup.
+    static func visitRefinementText(_ book: Book, _ visit: (String, String) throws -> Void) throws {
+        if book.format == .txt {
+            for chapter in book.chapters {
+                try Task.checkCancellation()
+                try visit(chapter.title, chapter.text)
+            }
+            return
+        }
+        let (opfPath, package) = try opf(read: { book.resources[$0] })
+        let types = try manifest(opfPath, package)
+        var titles: [String: String] = [:]
+        for (index, path) in book.documentPaths.enumerated() where book.chapters.indices.contains(index) {
+            titles[path] = book.chapters[index].title
+        }
+        for path in types.keys.sorted() where types[path] == "application/xhtml+xml" {
+            try Task.checkCancellation()
+            guard let bytes = book.resources[path] else { continue }
+            let (_, list) = try leaves(bytes)
+            for (_, text) in list {
+                try Task.checkCancellation()
+                try visit(titles[path] ?? "附加文档", text)
+            }
+        }
+    }
+}

@@ -393,3 +393,195 @@ private struct SearchChapterView:View{
         }else{ProgressView("读取正文")}
     }.bookPage(title).task(id:context.draft.wrappedValue.editorHistory?.cursor){let d=context.draft.wrappedValue;book=await context.model.work{try $0.book(d)}}}
 }
+
+// MARK: - Smart refinement
+
+struct SmartRefinementView: View {
+    let context: EditContext
+    @State private var report: RefinementReport?
+    @State private var preview: RefinementPreview?
+    @State private var selected: Set<RefinementPreset> = []
+    @State private var find = ""
+    @State private var replacement = ""
+    @State private var initialized = false
+    @State private var confirming = false
+    @State private var applied = false
+
+    private var model: Workspace { context.model }
+    private var format: BookFormat { BookFormat(rawValue: context.draft.wrappedValue.format) ?? .txt }
+    private var hasRules: Bool { !selected.isEmpty || (!find.isEmpty && find != replacement) }
+
+    var body: some View {
+        List {
+            Section("书籍检查") {
+                if let report {
+                    if report.findings.isEmpty {
+                        Label("未发现本工具覆盖的问题", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                    }
+                    ForEach(report.findings) { finding in
+                        NavigationLink {
+                            RefinementFindingView(finding: finding)
+                        } label: {
+                            HStack {
+                                Text(finding.issue.title)
+                                Spacer()
+                                Text("\(finding.count) 处").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if report.isEPUB {
+                        Text("仅检查可安全编辑的纯文本段落；嵌套格式、图片和链接另见质量检查。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                } else if model.busy {
+                    ProgressView("正在检查")
+                }
+                Button("重新检查", systemImage: "arrow.clockwise") { Task { await scan() } }
+                    .disabled(model.busy)
+            }
+
+            Section("自动修复") {
+                ForEach(RefinementPreset.allCases.filter { $0.supports(format) }, id: \.self) { preset in
+                    Toggle(preset.title, isOn: Binding(
+                        get: { selected.contains(preset) },
+                        set: { value in
+                            if value { selected.insert(preset) } else { selected.remove(preset) }
+                            preview = nil
+                        }
+                    ))
+                }
+                NavigationLink {
+                    Form {
+                        Section("查找原文") { TextField("要替换的完整文字", text: $find, axis: .vertical) }
+                        Section("替换为") { TextField("留空表示删除匹配文字", text: $replacement, axis: .vertical) }
+                        Section { Button("清除规则", role: .destructive) { find = ""; replacement = "" } }
+                    }.bookPage("自定义替换").disabled(model.busy)
+                } label: {
+                    MenuRow("自定义文字替换", "text.magnifyingglass", find.isEmpty ? "未设置" : "已设置")
+                }
+                Button("生成精修预览", systemImage: "eye") { Task { await prepare() } }
+                    .disabled(!hasRules || model.busy)
+            }.disabled(model.busy)
+
+            if let preview {
+                Section("预览结果") {
+                    ForEach(preview.rules) { rule in
+                        LabeledContent(rule.title, value: "\(rule.matches) 次匹配")
+                    }
+                    LabeledContent(preview.isEPUB ? "变化的可编辑段落" : "变化的章节", value: "\(preview.changedUnits)")
+                    if !preview.examples.isEmpty {
+                        NavigationLink {
+                            RefinementComparisonView(preview: preview)
+                        } label: {
+                            MenuRow("查看修改前后", "rectangle.split.2x1", "\(preview.examples.count) 个变化示例")
+                        }
+                    }
+                    Button("应用到草稿", systemImage: "checkmark") { confirming = true }
+                        .disabled(!preview.canApply || model.busy)
+                }
+            }
+
+            if applied {
+                Section {
+                    Label("修复已应用，可在编辑历史中撤销", systemImage: "checkmark.circle")
+                    NavigationLink { EditHistoryView(context: context) } label: { MenuRow("编辑历史", "clock.arrow.circlepath") }
+                    NavigationLink {
+                        PreviewExportView(model: model, draft: context.draft, dirty: context.dirty)
+                    } label: { MenuRow("预览与导出", "eye") }
+                }
+            }
+
+            Section("进一步精修") {
+                NavigationLink { ProfessionalSearch(context: context) } label: { MenuRow("全文搜索与替换", "magnifyingglass") }
+                NavigationLink {
+                    if format == .txt { ProfessionalChapters(context: context) }
+                    else { EPUBChapterStructureView(context: context) }
+                } label: { MenuRow("章节管理", "list.number") }
+                NavigationLink { QualityCenter(context: context) } label: { MenuRow("质量检查", "checkmark.shield") }
+            }
+        }
+        .bookPage("智能精修")
+        .task { if !initialized { await scan() } }
+        .onChange(of: find) { preview = nil }
+        .onChange(of: replacement) { preview = nil }
+        .confirmationDialog("应用已预览的修复？", isPresented: $confirming, titleVisibility: .visible) {
+            Button("应用修复") { Task { await apply() } }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func scan() async {
+        let draft = context.draft.wrappedValue
+        if let result = await model.work(queueIfBusy: true, { try $0.inspectRefinement(draft) }) {
+            report = result
+            if !initialized {
+                initialized = true
+                if format == .txt {
+                    if result.findings.contains(where: { $0.issue == .trailingWhitespace }) { selected.insert(.trailingWhitespace) }
+                    if result.findings.contains(where: { $0.issue == .extraBlankLines }) { selected.insert(.extraBlankLines) }
+                }
+            }
+        }
+    }
+
+    private func prepare() async {
+        let draft = context.draft.wrappedValue
+        let presets = RefinementPreset.allCases.filter { selected.contains($0) }
+        let literal = find.isEmpty ? nil : ReplaceRule(find, replacement)
+        preview = nil
+        applied = false
+        preview = await model.work { try $0.previewRefinement(draft, presets: presets, literal: literal) }
+    }
+
+    private func apply() async {
+        guard let preview else { return }
+        let draft = context.draft.wrappedValue
+        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }) {
+            context.draft.wrappedValue = next
+            context.dirty.wrappedValue = true
+            self.preview = nil
+            applied = true
+            await scan()
+        }
+    }
+}
+
+private struct RefinementFindingView: View {
+    let finding: RefinementFinding
+    var body: some View {
+        List {
+            Section { Text(finding.issue.guidance).foregroundStyle(.secondary) }
+            Section("发现位置（最多五处示例）") {
+                ForEach(finding.examples) { example in
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(example.title).font(.headline)
+                        Text(example.excerpt).textSelection(.enabled)
+                    }.padding(.vertical, 4)
+                }
+            }
+        }.bookPage(finding.issue.title)
+    }
+}
+
+private struct RefinementComparisonView: View {
+    let preview: RefinementPreview
+    var body: some View {
+        List {
+            ForEach(preview.examples) { example in
+                Section(example.title) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("修改前").font(.caption).foregroundStyle(.secondary)
+                        Text(example.before).textSelection(.enabled)
+                        Divider()
+                        Text("修改后").font(.caption).foregroundStyle(.secondary)
+                        Text(example.after).textSelection(.enabled)
+                    }.padding(.vertical, 4)
+                }
+            }
+            Section {
+                Text("仅展示每个变化单元的首处差异，最多二十个示例。·、□、⇥、↵ 分别表示空格、全角空格、制表符和换行。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }.bookPage("修改前后")
+    }
+}

@@ -4,13 +4,13 @@
 
 **一个面向 iPhone 的离线电子书制作工具。** 导入已有 TXT / EPUB，编辑正文、整理章节、设计封面和扉页、调整排版、应用模板，再预览与导出成品。不需要使用命令行，也不需要编写代码。
 
-**项目状态：恢复开发，1.0.7 RC3 候选验证。** 本轮覆盖组件扉页、模板管理、单本及批量转换、导航与图标；候选仅在 CI 三道门禁通过并成功发布后才可下载。
+**项目状态：恢复开发，智能精修开发分支。** 已发布候选为 1.0.7 RC3；后续开发优先检查、自动修复、可视化精修与安全导出，不代表新版本已经发布。
 
 [下载已有发行候选](https://github.com/Darkspace-As/bookcraft/releases) · [使用说明](docs/USER_GUIDE.md) · [构建验证](https://github.com/Darkspace-As/bookcraft/actions)
 
 ## 使用方式
 
-支持 iPhone，最低 iOS 17。已有公开候选版本请在 Releases 中选择：截至封存，最新公开 Release 为 [1.0.6 RC1](https://github.com/Darkspace-As/bookcraft/releases/tag/v1.0.6-rc.1)，为未签名 IPA，需要自行具备合法安装和签名条件；不提供 App Store 安装。当前 main 的功能并不全部包含在旧候选中。
+支持 iPhone，最低 iOS 17。已有公开候选版本请在 Releases 中选择：最新公开 Release 为 [1.0.7 RC3](https://github.com/Darkspace-As/bookcraft/releases/tag/v1.0.7-rc.3)，为未签名 IPA，需要自行具备合法安装和签名条件；不提供 App Store 安装。当前开发源码的功能并不全部包含在旧候选中。
 
 1. 在「书库」右上角导入 TXT 或 EPUB；应用创建自己的本地项目，不覆盖原书。
 2. 在「书库」打开项目，修改书名、作者、简介、章节或正文。
@@ -94,6 +94,6 @@
 
 </details>
 
-## 封存说明
+## 当前开发方向
 
-暂时停止功能开发，保留 main、历史提交、已有发行与所有计划。不设置 GitHub 仓库只读，不删除源码，不创建新发行。恢复时先阅读本 README 与 AGENTS.md，再检查最新 CI，优先完成实用制作工作流及真实设备验收。
+用户于 2026-12-24 明确恢复开发，重点为已有 TXT/EPUB 的自动检查、修复与可视化精修。保留 main、历史提交和发行；开发分支不自动发布。智能精修首批实际范围及限制见 [智能精修开发记录](docs/SMART_REFINEMENT.md)。

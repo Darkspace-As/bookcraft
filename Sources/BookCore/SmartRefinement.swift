@@ -1,0 +1,228 @@
+import Foundation
+
+/// Conservative, user-selected repairs. No rule removes suspected advertisements automatically.
+public enum RefinementPreset: String, CaseIterable, Hashable, Sendable {
+    case trailingWhitespace, extraBlankLines, zeroWidthSpace
+
+    public var title: String {
+        switch self {
+        case .trailingWhitespace: "清除行尾空白"
+        case .extraBlankLines: "压缩连续空行（单次）"
+        case .zeroWidthSpace: "移除零宽空格"
+        }
+    }
+
+    public func supports(_ format: BookFormat) -> Bool {
+        format == .txt || self == .zeroWidthSpace
+    }
+
+    var rule: ReplaceRule {
+        switch self {
+        case .trailingWhitespace: ReplaceRule("[ \t　]+$", "", regex: true)
+        case .extraBlankLines: ReplaceRule("\n\n\n", "\n\n")
+        case .zeroWidthSpace: ReplaceRule("\u{200B}", "")
+        }
+    }
+}
+
+public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
+    case trailingWhitespace, extraBlankLines, zeroWidthSpace, replacementCharacter, possibleNotice, duplicateHeading
+
+    public var title: String {
+        switch self {
+        case .trailingWhitespace: "行尾多余空白"
+        case .extraBlankLines: "连续空行"
+        case .zeroWidthSpace: "零宽空格"
+        case .replacementCharacter: "疑似缺字或乱码"
+        case .possibleNotice: "疑似网页残留"
+        case .duplicateHeading: "重复章节标题候选"
+        }
+    }
+
+    public var guidance: String {
+        switch self {
+        case .trailingWhitespace: "可通过自动修复清除。"
+        case .extraBlankLines: "单次压缩三连换行；较长空行可再次检查。"
+        case .zeroWidthSpace: "可能是有意设置的换行位置，请先比较效果。"
+        case .replacementCharacter: "请核对原书或编码；不猜测缺失文字。"
+        case .possibleNotice: "请逐条核对，使用自定义替换；不会自动删除。"
+        case .duplicateHeading: "不同卷可能使用相同标题，请在章节管理中核对。"
+        }
+    }
+}
+
+public struct RefinementLocation: Sendable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let excerpt: String
+}
+
+public struct RefinementFinding: Sendable, Identifiable {
+    public var id: RefinementIssue { issue }
+    public let issue: RefinementIssue
+    public let count: Int
+    public let examples: [RefinementLocation]
+}
+
+public struct RefinementReport: Sendable {
+    public let findings: [RefinementFinding]
+    public let eligibleUnits: Int
+    public let isEPUB: Bool
+}
+
+public struct RefinementExample: Sendable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let before: String
+    public let after: String
+}
+
+public struct RefinementRuleResult: Sendable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let matches: Int
+}
+
+/// Only the validated candidate can be applied. The base digest covers unsaved edits as well as revision.
+public struct RefinementPreview: Sendable {
+    public let rules: [RefinementRuleResult]
+    public let changedUnits: Int
+    public let examples: [RefinementExample]
+    public let isEPUB: Bool
+    let baseDigest: String
+    let candidate: ProjectDraft?
+    public var canApply: Bool { candidate != nil && changedUnits > 0 }
+}
+
+enum SmartRefinement {
+    private static let notices = ["请记住本站域名", "請記住本站域名", "手机用户请浏览", "手機用戶請瀏覽", "本章未完，点击下一页", "本章未完，點擊下一頁", "最新网址", "最新網址"]
+
+    static func visible(_ text: String) -> String {
+        text.replacingOccurrences(of: "\u{200B}", with: "⟦零宽空格⟧")
+            .replacingOccurrences(of: "\t", with: "⇥")
+            .replacingOccurrences(of: " ", with: "·")
+            .replacingOccurrences(of: "　", with: "□")
+            .replacingOccurrences(of: "\n", with: "↵\n")
+    }
+
+    static func inspect(_ book: Book) throws -> RefinementReport {
+        var counts: [RefinementIssue: Int] = [:]
+        var samples: [RefinementIssue: [RefinementLocation]] = [:]
+        var seenHeadings = Set<String>()
+        var units = 0
+        func record(_ issue: RefinementIssue, title: String, text: String) {
+            counts[issue, default: 0] += 1
+            let old = samples[issue, default: []]
+            if old.count < 5 {
+                let excerpt = visible(String(text.prefix(160))) + (text.count > 160 ? "…" : "")
+                samples[issue, default: []].append(.init(id: old.count, title: title, excerpt: excerpt))
+            }
+        }
+        try ProfessionalEditor.visitRefinementText(book) { title, text in
+            try Task.checkCancellation()
+            units += 1
+            if book.format == .txt {
+                var start = text.startIndex
+                while let range = text.range(of: "\n\n\n", options: .literal, range: start..<text.endIndex) {
+                    try Task.checkCancellation()
+                    let a = text.index(range.lowerBound, offsetBy: -35, limitedBy: text.startIndex) ?? text.startIndex
+                    let b = text.index(range.upperBound, offsetBy: 35, limitedBy: text.endIndex) ?? text.endIndex
+                    record(.extraBlankLines, title: title, text: String(text[a..<b]))
+                    start = range.upperBound
+                }
+            }
+            for (index, part) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+                if index % 128 == 0 { try Task.checkCancellation() }
+                let line = String(part)
+                if book.format == .txt, let last = line.last, last == " " || last == "\t" || last == "　" {
+                    record(.trailingWhitespace, title: title, text: String(line.suffix(160)))
+                }
+                if line.contains("\u{200B}") { record(.zeroWidthSpace, title: title, text: line) }
+                if line.contains("\u{FFFD}") { record(.replacementCharacter, title: title, text: line) }
+                if notices.contains(where: { line.contains($0) }) { record(.possibleNotice, title: title, text: line) }
+                if book.format == .txt, TextTransform.isHeading(line) {
+                    let key = line.trimmingCharacters(in: .whitespaces)
+                    if seenHeadings.contains(key) { record(.duplicateHeading, title: title, text: line) }
+                    else if seenHeadings.count < 20_000 { seenHeadings.insert(key) }
+                }
+            }
+        }
+        return RefinementReport(findings: RefinementIssue.allCases.compactMap { issue in
+            guard let count = counts[issue], count > 0 else { return nil }
+            return RefinementFinding(issue: issue, count: count, examples: samples[issue] ?? [])
+        }, eligibleUnits: units, isEPUB: book.format == .epub)
+    }
+
+    /// Show a bounded excerpt around the first actual change, not just the start of a long chapter.
+    static func difference(_ before: String, _ after: String) -> (String, String) {
+        var a = before.startIndex, b = after.startIndex
+        while a < before.endIndex, b < after.endIndex, before[a] == after[b] {
+            before.formIndex(after: &a)
+            after.formIndex(after: &b)
+        }
+        func excerpt(_ text: String, at position: String.Index) -> String {
+            let start = text.index(position, offsetBy: -35, limitedBy: text.startIndex) ?? text.startIndex
+            let end = text.index(position, offsetBy: 120, limitedBy: text.endIndex) ?? text.endIndex
+            return (start == text.startIndex ? "" : "…") + visible(String(text[start..<end])) + (end == text.endIndex ? "" : "…")
+        }
+        return (excerpt(before, at: a), excerpt(after, at: b))
+    }
+
+    static func digest(_ draft: ProjectDraft) throws -> String {
+        ContentDigest.sha256(try ProjectBlobStore.comparisonEncoder().encode(draft))
+    }
+}
+
+extension ProjectStore {
+    public func inspectRefinement(_ draft: ProjectDraft) throws -> RefinementReport {
+        try SmartRefinement.inspect(book(draft))
+    }
+
+    public func previewRefinement(_ draft: ProjectDraft, presets: [RefinementPreset], literal: ReplaceRule? = nil) throws -> RefinementPreview {
+        guard let format = BookFormat(rawValue: draft.format),
+              Set(presets).count == presets.count,
+              presets.allSatisfy({ $0.supports(format) }) else { throw BookError.invalid("refinement presets") }
+        // Canonical order keeps previews reproducible regardless of toggle order.
+        var named = RefinementPreset.allCases.filter { presets.contains($0) }.map { ($0.title, $0.rule) }
+        if let literal {
+            guard !literal.regex, !literal.pattern.isEmpty, literal.pattern != literal.replacement else { throw BookError.invalid("literal refinement") }
+            named.append(("自定义文字替换", literal))
+        }
+        guard !named.isEmpty else { throw BookError.invalid("empty refinement") }
+        let original = try book(draft)
+        var counts = Array(repeating: 0, count: named.count)
+        var examples: [RefinementExample] = []
+        var changed = 0
+        try ProfessionalEditor.visitRefinementText(original) { title, text in
+            try Task.checkCancellation()
+            var result = text
+            for i in named.indices {
+                let (next, count) = try TextTransform.replacement(named[i].1, in: result)
+                counts[i] += count
+                result = next
+            }
+            if result != text {
+                changed += 1
+                if examples.count < 20 {
+                    let pair = SmartRefinement.difference(text, result)
+                    examples.append(.init(id: examples.count, title: title, before: pair.0, after: pair.1))
+                }
+            }
+        }
+        // Use the existing validated edit path (including EPUB structure/link protection).
+        // Do not stage zero-match rules or write anything during preview.
+        let operations = named.indices.filter { counts[$0] > 0 }.map { EditorOperation.replaceText(named[$0].1) }
+        let candidate = changed > 0 ? try edit(draft, operations: operations) : nil
+        let summaries = named.indices.map { RefinementRuleResult(id: $0, title: named[$0].0, matches: counts[$0]) }
+        return RefinementPreview(rules: summaries, changedUnits: changed, examples: examples,
+                                 isEPUB: format == .epub, baseDigest: try SmartRefinement.digest(draft), candidate: candidate)
+    }
+
+    /// Apply only the exact reviewed candidate and persist a recovery draft before returning it.
+    public func applyRefinement(_ preview: RefinementPreview, to draft: ProjectDraft) throws -> ProjectDraft {
+        guard preview.canApply, let candidate = preview.candidate,
+              try SmartRefinement.digest(draft) == preview.baseDigest else { throw BookError.conflict }
+        try checkpoint(candidate)
+        return candidate
+    }
+}
