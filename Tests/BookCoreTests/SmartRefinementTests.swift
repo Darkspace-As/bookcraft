@@ -56,6 +56,24 @@ final class SmartRefinementTests: XCTestCase {
         XCTAssertThrowsError(try SmartRefinement.transform(.refineText(.zeroWidthSpace), in: "abc"))
     }
 
+    func testBatchReportRoundTripAndExcerptRedaction() throws {
+        let raw = Data("私密正文  \n\n\n末尾".utf8)
+        try withProject(raw, extension: "txt") { store, draft, _ in
+            let recipe = try RefinementRecipe(name: "标准清洗", presets: [.trailingWhitespace, .extraBlankLines])
+            let preview = try store.previewRefinement(draft, presets: recipe.presets)
+            let report = AutomationRefinementReport(recipe: recipe, preview: preview)
+            let restored = try JSONDecoder().decode(AutomationRefinementReport.self, from: JSONEncoder().encode(report))
+            XCTAssertEqual(restored.recipeName, recipe.name)
+            XCTAssertEqual(restored.rules.map(\.matches), [1, 1])
+            XCTAssertEqual(restored.changedUnits, 1)
+            XCTAssertFalse(restored.examples.isEmpty)
+            let sanitized = report.withoutExcerpts()
+            XCTAssertTrue(sanitized.examples.isEmpty)
+            XCTAssertFalse(report.examples.isEmpty)
+            XCTAssertFalse(String(decoding: try JSONEncoder().encode(sanitized), as: UTF8.self).contains("私密正文"))
+        }
+    }
+
     func testRenderedComparisonDoesNotWriteProjectOrExport() throws {
         let raw = Data("第一章\n甲原文\n第二章\n乙原文".utf8)
         try withProject(raw, extension: "txt") { store, draft, url in
