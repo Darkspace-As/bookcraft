@@ -12,6 +12,7 @@ public enum EditorOperation: Codable, Sendable {
     case replaceLines(chapter:Int,start:Int,count:Int,text:String)
     case replaceText(ReplaceRule)
     case refineText(RefinementPreset)
+    case refineNotices([RefinementNoticeEdit])
     case metadata(title:String,author:String)
     case paragraph(path:String,index:Int,text:String)
     case stylesheet(path:String,css:String)
@@ -19,7 +20,7 @@ public enum EditorOperation: Codable, Sendable {
     case addImage(chapter:Int,name:String,data:Data,alt:String)
     case renameImage(path:String,name:String)
     case deleteImage(path:String)
-    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText:"智能精修";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
+    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText:"智能精修";case .refineNotices:"逐处清理网页残留";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -151,6 +152,8 @@ public enum ProfessionalEditor {
                 try check(i);let c=chapters[i];var lines=c.text.components(separatedBy:"\n")
                 guard start>=0,count>0,count<=200,start<lines.count,count<=lines.count-start,text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.invalid("line block")}
                 lines.replaceSubrange(start..<start+count,with:text.components(separatedBy:"\n"));chapters[i]=Chapter(title:c.title,text:lines.joined(separator:"\n"),volume:c.volume)
+            case let .refineNotices(edits):
+                chapters = try NoticeRefinement.applyTXT(edits, chapters: chapters)
             case .replaceText, .refineText:
                 var total=0
                 for i in chapters.indices {let c=chapters[i],text=try SmartRefinement.transform(op,in:c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
@@ -205,6 +208,26 @@ public enum ProfessionalEditor {
                 };try put(patch.applying(edits),path)
             case let .paragraph(p,index,text):
                 guard types[p]=="application/xhtml+xml",text.utf8.count<=500_000,let data=try read(p) else {throw BookError.invalid("paragraph target")};let (patch,list)=try leaves(data);guard list.indices.contains(index) else {throw BookError.invalid("paragraph index")};try put(patch.applying([(list[index].0,try BookEngine.escape(text))]),p)
+            case let .refineNotices(edits):
+                try NoticeRefinement.validate(edits)
+                var groups: [String: [Int: String]] = [:]
+                for edit in edits {
+                    guard case let .paragraph(path, index) = edit.target, index >= 0,
+                          types[path] == "application/xhtml+xml" else { throw BookError.invalid("notice paragraph target") }
+                    groups[path, default: [:]][index] = edit.expected
+                }
+                for p in groups.keys.sorted() {
+                    try Task.checkCancellation()
+                    let (patch, list) = try leaves(required(p))
+                    let allowed = noticeParagraphStarts(patch)
+                    var changes: [(NSRange, String)] = []
+                    for (index, expected) in groups[p] ?? [:] {
+                        guard list.indices.contains(index), allowed.contains(list[index].0.location),
+                              list[index].1 == expected else { throw BookError.conflict }
+                        changes.append((list[index].0, ""))
+                    }
+                    try put(patch.applying(changes), p)
+                }
             case let .replaceText(rule):
                 for p in types.keys.sorted() where types[p]=="application/xhtml+xml" {
                     guard let data=try read(p) else {continue};let (patch,list)=try leaves(data);var edits=[(NSRange,String)](), expanded=0;for (r,text) in list {let next=try TextTransform.replacement(rule,in:text).0;if next != text {let escaped=try BookEngine.escape(next);expanded += escaped.utf8.count;guard expanded<=ZIP.entryLimit else {throw BookError.limit("replacement expansion")};edits.append((r,escaped))}};if !edits.isEmpty {try put(patch.applying(edits),p)}
@@ -239,7 +262,7 @@ public enum ProfessionalEditor {
     static func supportsDiskHistory(_ history:EditorHistory?)->Bool{
         guard let history,history.cursor>0,history.cursor<=history.operations.count else{return false}
         return history.operations.prefix(history.cursor).allSatisfy{op in
-            switch op{case .metadata,.paragraph,.replaceText,.stylesheet,.image,.rename,.move,.epubSplit,.epubMerge,.appendChapter,.addImage,.renameImage,.deleteImage:return true;default:return false}
+            switch op{case .metadata,.paragraph,.replaceText,.refineNotices,.stylesheet,.image,.rename,.move,.epubSplit,.epubMerge,.appendChapter,.addImage,.renameImage,.deleteImage:return true;default:return false}
         }
     }
     private static func structural(_ op:EditorOperation)->Bool{
@@ -339,6 +362,30 @@ public enum ProfessionalEditor {
 }
 
 extension ProfessionalEditor {
+    /// Only paragraph leaves, never headings, navigation markup or footnote containers.
+    private static func noticeParagraphStarts(_ patch: XMLPatch) -> Set<Int> {
+        Set(patch.tags.filter {
+            !$0.closing && !$0.empty && $0.name == "p" &&
+            !$0.parents.contains(where: { ["aside", "nav", "blockquote", "figure", "footer", "header"].contains($0) })
+        }.map { NSMaxRange($0.range) })
+    }
+
+    static func visitNoticeParagraphs(_ book: Book, _ visit: (String, Int, Int, String, String) throws -> Void) throws {
+        let (path, package) = try opf(read: { book.resources[$0] })
+        let types = try manifest(path, package)
+        for (chapterIndex, documentPath) in book.documentPaths.enumerated() {
+            try Task.checkCancellation()
+            guard types[documentPath] == "application/xhtml+xml",
+                  book.chapters.indices.contains(chapterIndex), let data = book.resources[documentPath] else { continue }
+            let (patch, list) = try leaves(data)
+            let allowed = noticeParagraphStarts(patch)
+            for (index, entry) in list.enumerated() where allowed.contains(entry.0.location) {
+                try Task.checkCancellation()
+                try visit(documentPath, chapterIndex, index, book.chapters[chapterIndex].title, entry.1)
+            }
+        }
+    }
+
     /// Visit exactly the units the existing replaceText operation can modify.
     /// In EPUB this uses the same manifest and text-only leaf parser, never linked or nested markup.
     static func visitRefinementText(_ book: Book, _ visit: (String, String) throws -> Void) throws {

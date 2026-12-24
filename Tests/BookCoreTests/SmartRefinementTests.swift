@@ -72,6 +72,82 @@ final class SmartRefinementTests: XCTestCase {
         }
     }
 
+    func testSelectedNoticesOnlyAndUndo() throws {
+        let text = "第一章\n请记住本站域名\n正文\n请记住本站域名\n结尾"
+        let raw = Data(text.utf8)
+        try withProject(raw, extension: "txt") { store, draft, url in
+            let review = try store.reviewNotices(draft)
+            XCTAssertEqual(review.eligibleCount, 2)
+            let target = try XCTUnwrap(review.candidates.last?.id)
+            let preview = try store.previewNoticeRemoval(draft, review: review, selected: [target])
+            XCTAssertEqual(preview.rules.first?.matches, 1)
+            XCTAssertNil(try store.recovery(draft.id))
+            let applied = try store.applyRefinement(preview, to: draft)
+            XCTAssertEqual(try store.book(applied).chapters[0].text, "第一章\n请记住本站域名\n正文\n结尾")
+            XCTAssertThrowsError(try store.previewNoticeRemoval(applied, review: review, selected: [target]))
+            let saved = try store.save(applied)
+            XCTAssertEqual(try store.book(store.undoEdit(saved)).chapters[0].text, text)
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+        }
+    }
+
+    func testNoticeTargetValidation() throws {
+        let chapters = [Chapter(title: "书", text: "正文\n请记住本站域名\n结尾")]
+        let target = RefinementNoticeTarget.line(chapter: 0, index: 1)
+        let wrong = RefinementNoticeEdit(target: target, expected: "最新网址")
+        let correct = RefinementNoticeEdit(target: target, expected: "请记住本站域名")
+        XCTAssertThrowsError(try NoticeRefinement.applyTXT([wrong], chapters: chapters))
+        XCTAssertThrowsError(try NoticeRefinement.applyTXT([correct, correct], chapters: chapters))
+        XCTAssertThrowsError(try NoticeRefinement.applyTXT([.init(target: .line(chapter: 0, index: 0), expected: "正文")], chapters: chapters))
+        XCTAssertEqual(try NoticeRefinement.applyTXT([correct], chapters: chapters)[0].text, "正文\n结尾")
+    }
+
+    func testSequenceCandidatesRespectVolumeBoundaries() throws {
+        let raw = Data("第一卷\n第一章\n正文\n第三章\n正文\n第二章\n正文\n第二卷\n第一章\n正文\n第二章\n正文".utf8)
+        try withProject(raw, extension: "txt") { store, draft, _ in
+            let findings = try store.inspectRefinement(draft).findings
+            XCTAssertEqual(findings.first(where: { $0.issue == .chapterGap })?.count, 1)
+            XCTAssertEqual(findings.first(where: { $0.issue == .chapterOrder })?.count, 1)
+            XCTAssertNil(findings.first(where: { $0.issue == .duplicateHeading }))
+        }
+    }
+
+    func testRecipeRoundTripAndInvalidCatalog() throws {
+        let recipe = try RefinementRecipe(name: "网文整理", presets: [.extraBlankLines, .trailingWhitespace],
+                                          literal: ReplaceRule("多余文字", ""))
+        let decoded = try RefinementRecipeCatalog.decode(RefinementRecipeCatalog.encode([recipe]))
+        XCTAssertEqual(decoded.first?.id, recipe.id)
+        XCTAssertEqual(decoded.first?.presets, [.trailingWhitespace, .extraBlankLines])
+        XCTAssertEqual(decoded.first?.literal?.pattern, "多余文字")
+        XCTAssertFalse(recipe.supports(.epub))
+        XCTAssertThrowsError(try RefinementRecipeCatalog.encode([recipe, recipe]))
+        XCTAssertThrowsError(try RefinementRecipe(name: "错误", presets: [], literal: ReplaceRule("x", "", regex: true)))
+        XCTAssertThrowsError(try RefinementRecipeCatalog.decode(Data("broken".utf8)))
+    }
+
+    func testEPUBNoticeReviewRetainsMarkupAndLinks() throws {
+        let source = try BookEngine.parse(Data("正文".utf8), format: .txt)
+        var files = try ZIP.read(BookEngine.export(source, as: .epub))
+        files["EPUB/c1.xhtml"] = Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>书</title></head><body><h1>第一章</h1><p id=\"ad\">请记住本站域名</p><p>请记住本站域名</p><p>正文<a href=\"#ad\">注</a></p><aside><p>最新网址</p></aside></body></html>".utf8)
+        let raw = try ZIP.write([("mimetype", BookEngine.mime)] + files.keys.filter { $0 != "mimetype" }.sorted().map { ($0, files[$0]!) })
+        try withProject(raw, extension: "epub") { store, draft, url in
+            let review = try store.reviewNotices(draft)
+            XCTAssertEqual(review.eligibleCount, 2)
+            let target = try XCTUnwrap(review.candidates.first?.id)
+            let preview = try store.previewNoticeRemoval(draft, review: review, selected: [target])
+            let applied = try store.applyRefinement(preview, to: draft)
+            let saved = try store.save(applied)
+            let book = try store.book(saved)
+            let html = String(decoding: try XCTUnwrap(book.resourceData(at: "EPUB/c1.xhtml")), as: UTF8.self)
+            XCTAssertTrue(html.contains("<p id=\"ad\"></p>"))
+            XCTAssertTrue(html.contains("<p>请记住本站域名</p>"))
+            XCTAssertTrue(html.contains("href=\"#ad\""))
+            XCTAssertTrue(html.contains("<aside><p>最新网址</p></aside>"))
+            XCTAssertEqual(try ProfessionalEditor.validate(book).errors, [])
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+        }
+    }
+
     func testEPUBPreviewUsesSameSafeTextLeaves() throws {
         let source = try BookEngine.parse(Data("正文".utf8), format: .txt)
         var files = try ZIP.read(BookEngine.export(source, as: .epub))

@@ -25,7 +25,7 @@ public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable 
 }
 
 public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
-    case trailingWhitespace, extraBlankLines, zeroWidthSpace, replacementCharacter, possibleNotice, duplicateHeading
+    case trailingWhitespace, extraBlankLines, zeroWidthSpace, replacementCharacter, possibleNotice, duplicateHeading, chapterGap, chapterOrder
 
     public var title: String {
         switch self {
@@ -35,6 +35,8 @@ public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
         case .replacementCharacter: "疑似缺字或乱码"
         case .possibleNotice: "疑似网页残留"
         case .duplicateHeading: "重复章节标题候选"
+        case .chapterGap: "疑似缺章或跳号"
+        case .chapterOrder: "章节倒序或重号候选"
         }
     }
 
@@ -44,8 +46,10 @@ public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
         case .extraBlankLines: "将三个及更多连续换行压缩为两个，保留正常段落间距。"
         case .zeroWidthSpace: "可能是有意设置的换行位置，请先比较效果。"
         case .replacementCharacter: "请核对原书或编码；不猜测缺失文字。"
-        case .possibleNotice: "请逐条核对，使用自定义替换；不会自动删除。"
-        case .duplicateHeading: "不同卷可能使用相同标题，请在章节管理中核对。"
+        case .possibleNotice: "在逐处审核中确认短行或纯文本段落；不会自动删除。"
+        case .duplicateHeading: "同卷内标题相同仍可能是有意安排，请核对。"
+        case .chapterGap: "编号跳跃不一定缺章，请与原书目录核对。"
+        case .chapterOrder: "编号重复或倒退不一定有误，请核对分卷及顺序。"
         }
     }
 }
@@ -95,6 +99,10 @@ public struct RefinementPreview: Sendable {
 
 enum SmartRefinement {
     private static let notices = ["请记住本站域名", "請記住本站域名", "手机用户请浏览", "手機用戶請瀏覽", "本章未完，点击下一页", "本章未完，點擊下一頁", "最新网址", "最新網址"]
+
+    static func isNotice(_ text: String) -> Bool {
+        notices.contains { text.contains($0) }
+    }
 
     /// Fixed, linear TXT rules are independent of generic regex size and line limits.
     static func transform(_ operation: EditorOperation, in text: String) throws -> (String, Int) {
@@ -157,6 +165,7 @@ enum SmartRefinement {
         var counts: [RefinementIssue: Int] = [:]
         var samples: [RefinementIssue: [RefinementLocation]] = [:]
         var seenHeadings = Set<String>()
+        var previousNumber: Int?
         var units = 0
         func record(_ issue: RefinementIssue, title: String, text: String, amount: Int = 1) {
             counts[issue, default: 0] += amount
@@ -166,8 +175,43 @@ enum SmartRefinement {
                 samples[issue, default: []].append(.init(id: old.count, title: title, excerpt: excerpt))
             }
         }
+        func inspectHeading(_ raw: String, title: String) {
+            guard TextTransform.isHeading(raw) else { return }
+            let key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if TextTransform.isVolumeHeading(key) {
+                seenHeadings.removeAll(keepingCapacity: true)
+                previousNumber = nil
+                return
+            }
+            if seenHeadings.contains(key) { record(.duplicateHeading, title: title, text: key) }
+            else if seenHeadings.count < 20_000 { seenHeadings.insert(key) }
+            if let number = TextTransform.numberedChapter(key) {
+                if let previous = previousNumber {
+                    if number > previous + 1 { record(.chapterGap, title: title, text: "第 \(previous) 章 → \(key)") }
+                    else if number <= previous { record(.chapterOrder, title: title, text: "第 \(previous) 章 → \(key)") }
+                }
+                previousNumber = number
+            } else { previousNumber = nil }
+        }
+        if book.format == .epub {
+            var previousVolume: String?
+            for chapter in book.chapters {
+                try Task.checkCancellation()
+                if chapter.volume != previousVolume {
+                    previousVolume = chapter.volume
+                    seenHeadings.removeAll(keepingCapacity: true)
+                    previousNumber = nil
+                }
+                inspectHeading(chapter.title, title: chapter.title)
+            }
+        }
         try ProfessionalEditor.visitRefinementText(book) { title, text in
             try Task.checkCancellation()
+            if book.format == .txt, book.chapters.indices.contains(units), units > 0,
+               book.chapters[units].volume != book.chapters[units - 1].volume {
+                seenHeadings.removeAll(keepingCapacity: true)
+                previousNumber = nil
+            }
             units += 1
             if book.format == .txt {
                 var start = text.startIndex
@@ -193,12 +237,8 @@ enum SmartRefinement {
                 }
                 if line.contains("\u{200B}") { record(.zeroWidthSpace, title: title, text: line) }
                 if line.contains("\u{FFFD}") { record(.replacementCharacter, title: title, text: line) }
-                if notices.contains(where: { line.contains($0) }) { record(.possibleNotice, title: title, text: line) }
-                if book.format == .txt, TextTransform.isHeading(line) {
-                    let key = line.trimmingCharacters(in: .whitespaces)
-                    if seenHeadings.contains(key) { record(.duplicateHeading, title: title, text: line) }
-                    else if seenHeadings.count < 20_000 { seenHeadings.insert(key) }
-                }
+                if isNotice(line) { record(.possibleNotice, title: title, text: line) }
+                if book.format == .txt { inspectHeading(line, title: title) }
             }
         }
         return RefinementReport(findings: RefinementIssue.allCases.compactMap { issue in

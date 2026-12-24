@@ -441,6 +441,23 @@ struct SmartRefinementView: View {
             }
 
             Section("自动修复") {
+                NavigationLink {
+                    NoticeReviewView(context: context, didApply: {
+                        applied = true; preview = nil; Task { await scan() }
+                    })
+                } label: {
+                    PrimaryMenuRow("逐处审核网页残留", "list.bullet.clipboard", "只处理选中的位置", expanded: true)
+                }
+                NavigationLink {
+                    RefinementRecipesView(format: format,
+                        presets: RefinementPreset.allCases.filter { selected.contains($0) },
+                        literal: find.isEmpty || find == replacement ? nil : ReplaceRule(find, replacement)) { recipe in
+                            selected = Set(recipe.presets)
+                            find = recipe.literal?.pattern ?? ""
+                            replacement = recipe.literal?.replacement ?? ""
+                            preview = nil
+                        }
+                } label: { MenuRow("精修方案", "square.stack", "保存和复用常用规则") }
                 ForEach(RefinementPreset.allCases.filter { $0.supports(format) }, id: \.self) { preset in
                     Toggle(preset.title, isOn: Binding(
                         get: { selected.contains(preset) },
@@ -584,5 +601,162 @@ private struct RefinementComparisonView: View {
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }.bookPage("修改前后")
+    }
+}
+
+private struct NoticeReviewView: View {
+    let context: EditContext
+    let didApply: () -> Void
+    @State private var review: RefinementNoticeReview?
+    @State private var selected: Set<RefinementNoticeTarget> = []
+    @State private var preview: RefinementPreview?
+    @State private var confirming = false
+    @State private var completed = false
+    private var model: Workspace { context.model }
+
+    var body: some View {
+        List {
+            if let review {
+                Section {
+                    LabeledContent("可逐处审核", value: "\(review.eligibleCount) 处")
+                    if review.eligibleCount > review.candidates.count {
+                        Text("本次展示前 \(review.candidates.count) 处；处理后可重新扫描。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if review.isEPUB {
+                        Text("仅处理阅读顺序中的纯文字段落，清空文字但保留段落与锚点。").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if review.candidates.isEmpty {
+                    ContentUnavailableView("没有可逐处处理的残留", systemImage: "checkmark.circle")
+                } else {
+                    Section("逐处确认") {
+                        ForEach(review.candidates) { item in
+                            Toggle(isOn: Binding(get: { selected.contains(item.id) }, set: { checked in
+                                if checked { selected.insert(item.id) } else { selected.remove(item.id) }
+                                preview = nil
+                            })) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(item.title).font(.subheadline.weight(.semibold))
+                                    Text(item.position).font(.caption).foregroundStyle(.secondary)
+                                    if let preceding = item.preceding, !preceding.isEmpty { Text(preceding).font(.caption).foregroundStyle(.secondary) }
+                                    Text(item.text).fixedSize(horizontal: false, vertical: true)
+                                    if let following = item.following, !following.isEmpty { Text(following).font(.caption).foregroundStyle(.secondary) }
+                                }.padding(.vertical, 3)
+                            }
+                        }
+                    }.disabled(model.busy)
+                    Section {
+                        Button("预览已选 \(selected.count) 处", systemImage: "eye") { Task { await prepare() } }
+                            .disabled(selected.isEmpty || model.busy)
+                        Button("取消全部选择") { selected.removeAll(); preview = nil }.disabled(selected.isEmpty || model.busy)
+                    }
+                }
+            } else if model.busy { ProgressView("正在检查") }
+            if let preview {
+                Section("确认结果") {
+                    LabeledContent("处理位置", value: "\(preview.rules.first?.matches ?? 0) 处")
+                    NavigationLink { RefinementComparisonView(preview: preview) } label: { MenuRow("修改前后", "rectangle.split.2x1") }
+                    Button("应用已选修复", role: .destructive) { confirming = true }.disabled(model.busy || !preview.canApply)
+                }
+            }
+            if completed { Section { Label("已应用，可从编辑历史撤销", systemImage: "checkmark.circle") } }
+            Section { Button("重新检查", systemImage: "arrow.clockwise") { Task { await scan() } }.disabled(model.busy) }
+        }.bookPage("逐处审核")
+            .task { if review == nil { await scan() } }
+            .confirmationDialog("仅处理已选位置？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("确认应用", role: .destructive) { Task { await apply() } }
+                Button("取消", role: .cancel) {}
+            }
+    }
+
+    private func scan() async {
+        let draft = context.draft.wrappedValue
+        review = nil; selected.removeAll(); preview = nil
+        review = await model.work(queueIfBusy: true) { try $0.reviewNotices(draft) }
+    }
+
+    private func prepare() async {
+        guard let review else { return }
+        let draft = context.draft.wrappedValue, targets = selected
+        preview = nil
+        preview = await model.work { try $0.previewNoticeRemoval(draft, review: review, selected: targets) }
+    }
+
+    private func apply() async {
+        guard let preview else { return }
+        let draft = context.draft.wrappedValue
+        if let next = await model.work({ try $0.applyRefinement(preview, to: draft) }) {
+            context.draft.wrappedValue = next; context.dirty.wrappedValue = true
+            completed = true
+            await scan()
+            didApply()
+        }
+    }
+}
+
+private struct RefinementRecipesView: View {
+    let format: BookFormat
+    let presets: [RefinementPreset]
+    let literal: ReplaceRule?
+    let select: (RefinementRecipe) -> Void
+    @AppStorage("BookCraft.refinementRecipes.v1") private var stored = Data()
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var error: String?
+    private var catalog: [RefinementRecipe]? { try? RefinementRecipeCatalog.decode(stored) }
+
+    var body: some View {
+        List {
+            if let catalog {
+                Section("我的方案") {
+                    if catalog.isEmpty { Text("暂无方案").foregroundStyle(.secondary) }
+                    ForEach(catalog) { recipe in
+                        Button {
+                            select(recipe)
+                            dismiss()
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(recipe.name).foregroundStyle(.primary)
+                                Text(recipe.presets.map(\.title).joined(separator: "、") +
+                                     (recipe.literal == nil ? "" : (recipe.presets.isEmpty ? "自定义替换" : "、自定义替换")))
+                                    .font(.caption).foregroundStyle(.secondary)
+                                if !recipe.supports(format) { Text("不适用于当前格式").font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }.disabled(!recipe.supports(format))
+                    }.onDelete { offsets in
+                        var values = catalog
+                        values.remove(atOffsets: offsets)
+                        write(values)
+                    }
+                }
+                Section("保存当前规则") {
+                    TextField("方案名称", text: $name)
+                    Button("保存方案") { save(catalog) }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || (presets.isEmpty && literal == nil))
+                }
+            } else {
+                Section { Text("无法读取已保存方案，原有数据仍保留。").foregroundStyle(.secondary) }
+            }
+        }.bookPage("精修方案")
+            .alert("无法保存方案", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("好", role: .cancel) { error = nil }
+            } message: { Text(error ?? "") }
+    }
+
+    private func save(_ values: [RefinementRecipe]) {
+        do {
+            let recipe = try RefinementRecipe(name: name, presets: presets, literal: literal)
+            guard !values.contains(where: { $0.name.lowercased() == recipe.name.lowercased() }) else {
+                error = "已存在同名方案，请使用其他名称。"; return
+            }
+            guard values.count < 30 else { error = "最多保存 30 个精修方案。"; return }
+            write(values + [recipe])
+            if error == nil { name = "" }
+        } catch { self.error = "请检查名称及替换规则是否有效。" }
+    }
+
+    private func write(_ values: [RefinementRecipe]) {
+        do { stored = try RefinementRecipeCatalog.encode(values) }
+        catch { self.error = "方案超出限制，原有方案未修改。" }
     }
 }

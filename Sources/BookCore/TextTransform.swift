@@ -62,6 +62,12 @@ public enum TextTransform {
     }
     static func match(_ regex: NSRegularExpression,_ s: String) -> Bool { regex.firstMatch(in:s,range:NSRange(s.startIndex...,in:s)) != nil }
     static func isHeading(_ s: String) -> Bool { s.utf16.count<=100 && match(heading,s) }
+    static func isVolumeHeading(_ s: String) -> Bool { match(volume, s) }
+    static func numberedChapter(_ s: String) -> Int? {
+        guard let result = number.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
+              let range = Range(result.range(at: 1), in: s) else { return nil }
+        return chapterNumber(String(s[range]))
+    }
     // Conservative regex subset: no groups, alternation, escapes with backreferences,
     // or multiple quantifiers. Limit each line and total input before ICU evaluation.
     static func replacement(_ rule: ReplaceRule, in text: String) throws -> (String,Int) {
