@@ -1,8 +1,8 @@
 import Foundation
 
 public enum JobPhase:String,Codable,Sendable{
-    case reading,template,rendering,checking,committing
-    public var label:String{switch self{case .reading:"读取输入";case .template:"应用模板";case .rendering:"生成成品";case .checking:"质量检查";case .committing:"提交成品"}}
+    case reading,template,refining,rendering,checking,committing
+    public var label:String{switch self{case .reading:"读取输入";case .template:"应用模板";case .refining:"智能精修";case .rendering:"生成成品";case .checking:"质量检查";case .committing:"提交成品"}}
 }
 private final class JobProgress:@unchecked Sendable{
     let job:UUID
@@ -21,6 +21,8 @@ public struct AutomationOptions: Codable, Sendable {
     public var confirmFont = false
     public var preserveBookCover:Bool? = nil
     public var matchedCovers:[String:Data]? = nil
+    /// Freeze the complete recipe, not a reference to the editable local catalog.
+    public var refinement: RefinementRecipe? = nil
     public init() {}
 }
 public struct AutomationJob: Codable, Sendable, Identifiable {
@@ -36,6 +38,7 @@ public struct AutomationJob: Codable, Sendable, Identifiable {
     // Optional for manifests written before output integrity tracking.
     public var outputDigest: String? = nil
     public var report: TextReport? = nil
+    public var refinementReport: AutomationRefinementReport? = nil
     public var warnings: [String] = []
     public var error: String? = nil
     public var confirmed = false
@@ -109,6 +112,7 @@ public actor AutomationQueue {
     public func enqueue(_ inputs:[JobInput], template:TemplateRevision?=nil, options:AutomationOptions=AutomationOptions()) throws -> AutomationBatch {
         guard !inputs.isEmpty,inputs.count<=50,template?.kind == .complete || template==nil else { throw BookError.invalid("batch input/template") }
         if let recipe=template?.recipe { try TemplateEngine.validate(recipe) }
+        try options.refinement?.validate()
         if let covers=options.matchedCovers{
             guard covers.count<=50,covers.values.reduce(0,{$0+$1.count})<=16*1024*1024,covers.values.allSatisfy(FrontPageRenderer.acceptsImage) else{throw BookError.limit("matched covers")}
         }
@@ -177,7 +181,7 @@ public actor AutomationQueue {
     public func retry(_ id:UUID,job:UUID,confirmChanges:Bool=false) throws {
         var b=try read(id);guard !b.cancelled,let i=b.jobs.firstIndex(where:{$0.id==job}),b.jobs[i].staged,[.failed,.needsConfirmation].contains(b.jobs[i].status) else {throw BookError.invalid("job not retryable")}
         if b.jobs[i].status == .needsConfirmation && !confirmChanges {throw BookError.invalid("confirm changes before retry")}
-        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;try write(b)
+        b.jobs[i].confirmed = b.jobs[i].confirmed || confirmChanges;b.jobs[i].status = .queued;b.jobs[i].phase=nil;b.jobs[i].error=nil;b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;b.jobs[i].warnings=[];b.jobs[i].report=nil;b.jobs[i].refinementReport=nil;try write(b)
     }
     public func runNext(_ id:UUID) async throws -> Bool {
         guard active==nil else {throw BookError.conflict}
@@ -220,8 +224,28 @@ public actor AutomationQueue {
                     selected=TemplateRevision(id:template.id,revision:template.revision,name:template.name,kind:template.kind,recipe:recipe,created:template.created)
                 }
                 let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.warnings+(applied.report?.warnings ?? [])
-                if applied.report?.requiresConfirmation==true && !options.confirmChanges && !j.confirmed {j.status = .needsConfirmation;j.error="Review text changes before export";return j}
             } else if d.design?.fontData != nil && !options.confirmFont {throw BookError.invalid("confirm font rights")}
+            // A batch recipe uses the identical preview/staging path as single-book refinement.
+            // Do not save/checkpoint the frozen input or mutate the user's project.
+            if let recipe = options.refinement {
+                progress.set(.refining)
+                try recipe.validate()
+                guard let format = BookFormat(rawValue: d.format), recipe.supports(format) else {
+                    throw BookError.unsupported("refinement recipe does not support this input format")
+                }
+                let preview = try store.previewRefinement(d, presets: recipe.presets, literal: recipe.literal)
+                j.refinementReport = AutomationRefinementReport(recipe: recipe, preview: preview)
+                if let candidate = preview.candidate { d = candidate }
+            }
+            // Review both reports together before approving. Template pre-approval never
+            // implicitly approves a new refinement recipe, even if it only has fixed rules.
+            let templateNeedsReview = j.report?.requiresConfirmation == true && !options.confirmChanges
+            let refinementNeedsReview = (j.refinementReport?.changedUnits ?? 0) > 0
+            if !j.confirmed && (templateNeedsReview || refinementNeedsReview) {
+                j.status = .needsConfirmation
+                j.error = "Review text changes before export"
+                return j
+            }
             // Preserve each book's own cover rather than copying a template's unrelated cover.
             if options.preserveBookCover==true{
                 if let own=draft.design?.coverImage{var design=d.design ?? BookDesign();design.coverImage=own;d.design=design}else{d.design?.coverImage=nil}
@@ -282,6 +306,19 @@ public actor AutomationQueue {
             return record.url
         }
     }
+    /// Reopen the exact committed result for in-app reading, never an unapproved candidate.
+    public func previewOutput(_ id: UUID, job: UUID) throws -> IndexedPublication {
+        let batch = try read(id)
+        guard let entry = batch.jobs.first(where: { $0.id == job }),
+              [.completed, .completedWithWarnings].contains(entry.status),
+              let name = entry.outputName, safeOutput(name),
+              BookFormat(rawValue: (name as NSString).pathExtension.lowercased()) == .epub,
+              let expected = entry.outputDigest else { throw BookError.invalid("verified EPUB output required") }
+        let url = jobFolder(id, job).appendingPathComponent("output").appendingPathComponent(name)
+        guard try Self.digestOutput(url) == expected else { throw BookError.invalid("output integrity mismatch") }
+        return try IndexedPublication.open(url, verifyAll: true)
+    }
+
     public func archiveOutputs(_ id:UUID) throws -> URL {
         let records=try outputRecords(id);guard !records.isEmpty else{throw BookError.invalid("no completed output")}
         var total=0;let destination=folder(id).appendingPathComponent("BookCraft-"+UUID().uuidString+".zip")
@@ -299,9 +336,13 @@ public actor AutomationQueue {
     private func safeOutput(_ name:String)->Bool {Self.safeName(name)}
     public func reportFile(_ id:UUID) throws -> URL {
         let b=try read(id),url=folder(id).appendingPathComponent("report.json"),encoder=JSONEncoder();encoder.outputFormatting=[.prettyPrinted,.sortedKeys]
-        // Avoid exporting embedded fonts, covers, or raw template metadata in task reports.
-        struct Report: Codable {let id:UUID;let templateName:String?;let templateRevision:Int?;let jobs:[AutomationJob]}
-        try encoder.encode(Report(id:id,templateName:b.template?.name,templateRevision:b.template?.revision,jobs:b.jobs)).write(to:url,options:.atomic);return url
+        // Do not export private book excerpts, recipe patterns, fonts or cover data.
+        var sanitized = b.jobs
+        for i in sanitized.indices {
+            sanitized[i].refinementReport = sanitized[i].refinementReport?.withoutExcerpts()
+        }
+        struct Report: Codable {let id:UUID;let templateName:String?;let templateRevision:Int?;let refinementName:String?;let jobs:[AutomationJob]}
+        try encoder.encode(Report(id:id,templateName:b.template?.name,templateRevision:b.template?.revision,refinementName:b.options.refinement?.name,jobs:sanitized)).write(to:url,options:.atomic);return url
     }
     public func delete(_ id:UUID) throws {guard active != id else {throw BookError.conflict};_ = try read(id);try fm.removeItem(at:folder(id))}
 }

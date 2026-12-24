@@ -38,12 +38,15 @@ struct AutomationHome:View{
     var body:some View{List{
         NavigationLink{AutomationSetup(model:model,single:true)}label:{MenuRow("单本转换","book")}
         NavigationLink{AutomationSetup(model:model,single:false)}label:{MenuRow("批量转换","square.stack")}
+        NavigationLink{AutomationSetup(model:model,single:false,refinementMode:true)}label:{MenuRow("批量智能精修","wand.and.stars")}
         NavigationLink{TaskHistoryView(model:model)}label:{MenuRow("历史任务","clock.arrow.circlepath")}
     }.bookPage("转换")}
 }
 struct AutomationSetup:View{
     let model:Workspace
     let single:Bool
+    var refinementMode:Bool = false
+    @AppStorage("BookCraft.refinementRecipes.v1") private var storedRecipes = Data()
     @State private var projects=Set<UUID>()
     @State private var templates:[TemplateRevision]=[]
     @State private var selection:UUID?=nil
@@ -53,6 +56,10 @@ struct AutomationSetup:View{
     @State private var createdID:UUID?
     @State private var showBatch=false
     var count:Int{projects.count}
+    private var incompatibleInput: Bool {
+        guard let recipe = options.refinement else { return false }
+        return model.projects.contains { projects.contains($0.id) && !(BookFormat(rawValue: $0.format).map { recipe.supports($0) } ?? false) }
+    }
     var body:some View{Form{
         Section("输入"){
             NavigationLink{ConversionProjectPicker(model:model,single:single,projects:$projects)}label:{
@@ -62,6 +69,25 @@ struct AutomationSetup:View{
         Section{
             NavigationLink{ConversionTemplatePicker(templates:templates,selection:$selection)}label:{
                 HStack{MenuRow("完整模板","rectangle.stack");Text(templates.first{$0.id==selection}?.name ?? "不使用").foregroundStyle(.secondary).lineLimit(1)}
+            }
+        }
+        Section("智能精修") {
+            NavigationLink {
+                BatchRefinementPicker(selection: $options.refinement, recipes: try? RefinementRecipeCatalog.decode(storedRecipes), required: refinementMode)
+            } label: {
+                HStack {
+                    MenuRow("精修方案", "wand.and.stars")
+                    Text(options.refinement?.name ?? "不使用").foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            if let recipe = options.refinement {
+                let incompatible = model.projects.filter { project in
+                    projects.contains(project.id) && !(BookFormat(rawValue: project.format).map { recipe.supports($0) } ?? false)
+                }.count
+                if incompatible > 0 {
+                    Text("\(incompatible) 本格式不兼容，请更换方案或调整输入。").font(.footnote).foregroundStyle(.orange)
+                }
+                Text("正文有修改的书籍将逐本等待确认。").font(.footnote).foregroundStyle(.secondary)
             }
         }
         Section("处理方案"){
@@ -79,15 +105,49 @@ struct AutomationSetup:View{
             NavigationLink{BatchCoverLibrary(model:model,covers:Binding(get:{options.matchedCovers ?? [:]},set:{options.matchedCovers=$0;options.preserveBookCover=true}))}label:{HStack{MenuRow("封面自动匹配","photo");Text("\(options.matchedCovers?.count ?? 0) 张").foregroundStyle(.secondary)}}
         }
         Section{
-            Button(single ? "开始转换":"开始批量转换",systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized)
+            Button(refinementMode ? "开始批量精修" : (single ? "开始转换":"开始批量转换"),systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized || (refinementMode && options.refinement == nil) || incompatibleInput)
         }
-    }.bookPage(single ? "单本转换":"批量转换").disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
-    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=c.defaultID;options.preserveBookCover=true;initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
+    }.bookPage(refinementMode ? "批量智能精修" : (single ? "单本转换":"批量转换")).disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
+    .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=refinementMode ? nil:c.defaultID;options.preserveBookCover=true;if refinementMode{options.output = .epub};initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
     .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}}}
     func create(){
         staging=true
         let inputs=model.projects.filter{projects.contains($0.id)}.map{JobInput.project($0.id)},template=templates.first{$0.id==selection},o=options
         Task{defer{staging=false};if let b=await model.queue.enqueue(inputs,template:template,options:o){createdID=b.id;showBatch=true;model.queue.start(b.id)}}
+    }
+}
+private struct BatchRefinementPicker: View {
+    @Binding var selection: RefinementRecipe?
+    let recipes: [RefinementRecipe]?
+    let required: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        List {
+            if !required {
+                Button { selection = nil; dismiss() } label: {
+                    HStack { Text("不使用精修方案"); Spacer(); if selection == nil { Image(systemName: "checkmark") } }
+                }
+            }
+            if let recipes {
+                if recipes.isEmpty {
+                    ContentUnavailableView("暂无已保存方案", systemImage: "wand.and.stars",
+                        description: Text("在任意书籍的智能精修中保存常用规则。"))
+                }
+                ForEach(recipes) { recipe in
+                    Button { selection = recipe; dismiss() } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(recipe.name).foregroundStyle(.primary)
+                                Text(recipe.supports(.epub) ? "TXT / EPUB" : "TXT").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if selection?.id == recipe.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                }
+            } else { Text("无法读取方案，原有数据仍保留。").foregroundStyle(.secondary) }
+        }.bookPage("选择精修方案")
     }
 }
 struct ConversionProjectPicker:View{
@@ -158,7 +218,7 @@ struct BatchDetail:View {
     @Environment(\.dismiss) private var dismiss
     var batch:AutomationBatch?{model.queue.batches.first{$0.id==id}}
     var body:some View {List{if let b=batch{
-        Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if model.queue.runningID==id{Text(b.cancelled ? "正在停止当前任务":b.paused ? "当前书完成后暂停":(b.jobs.first{$0.status == .running}?.phase?.label ?? "正在处理当前书…")).foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消剩余及当前任务",role:.destructive){confirmingCancel=true}}}}
+        Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if let recipe=b.options.refinement{LabeledContent("精修方案",value:recipe.name)};if model.queue.runningID==id{Text(b.cancelled ? "正在停止当前任务":b.paused ? "当前书完成后暂停":(b.jobs.first{$0.status == .running}?.phase?.label ?? "正在处理当前书…")).foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消剩余及当前任务",role:.destructive){confirmingCancel=true}}}}
         Section("文件任务"){ForEach(b.jobs){j in NavigationLink{JobDetail(model:model,batchID:id,jobID:j.id)}label:{MenuRow(j.name,j.status.symbol,j.status.label+(j.phase.map{" · "+$0.label} ?? "")+" · 尝试 \(j.attempts) 次")}}}
         Section("导出与报告"){Button("刷新成品和报告"){Task{await refreshOutputs()}};if !urls.isEmpty{Button("打包成 ZIP"){Task{archive=await model.queue.archiveURL(id)}};if let archive {ShareLink(item:archive){MenuRow("分享 ZIP 成品包","archivebox")}};ShareLink(items:urls){MenuRow("分享全部成品","square.and.arrow.up","\(urls.count) 本")}};if let report{ShareLink(item:report){MenuRow("分享任务报告","doc.text")}};Text("报告含文件名及处理告警；分享前请确认隐私。") .font(.caption)}
         Section{Button("删除本地任务与成品",role:.destructive){confirmingDelete=true}.disabled(model.queue.runningID==id)}
@@ -170,8 +230,59 @@ struct JobDetail:View {
     @State private var confirm=false
     var batch:AutomationBatch?{model.queue.batches.first{$0.id==batchID}}
     var job:AutomationJob?{batch?.jobs.first{$0.id==jobID}}
-    var body:some View{List{if let j=job{Section("任务"){LabeledContent("文件",value:j.name);LabeledContent("状态",value:j.status.label);if let phase=j.phase{LabeledContent("处理阶段",value:phase.label)};LabeledContent("尝试次数",value:String(j.attempts));if j.error != nil{Text("本次处理未完成，可检查文件后重试。").foregroundStyle(.secondary)};if let name=j.outputName{LabeledContent("成品",value:name)}};if let r=j.report{Section("整理报告"){LabeledContent("字符",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节 / 卷",value:"\(r.chapterCount) / \(r.volumeCount)");ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:String(c.count))}}};if !j.warnings.isEmpty{Section("警告"){ForEach(Array(j.warnings.enumerated()),id:\.offset){_,w in Text(w)}}};if batch?.cancelled==false && j.staged && [.needsConfirmation,.failed].contains(j.status){Button(j.status == .needsConfirmation ? "确认修改并重新加入队列":"重新加入队列"){if j.status == .needsConfirmation{confirm=true}else{Task{await model.queue.retry(batchID,job:jobID,confirmed:false)}}}};if !j.staged{Text("输入快照未建立，请重新选择该文件建立新任务。") .font(.caption)}}}.bookPage("单本任务").confirmationDialog("允许报告中的文本修改？",isPresented:$confirm){Button("确认并重试"){Task{await model.queue.retry(batchID,job:jobID,confirmed:true)}}} }
+    var body:some View{List{if let j=job{Section("任务"){LabeledContent("文件",value:j.name);LabeledContent("状态",value:j.status.label);if let phase=j.phase{LabeledContent("处理阶段",value:phase.label)};LabeledContent("尝试次数",value:String(j.attempts));if j.error != nil{Text("本次处理未完成，可检查文件后重试。").foregroundStyle(.secondary)};if let name=j.outputName{LabeledContent("成品",value:name)}};if let r=j.report{Section("整理报告"){LabeledContent("字符",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节 / 卷",value:"\(r.chapterCount) / \(r.volumeCount)");ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in LabeledContent(c.rule,value:String(c.count))}}};if let refinement=j.refinementReport {
+            Section("精修结果"){
+                LabeledContent("方案",value:refinement.recipeName)
+                LabeledContent(refinement.isEPUB ? "变化段落":"变化章节",value:String(refinement.changedUnits))
+                ForEach(refinement.rules){rule in LabeledContent(rule.title,value:"\(rule.matches) 次匹配")}
+                if !refinement.examples.isEmpty {
+                    NavigationLink{BatchRefinementExamples(report:refinement)}label:{MenuRow("修改前后","rectangle.split.2x1")}
+                }
+            }
+        };if let name=j.outputName,name.lowercased().hasSuffix(".epub"),j.outputDigest != nil,
+            [.completed,.completedWithWarnings].contains(j.status){
+            Section("成品"){NavigationLink{BatchOutputReader(model:model,batchID:batchID,jobID:jobID)}label:{MenuRow("阅读实际成品","book")}}
+        };if !j.warnings.isEmpty{Section("警告"){ForEach(Array(j.warnings.enumerated()),id:\.offset){_,w in Text(w)}}};if batch?.cancelled==false && j.staged && [.needsConfirmation,.failed].contains(j.status){Button(j.status == .needsConfirmation ? "确认修改并重新加入队列":"重新加入队列"){if j.status == .needsConfirmation{confirm=true}else{Task{await model.queue.retry(batchID,job:jobID,confirmed:false)}}}};if !j.staged{Text("输入快照未建立，请重新选择该文件建立新任务。") .font(.caption)}}}.bookPage("单本任务").confirmationDialog("允许报告中的文本修改？",isPresented:$confirm){Button("确认并重试"){Task{await model.queue.retry(batchID,job:jobID,confirmed:true)}}} }
 }
+private struct BatchRefinementExamples: View {
+    let report: AutomationRefinementReport
+    var body: some View {
+        List {
+            ForEach(report.examples) { example in
+                Section(example.title) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("修改前").font(.caption).foregroundStyle(.secondary)
+                        Text(example.before).textSelection(.enabled)
+                        Divider()
+                        Text("修改后").font(.caption).foregroundStyle(.secondary)
+                        Text(example.after).textSelection(.enabled)
+                    }.padding(.vertical, 4)
+                }
+            }
+            Section { Text("最多展示二十个变化单元的首处差异。·、□、⇥、↵ 表示空白字符。").font(.footnote).foregroundStyle(.secondary) }
+        }.bookPage("修改前后")
+    }
+}
+
+private struct BatchOutputReader: View {
+    let model: Workspace
+    let batchID: UUID
+    let jobID: UUID
+    @State private var publication: IndexedPublication?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let publication { OutputPreview(publication: publication) }
+            else if failed { ContentUnavailableView("成品无法读取", systemImage: "exclamationmark.triangle") }
+            else { ProgressView("正在验证成品") }
+        }.task {
+            do { publication = try await model.queue.engine.previewOutput(batchID, job: jobID) }
+            catch { failed = true; model.queue.error = UserFacingError.message(error) }
+        }
+    }
+}
+
 private extension JobStatus {
     var label:String{switch self{case .queued:"等待";case .running:"处理中";case .needsConfirmation:"待确认";case .failed:"失败";case .completed:"完成";case .completedWithWarnings:"完成，有警告";case .cancelled:"已取消"}}
     var symbol:String{switch self{case .queued:"clock";case .running:"hourglass";case .needsConfirmation:"exclamationmark.bubble";case .failed:"exclamationmark.triangle";case .completed:"checkmark.circle";case .completedWithWarnings:"checkmark.seal";case .cancelled:"xmark.circle"}}

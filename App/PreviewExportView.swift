@@ -28,7 +28,8 @@ struct PreviewExportView:View {
     }
 }
 struct OutputPreview:View{
-    let publication:IndexedPublication,draft:ProjectDraft
+    let publication:IndexedPublication
+    let design:BookDesign?
     @State private var page:Int
     @State private var anchor:String?
     @State private var history:[Int]=[]
@@ -36,12 +37,15 @@ struct OutputPreview:View{
     @State private var rendered:String?
     @State private var failed=false
     init(publication:IndexedPublication,draft:ProjectDraft,initialPage:Int=0,initialAnchor:String?=nil){
-        self.publication=publication;self.draft=draft;_page=State(initialValue:initialPage);_anchor=State(initialValue:initialAnchor)
+        self.publication=publication;self.design=draft.effectiveDesign;_page=State(initialValue:initialPage);_anchor=State(initialValue:initialAnchor)
+    }
+    init(publication:IndexedPublication){
+        self.publication=publication;self.design=nil;_page=State(initialValue:0);_anchor=State(initialValue:nil)
     }
     var body:some View{VStack(spacing:0){
         HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(publication.documentCount)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=publication.documentCount)}.padding().labelStyle(.iconOnly)
         if !history.isEmpty{Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
-        if let header=draft.effectiveDesign?.typography?.previewHeader{PreviewFurniture(config:header,publication:publication,page:page)}
+        if let header=design?.typography?.previewHeader{PreviewFurniture(config:header,publication:publication,page:page)}
         Group{
             if let rendered{SafePreview(html:rendered,navigate:{url in
                 let p=publication;Task{
@@ -52,9 +56,9 @@ struct OutputPreview:View{
             else if failed{ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle")}
             else{ProgressView("读取当前文档").frame(maxHeight:.infinity)}
         }
-        if let footer=draft.effectiveDesign?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
+        if let footer=design?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
     }.bookPage("成品排版预览").task(id:revision){
-        rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=draft.effectiveDesign
+        rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=design
         let worker=Task.detached(priority:.userInitiated){try p.previewHTML(page:i,design:d,anchor:a)}
         do{let html=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()});if !Task.isCancelled{rendered=html}}
         catch{if !Task.isCancelled{failed=true}}

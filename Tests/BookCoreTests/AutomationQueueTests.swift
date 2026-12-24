@@ -9,6 +9,68 @@ import XCTest
         let projects=ProjectStore(root:root.appendingPathComponent("projects"))
         return (root,projects,AutomationQueue(root:root.appendingPathComponent("queue"),projects:projects))
     }
+    func testBatchRefinementRequiresReviewAndKeepsFrozenInput() async throws {
+        let (root, store, queue) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("book.txt")
+        let raw = Data("正文私密示例  \n\n\n下一段".utf8)
+        try raw.write(to: source)
+        let draft = try store.importFile(source)
+        var options = AutomationOptions()
+        options.output = .epub
+        options.confirmChanges = true // template approval must not approve refinement
+        options.refinement = try RefinementRecipe(name: "标准清洗", presets: [.trailingWhitespace, .extraBlankLines])
+        let batch = try await queue.enqueue([.project(draft.id)], options: options)
+        let edited = try store.save(store.edit(draft, operation: .replaceText(ReplaceRule("下一段", "后来修改"))))
+        try await queue.resume(batch.id)
+        _ = try await queue.runNext(batch.id)
+        let review = try await queue.read(batch.id)
+        XCTAssertEqual(review.jobs.first?.status, .needsConfirmation)
+        XCTAssertEqual(review.jobs.first?.refinementReport?.changedUnits, 1)
+        XCTAssertEqual(review.jobs.first?.refinementReport?.rules.map(\.matches), [1, 1])
+        XCTAssertTrue(review.jobs.first?.refinementReport?.examples.isEmpty == false)
+        let none = try await queue.outputs(batch.id)
+        XCTAssertTrue(none.isEmpty)
+        let report = try await queue.reportFile(batch.id)
+        XCTAssertFalse(String(decoding: try Data(contentsOf: report), as: UTF8.self).contains("正文私密示例"))
+        let job = try XCTUnwrap(review.jobs.first)
+        do { try await queue.retry(batch.id, job: job.id); XCTFail("confirmation required") } catch {}
+        try await queue.retry(batch.id, job: job.id, confirmChanges: true)
+        _ = try await queue.runNext(batch.id)
+        let urls = try await queue.outputs(batch.id)
+        XCTAssertEqual(urls.count, 1)
+        let publication = try await queue.previewOutput(batch.id, job: job.id)
+        let text = try publication.materialize().chapters.map(\.text).joined(separator: "\n")
+        XCTAssertTrue(text.contains("下一段"))
+        XCTAssertFalse(text.contains("后来修改"))
+        XCTAssertEqual(try store.read(draft.id).revision, edited.revision)
+        XCTAssertNil(try store.recovery(draft.id))
+        XCTAssertEqual(try Data(contentsOf: source), raw)
+        try Data("tampered".utf8).write(to: urls[0])
+        do { _ = try await queue.previewOutput(batch.id, job: job.id); XCTFail("tampered output accepted") } catch {}
+    }
+
+    func testBatchRefinementNoMatchAndUnsupportedFormatIsolation() async throws {
+        let (root, _, queue) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let txt = root.appendingPathComponent("clean.txt")
+        let epub = root.appendingPathComponent("book.epub")
+        try Data("正文".utf8).write(to: txt)
+        let book = try BookEngine.parse(Data("正文".utf8), format: .txt)
+        try BookEngine.export(book, as: .epub).write(to: epub)
+        var options = AutomationOptions()
+        options.refinement = try RefinementRecipe(name: "空白整理", presets: [.trailingWhitespace])
+        let batch = try await queue.enqueue([.file(epub, nil), .file(txt, nil)], options: options)
+        try await queue.resume(batch.id)
+        while try await queue.runNext(batch.id) {}
+        let result = try await queue.read(batch.id)
+        XCTAssertEqual(result.jobs[0].status, .failed)
+        XCTAssertTrue([.completed, .completedWithWarnings].contains(result.jobs[1].status))
+        XCTAssertEqual(result.jobs[1].refinementReport?.changedUnits, 0)
+        let outputs = try await queue.outputs(batch.id)
+        XCTAssertEqual(outputs.count, 1)
+    }
+
     func testFrozenTemplateAndSingleBatchEquivalence() async throws {
         let (root,store,q)=try fixture();defer{try? FileManager.default.removeItem(at:root)}
         let source=root.appendingPathComponent("小说.txt"),raw=Data("第一章\n甲\n第二章\n乙".utf8);try raw.write(to:source)

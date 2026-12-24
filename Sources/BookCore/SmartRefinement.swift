@@ -73,14 +73,14 @@ public struct RefinementReport: Sendable {
     public let isEPUB: Bool
 }
 
-public struct RefinementExample: Sendable, Identifiable {
+public struct RefinementExample: Codable, Sendable, Identifiable {
     public let id: Int
     public let title: String
     public let before: String
     public let after: String
 }
 
-public struct RefinementRuleResult: Sendable, Identifiable {
+public struct RefinementRuleResult: Codable, Sendable, Identifiable {
     public let id: Int
     public let title: String
     public let matches: Int
@@ -95,6 +95,29 @@ public struct RefinementPreview: Sendable {
     let baseDigest: String
     let candidate: ProjectDraft?
     public var canApply: Bool { candidate != nil && changedUnits > 0 }
+}
+
+/// Bounded review persisted in a private batch manifest. Shared reports omit excerpts.
+public struct AutomationRefinementReport: Codable, Sendable {
+    public let recipeName: String
+    public let rules: [RefinementRuleResult]
+    public let changedUnits: Int
+    public let isEPUB: Bool
+    public private(set) var examples: [RefinementExample]
+
+    init(recipe: RefinementRecipe, preview: RefinementPreview) {
+        recipeName = recipe.name
+        rules = preview.rules
+        changedUnits = preview.changedUnits
+        isEPUB = preview.isEPUB
+        examples = Array(preview.examples.prefix(20))
+    }
+
+    func withoutExcerpts() -> Self {
+        var copy = self
+        copy.examples = []
+        return copy
+    }
 }
 
 enum SmartRefinement {

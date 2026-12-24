@@ -422,6 +422,7 @@ struct RootView:View {
                     Section("快捷入口"){
                         NavigationLink{AutomationSetup(model:model,single:true)}label:{PrimaryMenuRow("单本转换","book")}
                         NavigationLink{AutomationSetup(model:model,single:false)}label:{PrimaryMenuRow("批量转换","square.stack")}
+                        NavigationLink{AutomationSetup(model:model,single:false,refinementMode:true)}label:{PrimaryMenuRow("批量智能精修","wand.and.stars")}
                         NavigationLink{TaskHistoryView(model:model)}label:{PrimaryMenuRow("历史任务","clock.arrow.circlepath")}
                         NavigationLink{List(model.projects.sorted{$0.modified>$1.modified}){d in Button{open(d)}label:{MenuRow(d.title,"book.closed")}}.bookPage("最近项目")}label:{PrimaryMenuRow("最近项目","clock")}
                     }
