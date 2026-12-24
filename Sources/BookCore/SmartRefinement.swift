@@ -1,13 +1,13 @@
 import Foundation
 
 /// Conservative, user-selected repairs. No rule removes suspected advertisements automatically.
-public enum RefinementPreset: String, CaseIterable, Hashable, Sendable {
+public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable {
     case trailingWhitespace, extraBlankLines, zeroWidthSpace
 
     public var title: String {
         switch self {
         case .trailingWhitespace: "清除行尾空白"
-        case .extraBlankLines: "压缩连续空行（单次）"
+        case .extraBlankLines: "压缩连续空行"
         case .zeroWidthSpace: "移除零宽空格"
         }
     }
@@ -16,11 +16,10 @@ public enum RefinementPreset: String, CaseIterable, Hashable, Sendable {
         format == .txt || self == .zeroWidthSpace
     }
 
-    var rule: ReplaceRule {
+    var operation: EditorOperation {
         switch self {
-        case .trailingWhitespace: ReplaceRule("[ \t　]+$", "", regex: true)
-        case .extraBlankLines: ReplaceRule("\n\n\n", "\n\n")
-        case .zeroWidthSpace: ReplaceRule("\u{200B}", "")
+        case .trailingWhitespace, .extraBlankLines: .refineText(self)
+        case .zeroWidthSpace: .replaceText(ReplaceRule("\u{200B}", ""))
         }
     }
 }
@@ -42,7 +41,7 @@ public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
     public var guidance: String {
         switch self {
         case .trailingWhitespace: "可通过自动修复清除。"
-        case .extraBlankLines: "单次压缩三连换行；较长空行可再次检查。"
+        case .extraBlankLines: "将三个及更多连续换行压缩为两个，保留正常段落间距。"
         case .zeroWidthSpace: "可能是有意设置的换行位置，请先比较效果。"
         case .replacementCharacter: "请核对原书或编码；不猜测缺失文字。"
         case .possibleNotice: "请逐条核对，使用自定义替换；不会自动删除。"
@@ -97,6 +96,55 @@ public struct RefinementPreview: Sendable {
 enum SmartRefinement {
     private static let notices = ["请记住本站域名", "請記住本站域名", "手机用户请浏览", "手機用戶請瀏覽", "本章未完，点击下一页", "本章未完，點擊下一頁", "最新网址", "最新網址"]
 
+    /// Fixed, linear TXT rules are independent of generic regex size and line limits.
+    static func transform(_ operation: EditorOperation, in text: String) throws -> (String, Int) {
+        switch operation {
+        case let .replaceText(rule): return try TextTransform.replacement(rule, in: text)
+        case let .refineText(preset):
+            guard preset == .trailingWhitespace || preset == .extraBlankLines else {
+                throw BookError.invalid("TXT refinement operation")
+            }
+            guard text.utf8.count <= ZIP.entryLimit else { throw BookError.limit("refinement input") }
+            var output = "", count = 0, checked = 0
+            output.reserveCapacity(text.utf8.count)
+            if preset == .extraBlankLines {
+                var run = 0
+                for character in text {
+                    checked += 1
+                    if checked % 4096 == 0 { try Task.checkCancellation() }
+                    if character == "\n" {
+                        run += 1
+                        if run > 2 { count += 1; continue }
+                    } else { run = 0 }
+                    output.append(character)
+                }
+            } else {
+                var start = text.startIndex, end = start, pendingEnd = start
+                while end < text.endIndex {
+                    checked += 1
+                    if checked % 4096 == 0 { try Task.checkCancellation() }
+                    let character = text[end]
+                    if character == "\n" {
+                        output.append(contentsOf: text[start..<pendingEnd])
+                        if pendingEnd != end { count += 1 }
+                        output.append("\n")
+                        text.formIndex(after: &end)
+                        start = end
+                        pendingEnd = end
+                    } else {
+                        text.formIndex(after: &end)
+                        if character != " " && character != "\t" && character != "　" { pendingEnd = end }
+                    }
+                }
+                output.append(contentsOf: text[start..<pendingEnd])
+                if pendingEnd != end { count += 1 }
+            }
+            try Task.checkCancellation()
+            return (output, count)
+        default: throw BookError.invalid("refinement operation")
+        }
+    }
+
     static func visible(_ text: String) -> String {
         text.replacingOccurrences(of: "\u{200B}", with: "⟦零宽空格⟧")
             .replacingOccurrences(of: "\t", with: "⇥")
@@ -110,8 +158,8 @@ enum SmartRefinement {
         var samples: [RefinementIssue: [RefinementLocation]] = [:]
         var seenHeadings = Set<String>()
         var units = 0
-        func record(_ issue: RefinementIssue, title: String, text: String) {
-            counts[issue, default: 0] += 1
+        func record(_ issue: RefinementIssue, title: String, text: String, amount: Int = 1) {
+            counts[issue, default: 0] += amount
             let old = samples[issue, default: []]
             if old.count < 5 {
                 let excerpt = visible(String(text.prefix(160))) + (text.count > 160 ? "…" : "")
@@ -125,10 +173,16 @@ enum SmartRefinement {
                 var start = text.startIndex
                 while let range = text.range(of: "\n\n\n", options: .literal, range: start..<text.endIndex) {
                     try Task.checkCancellation()
+                    var end = range.upperBound, excess = 1
+                    while end < text.endIndex, text[end] == "\n" {
+                        text.formIndex(after: &end)
+                        excess += 1
+                        if excess % 4096 == 0 { try Task.checkCancellation() }
+                    }
                     let a = text.index(range.lowerBound, offsetBy: -35, limitedBy: text.startIndex) ?? text.startIndex
                     let b = text.index(range.upperBound, offsetBy: 35, limitedBy: text.endIndex) ?? text.endIndex
-                    record(.extraBlankLines, title: title, text: String(text[a..<b]))
-                    start = range.upperBound
+                    record(.extraBlankLines, title: title, text: String(text[a..<b]), amount: excess)
+                    start = end
                 }
             }
             for (index, part) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
@@ -183,10 +237,10 @@ extension ProjectStore {
               Set(presets).count == presets.count,
               presets.allSatisfy({ $0.supports(format) }) else { throw BookError.invalid("refinement presets") }
         // Canonical order keeps previews reproducible regardless of toggle order.
-        var named = RefinementPreset.allCases.filter { presets.contains($0) }.map { ($0.title, $0.rule) }
+        var named = RefinementPreset.allCases.filter { presets.contains($0) }.map { ($0.title, $0.operation) }
         if let literal {
             guard !literal.regex, !literal.pattern.isEmpty, literal.pattern != literal.replacement else { throw BookError.invalid("literal refinement") }
-            named.append(("自定义文字替换", literal))
+            named.append(("自定义文字替换", EditorOperation.replaceText(literal)))
         }
         guard !named.isEmpty else { throw BookError.invalid("empty refinement") }
         let original = try book(draft)
@@ -197,7 +251,7 @@ extension ProjectStore {
             try Task.checkCancellation()
             var result = text
             for i in named.indices {
-                let (next, count) = try TextTransform.replacement(named[i].1, in: result)
+                let (next, count) = try SmartRefinement.transform(named[i].1, in: result)
                 counts[i] += count
                 result = next
             }
@@ -211,7 +265,7 @@ extension ProjectStore {
         }
         // Use the existing validated edit path (including EPUB structure/link protection).
         // Do not stage zero-match rules or write anything during preview.
-        let operations = named.indices.filter { counts[$0] > 0 }.map { EditorOperation.replaceText(named[$0].1) }
+        let operations = named.indices.filter { counts[$0] > 0 }.map { named[$0].1 }
         let candidate = changed > 0 ? try edit(draft, operations: operations) : nil
         let summaries = named.indices.map { RefinementRuleResult(id: $0, title: named[$0].0, matches: counts[$0]) }
         return RefinementPreview(rules: summaries, changedUnits: changed, examples: examples,

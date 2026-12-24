@@ -512,6 +512,7 @@ struct SmartRefinementView: View {
 
     private func scan() async {
         let draft = context.draft.wrappedValue
+        preview = nil
         if let result = await model.work(queueIfBusy: true, { try $0.inspectRefinement(draft) }) {
             report = result
             if !initialized {
@@ -527,7 +528,7 @@ struct SmartRefinementView: View {
     private func prepare() async {
         let draft = context.draft.wrappedValue
         let presets = RefinementPreset.allCases.filter { selected.contains($0) }
-        let literal = find.isEmpty ? nil : ReplaceRule(find, replacement)
+        let literal = find.isEmpty || find == replacement ? nil : ReplaceRule(find, replacement)
         preview = nil
         applied = false
         preview = await model.work { try $0.previewRefinement(draft, presets: presets, literal: literal) }

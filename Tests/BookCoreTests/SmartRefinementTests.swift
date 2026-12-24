@@ -43,6 +43,19 @@ final class SmartRefinementTests: XCTestCase {
         }
     }
 
+    func testFixedRulesHandleLongLinesAndBlankRuns() throws {
+        let long = String(repeating: "a", count: 2_100_000)
+        let input = long + " \t　\n\n\n\n\n\n\n末尾  "
+        let trimmed = try SmartRefinement.transform(.refineText(.trailingWhitespace), in: input)
+        XCTAssertEqual(trimmed.1, 2)
+        let collapsed = try SmartRefinement.transform(.refineText(.extraBlankLines), in: trimmed.0)
+        XCTAssertEqual(collapsed.1, 5)
+        XCTAssertEqual(collapsed.0, long + "\n\n末尾")
+        XCTAssertEqual(try SmartRefinement.transform(.refineText(.extraBlankLines), in: collapsed.0).1, 0)
+        XCTAssertEqual(try SmartRefinement.transform(.refineText(.trailingWhitespace), in: collapsed.0).1, 0)
+        XCTAssertThrowsError(try SmartRefinement.transform(.refineText(.zeroWidthSpace), in: "abc"))
+    }
+
     func testNoMatchAndStaleUnsavedPreview() throws {
         try withProject(Data("原书内容".utf8), extension: "txt") { store, draft, _ in
             let empty = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("不存在", ""))

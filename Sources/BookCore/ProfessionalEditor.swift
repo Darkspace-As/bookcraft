@@ -11,6 +11,7 @@ public enum EditorOperation: Codable, Sendable {
     case replaceChapter(chapter:Int,text:String)
     case replaceLines(chapter:Int,start:Int,count:Int,text:String)
     case replaceText(ReplaceRule)
+    case refineText(RefinementPreset)
     case metadata(title:String,author:String)
     case paragraph(path:String,index:Int,text:String)
     case stylesheet(path:String,css:String)
@@ -18,7 +19,7 @@ public enum EditorOperation: Codable, Sendable {
     case addImage(chapter:Int,name:String,data:Data,alt:String)
     case renameImage(path:String,name:String)
     case deleteImage(path:String)
-    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
+    public var label:String{switch self{case .appendChapter:"新增章节";case .epubSplit,.split:"拆分章节";case .epubMerge,.merge:"合并章节";case .move:"移动章节";case .rename:"章节改名";case .replaceChapter,.replaceLines,.paragraph:"正文编辑";case .replaceText:"全文替换";case .refineText:"智能精修";case .metadata:"书籍资料";case .stylesheet:"样式表";case .image:"替换图片";case .addImage:"插入图片";case .renameImage:"图片改名";case .deleteImage:"删除图片"}}
 }
 public struct EditorHistory: Codable, Sendable {
     public var operations:[EditorOperation]=[]
@@ -150,9 +151,9 @@ public enum ProfessionalEditor {
                 try check(i);let c=chapters[i];var lines=c.text.components(separatedBy:"\n")
                 guard start>=0,count>0,count<=200,start<lines.count,count<=lines.count-start,text.utf8.count<=500_000,!text.contains("\0") else {throw BookError.invalid("line block")}
                 lines.replaceSubrange(start..<start+count,with:text.components(separatedBy:"\n"));chapters[i]=Chapter(title:c.title,text:lines.joined(separator:"\n"),volume:c.volume)
-            case let .replaceText(rule):
+            case .replaceText, .refineText:
                 var total=0
-                for i in chapters.indices {let c=chapters[i],text=try TextTransform.replacement(rule,in:c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
+                for i in chapters.indices {let c=chapters[i],text=try SmartRefinement.transform(op,in:c.text).0;total += text.utf8.count+1;guard total<=ZIP.entryLimit else {throw BookError.limit("replacement total")};chapters[i]=Chapter(title:c.title,text:text,volume:c.volume)}
             default:throw BookError.unsupported("EPUB-only edit")
             }
             guard chapters.count<ZIP.countLimit-8,chapters.reduce(0,{$0+$1.text.utf8.count+1})<=ZIP.entryLimit else {throw BookError.limit("edited text")}
