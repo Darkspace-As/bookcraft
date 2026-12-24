@@ -290,7 +290,45 @@ enum SmartRefinement {
     }
 }
 
+/// Two read-only, rendered EPUB snapshots of the same draft. Neither is an export
+/// or a saved project. Reading is indexed, with chapter content loaded on demand.
+public struct RefinementPublicationComparison: Sendable {
+    public let before: IndexedPublication
+    public let after: IndexedPublication
+    public let design: BookDesign?
+
+    public var aligned: Bool {
+        before.documentPaths == after.documentPaths
+    }
+}
+
 extension ProjectStore {
+    public func compareRefinementPublications(_ preview: RefinementPreview, to draft: ProjectDraft) throws -> RefinementPublicationComparison {
+        guard preview.canApply, let candidate = preview.candidate,
+              try SmartRefinement.digest(draft) == preview.baseDigest else { throw BookError.conflict }
+        try Task.checkCancellation()
+        let fm = FileManager.default
+        let folder = fm.temporaryDirectory.appendingPathComponent("BookCraft-refinement-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: folder) }
+        let before = folder.appendingPathComponent("before.epub")
+        let after = folder.appendingPathComponent("after.epub")
+        try writeEPUB(draft, to: before)
+        try Task.checkCancellation()
+        try writeEPUB(candidate, to: after)
+        try Task.checkCancellation()
+        // Materialize only the compressed archive bytes, not uncompressed chapters
+        // or images, so temporary files can be removed before returning the result.
+        func read(_ url: URL, title: String) throws -> IndexedPublication {
+            let bytes = try AutomationQueue.readBounded(url, limit: ZIP.totalLimit)
+            return try IndexedPublication.build(ZIP.index(bytes), title: title, verifyAll: true)
+        }
+        let original = try read(before, title: draft.title)
+        let revised = try read(after, title: candidate.title)
+        try Task.checkCancellation()
+        return RefinementPublicationComparison(before: original, after: revised, design: candidate.effectiveDesign)
+    }
+
     public func inspectRefinement(_ draft: ProjectDraft) throws -> RefinementReport {
         try SmartRefinement.inspect(book(draft))
     }

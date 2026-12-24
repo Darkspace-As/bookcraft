@@ -315,8 +315,12 @@ public actor AutomationQueue {
               BookFormat(rawValue: (name as NSString).pathExtension.lowercased()) == .epub,
               let expected = entry.outputDigest else { throw BookError.invalid("verified EPUB output required") }
         let url = jobFolder(id, job).appendingPathComponent("output").appendingPathComponent(name)
-        guard try Self.digestOutput(url) == expected else { throw BookError.invalid("output integrity mismatch") }
-        return try IndexedPublication.open(url, verifyAll: true)
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, size >= 0, size <= ZIP.totalLimit else { throw BookError.invalid("output file") }
+        let bytes = try Self.readBounded(url, limit: ZIP.totalLimit)
+        guard bytes.count == size, ContentDigest.sha256(bytes) == expected else { throw BookError.invalid("output integrity mismatch") }
+        return try IndexedPublication.build(ZIP.index(bytes), title: (name as NSString).deletingPathExtension, verifyAll: true)
     }
 
     public func archiveOutputs(_ id:UUID) throws -> URL {

@@ -56,6 +56,26 @@ final class SmartRefinementTests: XCTestCase {
         XCTAssertThrowsError(try SmartRefinement.transform(.refineText(.zeroWidthSpace), in: "abc"))
     }
 
+    func testRenderedComparisonDoesNotWriteProjectOrExport() throws {
+        let raw = Data("第一章\n甲原文\n第二章\n乙原文".utf8)
+        try withProject(raw, extension: "txt") { store, draft, url in
+            let preview = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("原文", "修订"))
+            let comparison = try store.compareRefinementPublications(preview, to: draft)
+            XCTAssertTrue(comparison.aligned)
+            XCTAssertEqual(comparison.before.documentCount, comparison.after.documentCount)
+            XCTAssertTrue(try comparison.before.materialize().chapters.map(\.text).joined().contains("甲原文"))
+            XCTAssertTrue(try comparison.after.materialize().chapters.map(\.text).joined().contains("甲修订"))
+            XCTAssertTrue(try comparison.after.previewHTML(page: 0, design: comparison.design).contains("修订"))
+            XCTAssertNil(try store.recovery(draft.id))
+            XCTAssertEqual(try store.read(draft.id).revision, draft.revision)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: store.root.appendingPathComponent("Exports").path))
+            XCTAssertEqual(try Data(contentsOf: url), raw)
+            var changed = draft
+            changed.title = "另一次编辑"
+            XCTAssertThrowsError(try store.compareRefinementPublications(preview, to: changed))
+        }
+    }
+
     func testNoMatchAndStaleUnsavedPreview() throws {
         try withProject(Data("原书内容".utf8), extension: "txt") { store, draft, _ in
             let empty = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("不存在", ""))

@@ -493,6 +493,12 @@ struct SmartRefinementView: View {
                             MenuRow("查看修改前后", "rectangle.split.2x1", "\(preview.examples.count) 个变化示例")
                         }
                     }
+                    if preview.canApply {
+                        NavigationLink {
+                            RefinementPublicationReviewView(model: model, draft: context.draft.wrappedValue, preview: preview)
+                        } label: { MenuRow("成品排版对照", "book.pages") }
+                        .disabled(model.busy)
+                    }
                     Button("应用到草稿", systemImage: "checkmark") { confirming = true }
                         .disabled(!preview.canApply || model.busy)
                 }
@@ -666,6 +672,12 @@ private struct NoticeReviewView: View {
                 Section("确认结果") {
                     LabeledContent("处理位置", value: "\(preview.rules.first?.matches ?? 0) 处")
                     NavigationLink { RefinementComparisonView(preview: preview) } label: { MenuRow("修改前后", "rectangle.split.2x1") }
+                    if preview.canApply {
+                        NavigationLink {
+                            RefinementPublicationReviewView(model: model, draft: context.draft.wrappedValue, preview: preview)
+                        } label: { MenuRow("成品排版对照", "book.pages") }
+                        .disabled(model.busy)
+                    }
                     Button("应用已选修复", role: .destructive) { confirming = true }.disabled(model.busy || !preview.canApply)
                 }
             }
@@ -770,5 +782,99 @@ private struct RefinementRecipesView: View {
     private func write(_ values: [RefinementRecipe]) {
         do { stored = try RefinementRecipeCatalog.encode(values) }
         catch { self.error = "方案超出限制，原有方案未修改。" }
+    }
+}
+
+
+// Render the original and candidate with the same safe local reader.
+private struct RefinementPublicationReviewView: View {
+    let model: Workspace
+    let draft: ProjectDraft
+    let preview: RefinementPreview
+    @State private var comparison: RefinementPublicationComparison?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let comparison {
+                RefinementPublicationReader(comparison: comparison)
+            } else if failed {
+                ContentUnavailableView("暂时无法生成排版对照", systemImage: "exclamationmark.triangle")
+            } else {
+                ProgressView("生成修改前后的 EPUB")
+            }
+        }.bookPage("成品排版对照")
+            .task {
+                comparison = await model.work(queueIfBusy: true) { try $0.compareRefinementPublications(preview, to: draft) }
+                if !Task.isCancelled { failed = comparison == nil }
+            }
+    }
+}
+
+private struct RefinementPublicationReader: View {
+    let comparison: RefinementPublicationComparison
+    @State private var revised = false
+    @State private var page = 0
+    @State private var anchor: String?
+    @State private var revision = 0
+    @State private var rendered: String?
+    @State private var failed = false
+
+    private var publication: IndexedPublication { revised ? comparison.after : comparison.before }
+
+    var body: some View {
+        if comparison.aligned {
+            VStack(spacing: 0) {
+                Picker("排版版本", selection: $revised) {
+                    Text("修改前").tag(false)
+                    Text("精修后").tag(true)
+                }.pickerStyle(.segmented).padding(.horizontal).padding(.top, 8)
+                    .onChange(of: revised) { anchor = nil; rendered = nil; revision += 1 }
+                HStack(spacing: 12) {
+                    Button("上一章", systemImage: "chevron.left") {
+                        page -= 1; anchor = nil; rendered = nil; revision += 1
+                    }.disabled(page == 0).labelStyle(.iconOnly)
+                    Spacer()
+                    VStack(spacing: 3) {
+                        Text(publication.chapterTitle(page)).lineLimit(1).font(.subheadline.weight(.medium))
+                        Text("\(page + 1) / \(publication.documentCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("下一章", systemImage: "chevron.right") {
+                        page += 1; anchor = nil; rendered = nil; revision += 1
+                    }.disabled(page + 1 >= publication.documentCount).labelStyle(.iconOnly)
+                }.padding()
+                Divider()
+                Group {
+                    if let rendered {
+                        SafePreview(html: rendered, navigate: { url in
+                            if let target = publication.destination(url) {
+                                page = target.page; anchor = target.fragment; self.rendered = nil; revision += 1
+                            }
+                        }).id(revision)
+                    } else if failed {
+                        ContentUnavailableView("此章暂时无法预览", systemImage: "exclamationmark.triangle")
+                    } else {
+                        ProgressView("读取章节").frame(maxHeight: .infinity)
+                    }
+                }
+            }.task(id: revision) {
+                rendered = nil; failed = false
+                let p = publication, index = page, a = anchor, design = comparison.design
+                let worker = Task.detached(priority: .userInitiated) { try p.previewHTML(page: index, design: design, anchor: a) }
+                do {
+                    let html = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                    if !Task.isCancelled { rendered = html }
+                } catch { if !Task.isCancelled { failed = true } }
+            }
+        } else {
+            List {
+                Section {
+                    Text("前后文档顺序不同，请分别检查。").font(.footnote).foregroundStyle(.secondary)
+                }
+                NavigationLink { OutputPreview(publication: comparison.before) } label: { MenuRow("修改前", "book") }
+                NavigationLink { OutputPreview(publication: comparison.after) } label: { MenuRow("精修后", "book") }
+            }
+        }
     }
 }
