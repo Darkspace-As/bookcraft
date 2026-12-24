@@ -43,6 +43,30 @@ final class Journeys: XCTestCase {
         }
     }
 
+    @MainActor func testLocalBook(){
+        let app=launch("illustrated-project")
+        tap("应用模板",in:app)
+        tap("用本书预览整书风格",in:app)
+        tap("edition-notes",in:app)
+        tap("原样",in:app)
+        let read=app.descendants(matching:.any).matching(identifier:"read-proof").firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout:40))
+        capture("local-original",app)
+        tap("套用效果",in:app)
+        XCTAssertTrue(read.waitForExistence(timeout:40))
+        capture("local-notes",app)
+        tap("确认应用到当前草稿",in:app)
+        sleep(1)
+        app.navigationBars.buttons.firstMatch.tap()
+        sleep(1)
+        app.navigationBars.buttons.firstMatch.tap()
+        tap("预览与导出",in:app)
+        tap("保存草稿并生成新文件",in:app)
+        let share=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '分享或存储成品'")).firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout:45))
+        capture("local-export",app)
+    }
+
     @MainActor func testConfiguration(){
         let app=launch()
         tap("设置",in:app)

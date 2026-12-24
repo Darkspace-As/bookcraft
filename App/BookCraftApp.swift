@@ -502,6 +502,16 @@ struct RootView:View {
         }.bookTabBehavior(minimize:model.preferences.minimizeTabsOnScroll==true)
         .task {
             await model.refresh();await model.queue.initialize()
+            #if targetEnvironment(simulator)
+            if ProcessInfo.processInfo.arguments.contains("--test-illustrated-project"),path.isEmpty {
+                do {
+                    let file=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".epub")
+                    try BookShowcase.sample().write(to:file,options:.withoutOverwriting)
+                    defer{try? FileManager.default.removeItem(at:file)}
+                    if let draft=await model.importFile(file){open(ProjectSummary(draft))}
+                }catch{model.error=UserFacingError.message(error)}
+            }
+            #endif
             if ProcessInfo.processInfo.arguments.contains("--bookcraft-import-smoke") {
                 let passed=await model.diagnosticImport()
                 let marker=model.logsURL.deletingLastPathComponent().appendingPathComponent("import-smoke.txt")

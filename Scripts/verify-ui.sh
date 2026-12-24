@@ -39,7 +39,7 @@ out="${BOOKCRAFT_UI_CAPTURE_DIR:?set a new capture directory}"
 mkdir -p "$out"
 status=0
 xcodebuild test -project BookCraft.xcodeproj -scheme BookCraft -configuration Debug \
-  -destination "id=$created" -derivedDataPath "$work/debug" -parallel-testing-enabled NO \
+  -destination "id=$created" -derivedDataPath "$work/debug" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
   -resultBundlePath "$work/UI.xcresult" || status=$?
 if [[ -d "$work/UI.xcresult" ]]; then
   xcrun xcresulttool export attachments --path "$work/UI.xcresult" --output-path "$out/screens"
