@@ -293,6 +293,17 @@ public struct ProjectStore: Sendable {
         try BookEngine.save(candidate,to:destination,protecting:source(d),design:d.effectiveDesign)
         return candidate.wordCount
     }
+    /// Content-only index; never adds design pages to editable chapter coordinates.
+    func withVisualPublication<T>(_ d: ProjectDraft, _ action: (IndexedPublication) throws -> T) throws -> T {
+        if let indexed = try indexedPublication(d) { return try action(indexed) }
+        guard ProfessionalEditor.supportsDiskHistory(d.editorHistory) else { throw BookError.unsupported("visual EPUB history") }
+        return try withDiskEditedEPUB(d) { publication in
+            guard publication.title == d.title, publication.author == d.author else {
+                throw BookError.unsupported("use professional metadata editor")
+            }
+            return try action(publication)
+        }
+    }
     private func withDiskEditedEPUB<T>(_ d:ProjectDraft,_ action:(IndexedPublication)throws->T)throws->T{
         guard d.format=="epub",d.textOverride==nil,d.plan==nil,let history=d.editorHistory else{throw BookError.unsupported("EPUB draft text plan")}
         let original=try IndexedPublication.build(ZIP.index(file:source(d)),title:(d.filename as NSString).deletingPathExtension,verifyAll:false)

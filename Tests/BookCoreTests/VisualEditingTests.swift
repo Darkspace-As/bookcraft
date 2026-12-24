@@ -1,0 +1,92 @@
+import Foundation
+import XCTest
+@testable import BookCore
+
+final class VisualEditingTests: XCTestCase {
+    func testVisualTXTBlockPreviewAndRecovery() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("book.txt")
+        let raw = Data((0..<45).map { "正文\($0)" }.joined(separator: "\n").utf8)
+        try raw.write(to: url)
+        let store = ProjectStore(root: root.appendingPathComponent("projects"))
+        let draft = try store.importFile(url)
+        XCTAssertEqual(try store.visualChapters(draft).count, 1)
+        let page = try store.visualChapterPage(draft, chapter: 0, offset: 20)
+        XCTAssertEqual(page.blocks.first?.id, 20)
+        XCTAssertEqual(page.totalBlocks, 45)
+        XCTAssertTrue(page.hasNext)
+        XCTAssertThrowsError(try store.visualChapterPage(draft, chapter: 0, offset: 1))
+        XCTAssertThrowsError(try store.previewVisualBlock(draft, page: page, block: 0, replacement: "错位"))
+        let preview = try store.previewVisualBlock(draft, page: page, block: 21, replacement: "修订21")
+        XCTAssertTrue(preview.afterHTML.contains("修订21"))
+        XCTAssertNil(try store.recovery(draft.id))
+        let applied = try store.applyVisualBlock(preview, to: draft)
+        let lines = try store.book(applied).chapters[0].text.components(separatedBy: "\n")
+        XCTAssertEqual(lines[21], "修订21")
+        XCTAssertEqual(lines[20], "正文20")
+        XCTAssertEqual(lines[22], "正文22")
+        XCTAssertNotNil(try store.recovery(draft.id))
+        XCTAssertThrowsError(try store.applyVisualBlock(preview, to: applied))
+        XCTAssertEqual(try store.book(store.undoEdit(applied)).chapters[0].text, String(decoding: raw, as: UTF8.self))
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+    }
+
+    func testIndexedVisualEPUBKeepsNestedMarkupAndAnchor() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let b = try BookEngine.parse(Data("正文".utf8), format: .txt)
+        var files = try ZIP.read(BookEngine.export(b, as: .epub))
+        files["EPUB/c1.xhtml"] = Data("<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>书</title></head><body><p id=\"x\">原文</p><p>保护<a href=\"#x\">链接</a></p><p>后文</p></body></html>".utf8)
+        let raw = try ZIP.write([("mimetype", BookEngine.mime)] + files.keys.filter { $0 != "mimetype" }.sorted().map { ($0, files[$0]!) })
+        let url = root.appendingPathComponent("book.epub")
+        try raw.write(to: url)
+        let store = ProjectStore(root: root.appendingPathComponent("projects"))
+        let draft = try store.importFile(url)
+        let page = try store.visualChapterPage(draft, chapter: 0)
+        XCTAssertEqual(page.blocks.compactMap(\.editableText), ["原文", "后文"])
+        let preview = try store.previewVisualBlock(draft, page: page, block: 0, replacement: "新文")
+        let applied = try store.applyVisualBlock(preview, to: draft)
+        let refreshed = try store.visualChapterPage(applied, chapter: 0)
+        XCTAssertEqual(refreshed.blocks.first?.editableText, "新文")
+        XCTAssertTrue(refreshed.html?.contains("链接") == true)
+        let proof = try store.visualTypographySource(applied, chapter: 0)
+        var design = BookDesign(), style = Typography()
+        style.lineHeight = 2.2; design.typography = style
+        let html = try proof.render(design: design)
+        XCTAssertTrue(html.contains("新文"))
+        XCTAssertTrue(html.contains("line-height:2.2"))
+        let saved = try store.save(applied)
+        XCTAssertEqual(try ProfessionalEditor.validate(store.book(saved)).errors, [])
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+    }
+
+    func testVisualPageBoundsAndLargeBlock() throws {
+        let values = Array(repeating: "a", count: 21) + [String(repeating: "字", count: 30_000)]
+        let result = try VisualEditing.window(values, offset: 20)
+        XCTAssertEqual(result.map(\.id), [20, 21])
+        XCTAssertNil(result.last?.editableText)
+        XCTAssertEqual(result.last?.excerpt.count, 240)
+        XCTAssertThrowsError(try VisualEditing.window(values, offset: 40))
+    }
+
+    func testVisualTypographyValidationBeforeCheckpoint() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("book.txt")
+        try Data("真实正文".utf8).write(to: url)
+        let store = ProjectStore(root: root.appendingPathComponent("projects"))
+        let draft = try store.importFile(url)
+        var style = Typography(); style.lineHeight = 100
+        XCTAssertThrowsError(try store.checkpointVisualTypography(draft, style: style))
+        XCTAssertNil(try store.recovery(draft.id))
+        style.lineHeight = 2.1
+        let next = try store.checkpointVisualTypography(draft, style: style)
+        XCTAssertEqual(next.design?.typography?.lineHeight, 2.1)
+        XCTAssertEqual(try store.recovery(draft.id)?.design?.typography?.lineHeight, 2.1)
+        XCTAssertEqual(try store.read(draft.id).revision, draft.revision)
+    }
+}

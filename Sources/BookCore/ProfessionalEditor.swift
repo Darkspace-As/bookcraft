@@ -183,6 +183,15 @@ public enum ProfessionalEditor {
         guard book.format == .epub,let data=book.resources[path],path.lowercased().hasSuffix(".xhtml") else {throw BookError.invalid("XHTML resource")}
         return try leaves(data).1.enumerated().map{EditableParagraph(id:$0.offset,text:$0.element.1)}
     }
+    /// Indexed path with the same text-leaf ordering as the existing paragraph editor.
+    static func visualParagraphs(_ publication: IndexedPublication, path: String) throws -> [String] {
+        let (opfPath, package) = try opf(read: { try publication.resourceData(at: $0) })
+        let types = try manifest(opfPath, package)
+        guard types[path] == "application/xhtml+xml", let bytes = try publication.resourceData(at: path) else {
+            throw BookError.invalid("visual paragraph document")
+        }
+        return try leaves(bytes).1.map { $0.1 }
+    }
     public static func stylesheet(_ book:Book,path:String) throws -> String {
         guard path.lowercased().hasSuffix(".css"),let bytes=book.resources[path],bytes.count<=256*1024,let css=String(data:bytes,encoding:.utf8) else {throw BookError.unsupported("stylesheet")};return css
     }

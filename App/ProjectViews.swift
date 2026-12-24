@@ -115,6 +115,7 @@ struct ContentView:View {
     var context:EditContext{EditContext(model:model,draft:$draft,dirty:$dirty)}
     var body:some View{List{
         NavigationLink{if draft.format=="txt"{ProfessionalChapters(context:context)}else{EPUBChapterStructureView(context:context)}}label:{PrimaryMenuRow("章节管理","list.number","新增、重命名、拆分、合并和调整顺序",expanded:true)}
+        NavigationLink{VisualBodyStudio(context:context)}label:{PrimaryMenuRow("可视化正文","text.alignleft","阅读章节与精确编辑",expanded:true)}
         NavigationLink{ChapterList(model:model,draft:draft)}label:{PrimaryMenuRow("目录预览","list.bullet.indent","查看文档与章节内容",expanded:true)}
         NavigationLink{AddChapterView(context:context)}label:{PrimaryMenuRow("新增或导入章节","plus.square","新建正文或复制其他书籍的纯文本章节",expanded:true)}
         if draft.format=="txt"{NavigationLink{TextEditorPage(model:model,draft:$draft,dirty:$dirty)}label:{PrimaryMenuRow("原始正文","pencil","编辑整理前的文本",expanded:true)}.disabled(draft.editorHistory?.operations.isEmpty == false);NavigationLink{TextPlanView(model:model,draft:$draft,dirty:$dirty)}label:{PrimaryMenuRow("智能整理","wand.and.stars","识别章节、清洗及简繁转换",expanded:true)}.disabled(draft.editorHistory?.operations.isEmpty == false)}
