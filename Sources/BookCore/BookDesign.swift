@@ -32,6 +32,7 @@ public struct Typography: Codable, Sendable {
     public var foreground: String? = nil
     public var background: String? = nil
     public var notes: NoteStyle? = nil
+    public var comments: NoteStyle? = nil
     public var hyphenation:Bool? = nil
     public var wrapLongWords:Bool? = nil
     public var paragraphBefore:Double? = nil
@@ -59,7 +60,7 @@ public struct Typography: Codable, Sendable {
         t.lineHeight=incoming.lineHeight ?? t.lineHeight;t.indent=incoming.indent ?? t.indent;t.paragraphSpacing=incoming.paragraphSpacing ?? t.paragraphSpacing
         t.marginEm=incoming.marginEm ?? t.marginEm;t.letterSpacingEm=incoming.letterSpacingEm ?? t.letterSpacingEm;t.alignment=incoming.alignment ?? t.alignment
         t.headingAlignment=incoming.headingAlignment ?? t.headingAlignment;t.headingSizeEm=incoming.headingSizeEm ?? t.headingSizeEm
-        t.foreground=incoming.foreground ?? t.foreground;t.background=incoming.background ?? t.background;t.notes=incoming.notes ?? t.notes
+        t.foreground=incoming.foreground ?? t.foreground;t.background=incoming.background ?? t.background;t.notes=incoming.notes ?? t.notes;t.comments=incoming.comments ?? t.comments
         t.hyphenation=incoming.hyphenation ?? t.hyphenation;t.wrapLongWords=incoming.wrapLongWords ?? t.wrapLongWords
         t.paragraphBefore=incoming.paragraphBefore ?? t.paragraphBefore
         t.paragraphLeft=incoming.paragraphLeft ?? t.paragraphLeft
@@ -112,7 +113,8 @@ public struct Typography: Codable, Sendable {
         if headingKeepNext==true{css += "break-after:avoid;page-break-after:avoid;"};css += "}"
         if hyphenation==true {css += "body,p{-webkit-hyphens:auto;hyphens:auto;}"}
         if wrapLongWords==true {css += "p{overflow-wrap:break-word;word-wrap:break-word;}"}
-        if notes == .subtle { css += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}" }
+        if notes == .subtle { css += AnnotationMarkers.notesCSS }
+        if comments == .subtle { css += AnnotationMarkers.commentsCSS }
         css += "\n.bc-page{text-align:center;padding:12% 5%;}.bc-page p{text-indent:0;text-align:center;}.bc-rule{width:35%;margin:2em auto;border:0;border-top:1px solid currentColor;}.bc-classic{color:#5b4834;background:#f5efe3;}.bc-modern{color:#e7e9e8;background:#263237;}.bc-paper{color:#384c3e;background:#e8eee5;}.bc-minimal{color:#222222;background:#ffffff;}.bc-cover{margin:0;text-align:center;}.bc-cover img{max-width:100%;max-height:95vh;width:auto;height:auto;}"
         return css
     }
@@ -130,7 +132,8 @@ public struct Typography: Codable, Sendable {
         rule("body",[font.map{"font-family:\(family($0))"},em("font-size",sizeEm),weight.map{"font-weight:\($0)"},lineHeight.map{"line-height:\($0)"},em("letter-spacing",letterSpacingEm),alignment.map{"text-align:\($0.rawValue)"},foreground.map{"color:\($0)"},background.map{"background-color:\($0)"},em("margin",marginEm),em("margin-top",marginTop),em("margin-right",marginRight),em("margin-bottom",marginBottom),em("margin-left",marginLeft),hyphenation.map{"hyphens:\($0 ? "auto":"manual")"}])
         rule("p",[em("text-indent",indent),em("margin-top",paragraphBefore),em("margin-bottom",paragraphSpacing),em("margin-left",paragraphLeft),em("margin-right",paragraphRight),widows.map{"widows:\($0)"},orphans.map{"orphans:\($0)"},wrapLongWords.map{"overflow-wrap:\($0 ? "break-word":"normal")"}])
         rule("h1,h2,h3",[em("font-size",headingSizeEm),headingAlignment.map{"text-align:\($0.rawValue)"},em("margin-top",headingBefore),em("margin-bottom",headingAfter),headingWeight.map{"font-weight:\($0)"},headingFont.map{"font-family:\(family($0))"},headingColor.map{"color:\($0)"},em("letter-spacing",headingLetterSpacing),headingLineHeight.map{"line-height:\($0)"},headingKeepNext.map{"break-after:\($0 ? "avoid":"auto")"}])
-        if notes == .subtle{result += "a[role=doc-noteref],a.noteref{font-size:.8em;color:#777777;}aside[role=doc-footnote],.footnote{font-size:.9em;}"}
+        if notes == .subtle{result += AnnotationMarkers.notesCSS}
+        if comments == .subtle{result += AnnotationMarkers.commentsCSS}
         return result
     }
 

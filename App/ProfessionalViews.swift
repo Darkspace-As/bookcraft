@@ -515,6 +515,7 @@ struct SmartRefinementView: View {
             }
 
             Section("进一步精修") {
+                NavigationLink { AnnotationStudio(context: context) } label: { MenuRow("评论与注释", "text.bubble") }
                 NavigationLink { VisualBodyStudio(context: context) } label: { MenuRow("可视化正文", "text.alignleft") }
                 NavigationLink { ProfessionalSearch(context: context) } label: { MenuRow("全文搜索与替换", "magnifyingglass") }
                 NavigationLink {
@@ -1070,6 +1071,136 @@ private struct VisualBlockEditor: View {
         if let next = await model.work({ try $0.applyVisualBlock(preview, to: draft) }) {
             context.draft.wrappedValue = next; context.dirty.wrappedValue = true
             didApply(); dismiss()
+        } else { applying = false; self.preview = nil }
+    }
+}
+
+
+private struct AnnotationStudio: View {
+    let context: EditContext
+    @State private var report: AnnotationReport?
+    @State private var failed = false
+    private var model: Workspace { context.model }
+
+    var body: some View {
+        List {
+            if let report {
+                Section("已识别内容") {
+                    if report.groups.isEmpty {
+                        ContentUnavailableView("未识别到明确标记", systemImage: "text.bubble")
+                    }
+                    ForEach(report.groups) { group in
+                        NavigationLink {
+                            List(group.samples) { sample in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(sample.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(sample.text.isEmpty ? "（空文字）" : sample.text).textSelection(.enabled)
+                                }.padding(.vertical, 3)
+                            }.bookPage(group.kind.title)
+                        } label: {
+                            MenuRow(group.kind.title, "text.bubble", "\(group.count) 处")
+                        }
+                    }
+                }
+                if report.isEPUB {
+                    Section("整理") {
+                        NavigationLink {
+                            AnnotationStyleStudio(context: context, chapter: report.firstChapter ?? 0)
+                        } label: { PrimaryMenuRow("统一显示样式", "textformat", "保留文字与链接", expanded: true) }
+                        NavigationLink { GraphQualityView(context: context) } label: { MenuRow("脚注与链接检查", "link") }
+                    }
+                }
+                Section {
+                    if report.skippedDocuments > 0 { Text("\(report.skippedDocuments) 个文档超出检查范围。").font(.footnote).foregroundStyle(.secondary) }
+                    Text("仅识别已有明确标记；未识别的评论和原始正文均保留。每类最多展示五处示例。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+            } else if model.busy { ProgressView("读取评论与注释") }
+            else if failed { ContentUnavailableView("暂时无法读取", systemImage: "exclamationmark.triangle") }
+            Section {
+                Button("重新检查", systemImage: "arrow.clockwise") { Task { await scan() } }.disabled(model.busy)
+            }
+        }.bookPage("评论与注释").task { if report == nil { await scan() } }
+    }
+
+    private func scan() async {
+        let draft = context.draft.wrappedValue
+        failed = false
+        let result = await model.work(queueIfBusy: true) { try $0.inspectAnnotations(draft) }
+        guard !Task.isCancelled else { return }
+        report = result; failed = result == nil
+    }
+}
+
+private struct AnnotationStyleStudio: View {
+    let context: EditContext
+    let chapter: Int
+    @Environment(\.dismiss) private var dismiss
+    @State private var notes: NoteStyle
+    @State private var comments: NoteStyle
+    @State private var preview: AnnotationStylePreview?
+    @State private var after = true
+    @State private var applying = false
+    @State private var confirming = false
+    private let initialNotes: NoteStyle
+    private let initialComments: NoteStyle
+    private var model: Workspace { context.model }
+
+    init(context: EditContext, chapter: Int) {
+        self.context = context; self.chapter = chapter
+        let style = context.draft.wrappedValue.design?.typography
+        initialNotes = style?.notes ?? .preserve
+        initialComments = style?.comments ?? .preserve
+        _notes = State(initialValue: initialNotes); _comments = State(initialValue: initialComments)
+    }
+    private var changed: Bool { notes != initialNotes || comments != initialComments }
+    var body: some View {
+        VStack(spacing: 0) {
+            if let preview {
+                Picker("显示版本", selection: $after) { Text("调整前").tag(false); Text("调整后").tag(true) }
+                    .pickerStyle(.segmented).padding(.horizontal).padding(.top, 8)
+                let html = after ? preview.afterHTML : preview.beforeHTML
+                SafePreview(html: html, navigate: { _ in }).id(html).frame(minHeight: 180, maxHeight: 280)
+            }
+            Form {
+                Section("显示样式") {
+                    Picker("脚注与尾注", selection: $notes) { Text("保留").tag(NoteStyle.preserve); Text("低调").tag(NoteStyle.subtle) }
+                    Picker("明确标记的评论", selection: $comments) { Text("保留").tag(NoteStyle.preserve); Text("统一").tag(NoteStyle.subtle) }
+                }.disabled(model.busy)
+                Section {
+                    Button("生成预览", systemImage: "eye") { Task { await prepare() } }.disabled(!changed || model.busy)
+                    Button("撤回调整") { notes = initialNotes; comments = initialComments; preview = nil }.disabled(!changed || model.busy)
+                }
+                if preview != nil {
+                    Text("安全预览 · 原书 CSS 未完全还原").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }.bookPage("注释排版").guardUnapplied(changed && !applying)
+            .onChange(of: notes) { preview = nil }
+            .onChange(of: comments) { preview = nil }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("应用") { confirming = true }.disabled(preview == nil || model.busy || applying)
+                }
+            }
+            .confirmationDialog("应用已预览的注释样式？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("应用") { Task { await apply() } }
+                Button("取消", role: .cancel) {}
+            }
+    }
+
+    private func prepare() async {
+        let draft = context.draft.wrappedValue, n = notes, c = comments, page = chapter
+        preview = nil
+        let result = await model.work { try $0.previewAnnotationStyles(draft, chapter: page, notes: n, comments: c) }
+        if !Task.isCancelled, n == notes, c == comments { preview = result }
+    }
+    private func apply() async {
+        guard let preview else { return }
+        let draft = context.draft.wrappedValue
+        applying = true
+        if let next = await model.work({ try $0.applyAnnotationStyles(preview, to: draft) }) {
+            context.draft.wrappedValue = next; context.dirty.wrappedValue = true; dismiss()
         } else { applying = false; self.preview = nil }
     }
 }

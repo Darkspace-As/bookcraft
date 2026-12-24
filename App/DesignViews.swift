@@ -639,6 +639,7 @@ struct LayoutView:View {
         }
         NavigationLink{TypographyColors(style:$style)}label:{MenuRow("颜色","paintpalette","正文及背景配色")}
         Picker("脚注样式",selection:Binding(get:{style.notes ?? .preserve},set:{style.notes=$0})){Text("保留").tag(NoteStyle.preserve);Text("低调").tag(NoteStyle.subtle)}
+        Picker("评论样式",selection:Binding(get:{style.comments ?? .preserve},set:{style.comments=$0})){Text("保留").tag(NoteStyle.preserve);Text("统一").tag(NoteStyle.subtle)}
         Button("恢复页面默认"){style.marginEm=nil;style.marginTop=nil;style.marginBottom=nil;style.marginLeft=nil;style.marginRight=nil;style.pageSpread=nil;style.widows=nil;style.orphans=nil}
     }}.bookPage("页面布局")}
 }

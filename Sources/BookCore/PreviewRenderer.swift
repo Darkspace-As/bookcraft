@@ -75,7 +75,7 @@ public enum PreviewRenderer {
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css).bc-preview-notice{font:12px sans-serif;color:#777;text-indent:0;}a{overflow-wrap:anywhere}</style></head><body class=\"\(cls)\"\(bodyStyle)>\(content)\(notice)</body></html>"
     }
     private static func className(_ raw:String?)->String {
-        let known=Set(["bc-component-page","bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule","noteref","footnote"])
+        let known=Set(["bc-component-page","bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule"] + AnnotationMarkers.noteClasses + AnnotationMarkers.commentClasses)
         return (raw ?? "").split(whereSeparator:{$0.isWhitespace}).map(String.init).filter{known.contains($0)}.joined(separator:" ")
     }
     private static func componentStyle(_ raw:String?)throws->String {
@@ -114,8 +114,13 @@ public enum PreviewRenderer {
         guard safe.contains(tag) else {return try renderParts(node,book:book,path:path,budget:&budget,componentPage:componentPage,read:read,validateLinkTargets:validateLinkTargets)}
         var attrs=componentPage ? try componentStyle(node.attrs["style"]):""
         if let id=node.attrs["id"] ?? node.attrs["xml:id"],id.utf8.count<=256 {attrs += " id=\"\(try BookEngine.escape(id))\""}
-        let cls=className(node.attrs["class"]);if !cls.isEmpty {attrs += " class=\"\(cls)\""}
-        if let role=node.attrs["role"], ["doc-noteref","doc-footnote"].contains(role) {attrs += " role=\"\(role)\""}
+        var classes=className(node.attrs["class"]).split(separator:" ").map(String.init)
+        if let kind=AnnotationMarkers.kind(node.attrs) {
+            let marker=AnnotationMarkers.previewClass(kind)
+            if !classes.contains(marker){classes.append(marker)}
+        }
+        let cls=classes.joined(separator:" ");if !cls.isEmpty {attrs += " class=\"\(cls)\""}
+        if let role=node.attrs["role"], ["doc-noteref","doc-footnote","doc-endnote"].contains(role) {attrs += " role=\"\(role)\""}
         if tag=="a",let href=node.attrs["href"],href.utf8.count<=512 {
             if href.hasPrefix("#") {attrs += " href=\"\(try BookEngine.escape(href))\""}
             else {
