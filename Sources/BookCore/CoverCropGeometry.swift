@@ -19,8 +19,8 @@ public enum CoverCropGeometry {
             throw BookError.invalid("cover crop geometry")
         }
         let w = Double(width), h = Double(height), r = ratio ?? w / h
-        let baseWidth = min(w, h * r)
-        let baseHeight = min(h, w / r)
+        let baseWidth = ratio == nil ? w : min(w, h * r)
+        let baseHeight = ratio == nil ? h : min(h, w / r)
         let croppedWidth = max(1, min(width, Int((baseWidth / zoom).rounded(.down))))
         let croppedHeight = max(1, min(height, Int((baseHeight / zoom).rounded(.down))))
         let freeX = width - croppedWidth, freeY = height - croppedHeight

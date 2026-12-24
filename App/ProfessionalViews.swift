@@ -1035,7 +1035,7 @@ private struct VisualBlockEditor: View {
                 }.pickerStyle(.segmented).padding(.horizontal).padding(.vertical, 6)
                 let html = after ? preview.afterHTML : preview.beforeHTML
                 SafePreview(html: html, navigate: { _ in }).id(html).frame(minHeight: 130, maxHeight: 210)
-                Text("文字样张 · 最多 3000 字符").font(.caption2).foregroundStyle(.secondary)
+                Text("差异附近的文字样张 · 最多 3000 字符").font(.caption2).foregroundStyle(.secondary)
             }
             TextEditor(text: $text).padding(8).disabled(model.busy)
                 .accessibilityLabel("编辑文字")

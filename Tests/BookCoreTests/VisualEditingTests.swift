@@ -74,6 +74,19 @@ final class VisualEditingTests: XCTestCase {
         XCTAssertThrowsError(try CoverCropGeometry.rectangle(width: 100, height: 100, ratio: 1, zoom: .infinity, horizontal: 0, vertical: 0))
     }
 
+    func testLongVisualProofShowsLateChange() {
+        let prefix = String(repeating: "甲", count: 8000)
+        let suffix = String(repeating: "乙", count: 5000)
+        let pair = VisualEditing.proofText(prefix + "原文" + suffix, prefix + "新文" + suffix)
+        XCTAssertTrue(pair.0.contains("原文"))
+        XCTAssertTrue(pair.1.contains("新文"))
+        XCTAssertLessThanOrEqual(pair.0.count, 3000)
+        XCTAssertLessThanOrEqual(pair.1.count, 3000)
+        let short = VisualEditing.proofText("原文", "新文")
+        XCTAssertEqual(short.0, "原文")
+        XCTAssertEqual(short.1, "新文")
+    }
+
     func testVisualPageBoundsAndLargeBlock() throws {
         let values = Array(repeating: "a", count: 21) + [String(repeating: "字", count: 30_000)]
         let result = try VisualEditing.window(values, offset: 20)

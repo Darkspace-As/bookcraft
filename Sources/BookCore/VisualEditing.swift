@@ -68,6 +68,23 @@ enum VisualEditing {
         }
     }
 
+    /// Center long-text proofs near the first changed character, instead of
+    /// always showing the beginning of a potentially much longer paragraph.
+    static func proofText(_ original: String, _ replacement: String) -> (String, String) {
+        var a = original.startIndex, b = replacement.startIndex
+        while a < original.endIndex, b < replacement.endIndex, original[a] == replacement[b] {
+            original.formIndex(after: &a)
+            replacement.formIndex(after: &b)
+        }
+        func excerpt(_ value: String, at position: String.Index) -> String {
+            if value.count <= 3000 { return value }
+            let start = value.index(position, offsetBy: -500, limitedBy: value.startIndex) ?? value.startIndex
+            let end = value.index(position, offsetBy: 2400, limitedBy: value.endIndex) ?? value.endIndex
+            return (start == value.startIndex ? "" : "…\n") + String(value[start..<end]) + (end == value.endIndex ? "" : "\n…")
+        }
+        return (excerpt(original, at: a), excerpt(replacement, at: b))
+    }
+
     static func operation(page: VisualChapterPage, block: Int, replacement: String) throws -> EditorOperation {
         guard let original = page.blocks.first(where: { $0.id == block })?.editableText,
               original != replacement, replacement.utf8.count <= editableLimit,
@@ -122,8 +139,9 @@ extension ProjectStore {
         let candidate = try edit(draft, operation: operation)
         let design = draft.effectiveDesign ?? BookDesign()
         // Fragment proof uses the same typography renderer. The full chapter proof is separate.
-        let before = try PreviewRenderer.typographySample(title: page.chapter.title, text: original, design: design)
-        let after = try PreviewRenderer.typographySample(title: page.chapter.title, text: replacement, design: design)
+        let proof = VisualEditing.proofText(original, replacement)
+        let before = try PreviewRenderer.typographySample(title: page.chapter.title, text: proof.0, design: design)
+        let after = try PreviewRenderer.typographySample(title: page.chapter.title, text: proof.1, design: design)
         return VisualBlockPreview(beforeHTML: before, afterHTML: after, proposedText: replacement,
                                   baseDigest: page.baseDigest, candidate: candidate)
     }
