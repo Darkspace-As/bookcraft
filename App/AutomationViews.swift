@@ -118,9 +118,9 @@ struct AutomationSetup:View{
             NavigationLink{BatchCoverLibrary(model:model,covers:Binding(get:{options.matchedCovers ?? [:]},set:{options.matchedCovers=$0;options.preserveBookCover=true}))}label:{HStack{MenuRow("封面自动匹配","photo");Text("\(options.matchedCovers?.count ?? 0) 张").foregroundStyle(.secondary)}}
         }
         Section{
-            Button(refinementMode ? "开始批量精修" : (single ? "开始转换":"开始批量转换"),systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized || (refinementMode && options.refinement == nil) || incompatibleInput)
+            Button(refinementMode ? (single ? "开始精修" : "开始批量精修") : (single ? "开始转换":"开始批量转换"),systemImage:"play.fill"){create()}.disabled(staging || count==0 || count>50 || (single && count != 1) || !initialized || (refinementMode && options.refinement == nil) || incompatibleInput)
         }
-    }.bookPage(refinementMode ? "批量智能精修" : (single ? "单本转换":"批量转换")).disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
+    }.bookPage(refinementMode ? (single ? "一键精修成品" : "批量智能精修") : (single ? "单本转换":"批量转换")).disabled(staging).overlay{if staging{ProgressView("建立输入快照…")}}
     .task{guard !initialized else{return};await model.queue.initialize();await model.refresh();do{let c=try model.templates.load();templates=c.latest.filter{$0.kind == .complete};selection=refinementMode ? nil:c.defaultID;options.preserveBookCover=true;if refinementMode{options.output = .epub};if let initialProject, model.projects.contains(where:{$0.id==initialProject}){projects=[initialProject]};initialized=true}catch{model.queue.error=UserFacingError.message(error)}}
     .navigationDestination(isPresented:$showBatch){if let id=createdID{BatchDetail(model:model,id:id)}}}
     func create(){

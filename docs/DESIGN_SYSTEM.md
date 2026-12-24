@@ -19,3 +19,6 @@ Apple 参考：
 - https://developer.apple.com/documentation/technologyoverviews/adopting-liquid-glass
 - https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views
 - https://developer.apple.com/design/human-interface-guidelines/scroll-views
+
+## 智能精修界面补充
+规则开关放在二级页面，一级主页面聚焦检查、方案、审核与预览；单本和批量任务使用准确的动作标题。保留原生系统列表、导航与 BookPageStyle。视觉验收仍需真机执行。

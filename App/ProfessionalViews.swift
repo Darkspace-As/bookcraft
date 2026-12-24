@@ -458,23 +458,31 @@ struct SmartRefinementView: View {
                             preview = nil
                         }
                 } label: { MenuRow("精修方案", "square.stack", "保存和复用常用规则") }
-                ForEach(RefinementPreset.allCases.filter { $0.supports(format) }, id: \.self) { preset in
-                    Toggle(preset.title, isOn: Binding(
-                        get: { selected.contains(preset) },
-                        set: { value in
-                            if value { selected.insert(preset) } else { selected.remove(preset) }
-                            preview = nil
-                        }
-                    ))
-                }
                 NavigationLink {
-                    Form {
-                        Section("查找原文") { TextField("要替换的完整文字", text: $find, axis: .vertical) }
-                        Section("替换为") { TextField("留空表示删除匹配文字", text: $replacement, axis: .vertical) }
-                        Section { Button("清除规则", role: .destructive) { find = ""; replacement = "" } }
-                    }.bookPage("自定义替换").disabled(model.busy)
+                    List {
+                        Section("清洗规则") {
+                            ForEach(RefinementPreset.allCases.filter { $0.supports(format) }, id: \.self) { preset in
+                                Toggle(preset.title, isOn: Binding(
+                                    get: { selected.contains(preset) },
+                                    set: { value in
+                                        if value { selected.insert(preset) } else { selected.remove(preset) }
+                                        preview = nil
+                                    }
+                                ))
+                            }
+                            NavigationLink {
+                                Form {
+                                    Section("查找原文") { TextField("要替换的完整文字", text: $find, axis: .vertical) }
+                                    Section("替换为") { TextField("留空表示删除匹配文字", text: $replacement, axis: .vertical) }
+                                    Section { Button("清除规则", role: .destructive) { find = ""; replacement = "" } }
+                                }.bookPage("自定义替换").disabled(model.busy)
+                            } label: {
+                                MenuRow("自定义文字替换", "text.magnifyingglass", find.isEmpty ? "未设置" : "已设置")
+                            }
+                                    }
+                    }.bookPage("自动修复规则")
                 } label: {
-                    MenuRow("自定义文字替换", "text.magnifyingglass", find.isEmpty ? "未设置" : "已设置")
+                    MenuRow("自动修复规则", "slider.horizontal.3", "\(selected.count + (find.isEmpty || find == replacement ? 0 : 1)) 项")
                 }
                 Button("生成精修预览", systemImage: "eye") { Task { await prepare() } }
                     .disabled(!hasRules || model.busy)
