@@ -33,12 +33,27 @@ final class ConfigurationTests:XCTestCase {
         XCTAssertTrue(try TemplateStore(root:lease.directory).load().latest.isEmpty)
     }
     func testRejectedFieldsHavePaths()throws{
-        let text=try ConfigurationImport.example(rules:false)
-        for (bad,path) in [(text.replacingOccurrences(of:"1.15",with:"false"),"sizeEm"),
-                           (text.replacingOccurrences(of:"1.15",with:"4"),"sizeEm"),
-                           (text.replacingOccurrences(of:"sizeEm",with:"script"),"script"),
-                           (try ConfigurationImport.example(rules:true).replacingOccurrences(of:"downloadHints",with:"destroy"),"operations[0]")]{
-            XCTAssertThrowsError(try ConfigurationImport.check(Data(bad.utf8))){XCTAssertEqual(($0 as? ConfigurationIssue)?.path,path)}
+        // Foundation may serialize the same Double with different digits. Modify
+        // the parsed object and prove that each fixture actually changed.
+        func invalid(_ key:String,_ value:Any,rules:Bool=false)throws->Data{
+            let example=try ConfigurationImport.example(rules:rules)
+            var object=try XCTUnwrap(JSONSerialization.jsonObject(with:Data(example.utf8)) as? [String:Any])
+            let original=try JSONSerialization.data(withJSONObject:object,options:.sortedKeys)
+            object[key]=value
+            let changed=try JSONSerialization.data(withJSONObject:object,options:.sortedKeys)
+            XCTAssertNotEqual(original,changed,key)
+            return changed
+        }
+        let cases:[(Data,String)]=[
+            (try invalid("sizeEm",false),"sizeEm"),
+            (try invalid("sizeEm",4),"sizeEm"),
+            (try invalid("script","unsupported"),"script"),
+            (try invalid("operations",["destroy","proseClean"],rules:true),"operations[0]")
+        ]
+        for (bad,path) in cases {
+            XCTAssertThrowsError(try ConfigurationImport.check(bad),String(decoding:bad,as:UTF8.self)){
+                XCTAssertEqual(($0 as? ConfigurationIssue)?.path,path)
+            }
         }
         for op in RefinementPreset.allCases {XCTAssertTrue(try ConfigurationImport.schema().contains(op.rawValue))}
     }
