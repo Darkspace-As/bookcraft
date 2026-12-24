@@ -427,7 +427,7 @@ private struct ConfigurationEditor:View {
                     Button("试用内置规则示例"){text=(try? ConfigurationImport.example(rules:true)) ?? "";run()}
                     Button("试用纸感模板示例"){text=(try? ConfigurationImport.example(rules:false)) ?? "";run()}
                 }
-            }footer:{Text("支持 2 MB 以内的 JSON。请核对内容后再保存。")}.disabled(request != nil)
+            }footer:{Text("支持 2 MB 以内的 JSON。请核对内容后再保存。")}.disabled(request != nil).onChange(of:url){clear()}
             if request != nil {
                 ProgressView("正在检查配置")
                 Button("取消"){request?.cancel();request=nil;clear()}

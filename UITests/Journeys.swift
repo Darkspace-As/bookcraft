@@ -12,9 +12,11 @@ final class Journeys: XCTestCase {
 
     @MainActor private func tap(_ label: String, in app: XCUIApplication) {
         let item = app.descendants(matching:.any).matching(NSPredicate(format:"label == %@ OR identifier == %@",label,label)).firstMatch
-        XCTAssertTrue(item.waitForExistence(timeout:12),label)
-        for _ in 0..<4 where !item.isHittable { app.swipeUp() }
-        item.tap()
+        for _ in 0..<5 {
+            if item.waitForExistence(timeout:2),item.isHittable {item.tap();return}
+            app.swipeUp()
+        }
+        XCTFail("Missing control "+label)
     }
 
     @MainActor private func capture(_ name: String, _ app: XCUIApplication) {
@@ -46,6 +48,7 @@ final class Journeys: XCTestCase {
         tap("设置",in:app)
         tap("粘贴 AI 返回内容",in:app)
         tap("试用纸感模板示例",in:app)
+        capture("checked-template",app)
         tap("浏览套用后的成品",in:app)
         XCTAssertTrue(app.staticTexts["1 / 7"].waitForExistence(timeout:10))
         capture("config-proof",app)
@@ -57,10 +60,10 @@ final class Journeys: XCTestCase {
         tap("整书风格库",in:app)
         capture("gallery",app)
         tap("edition-serial",in:app)
-        let read=app.descendants(matching:.any)["read-proof"]
+        let read=app.descendants(matching:.any).matching(identifier:"read-proof").firstMatch
         XCTAssertTrue(read.waitForExistence(timeout:45))
         capture("proof",app)
-        read.tap()
+        tap("read-proof",in:app)
         for i in 0...6 {
             let indicator=app.staticTexts["\(i+1) / 7"]
             XCTAssertTrue(indicator.waitForExistence(timeout:10))

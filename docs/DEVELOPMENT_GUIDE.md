@@ -143,3 +143,7 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 ### 整书样例
 
 `swift test --filter EditionTests` 可验证样例导入、套用、回读和项目冲突。原生界面在独立 iOS 26 模拟器上运行 `BOOKCRAFT_UI_CAPTURE_DIR="$PWD/ui-evidence" bash Scripts/verify-ui.sh`。手动分支工作流通过 xcresulttool 导出附件，须同时核对测试状态和图片内容。
+
+### 外部配置与公开书目实测
+
+仅在需要实测公网时执行 `bash Scripts/check-online.sh`，使用仓库两份公开 JSON、三个用户指定作品详情页、Open Library 查询和本地原创 TXT。脚本不读取个人项目，不抓取正文，不写入方案库，退出后清理临时样书。它不加入常规离线测试。观察到失败时记录状态与字段变化，不执行来源页脚本。应用只处理用户主动发起的书目请求与配置导入。

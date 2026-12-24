@@ -123,7 +123,7 @@ struct MetadataView:View {
     func optional(_ value:Binding<String?>)->Binding<String>{
         Binding(get:{value.wrappedValue ?? ""},set:{value.wrappedValue=$0.isEmpty ? nil:$0})
     }
-    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;next.design=design};next.recordManualChanges(from:d);return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
+    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage,composition=coverDesign.restorableCoverComposition;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;design.savedCoverComposition=composition;next.design=design};next.recordManualChanges(from:d);return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
@@ -232,6 +232,8 @@ struct BookLookupView:View{
     @State private var previous:ProjectDraft?
     @State private var applied:ProjectDraft?
     @State private var seeded=false
+    @State private var isbn="",searchTitle="",searchAuthor=""
+    @State private var choices=[BookCandidate]()
 
     var body:some View{
         List{
@@ -239,10 +241,31 @@ struct BookLookupView:View{
                 Picker("来源",selection:$source){ForEach(BookSource.allCases,id:\.self){Text($0.title).tag($0)}}
                 Text(source.status).font(.caption).foregroundStyle(.secondary)
                 TextField("作品详情链接或 ID",text:$query).textInputAutocapitalization(.never).autocorrectionDisabled()
-                Button(error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
+                Button(source.identifierOnly ? "核对链接与编号":error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
             }footer:{Text("只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
             .disabled(job != nil)
             .onChange(of:query){clear()}.onChange(of:source){clear()}
+            Section{
+                DisclosureGroup("出版物检索 · Open Library"){
+                    TextField("优先使用 ISBN",text:$isbn).textInputAutocapitalization(.never)
+                    if isbn.isEmpty {
+                        TextField("书名",text:$searchTitle)
+                        TextField("作者",text:$searchAuthor)
+                    }
+                    Button("查找版本候选"){search()}
+                    Text("查询只发送 ISBN 或书名和作者。作品可能有多个版本，请逐一核对。").font(.caption)
+                    ForEach(choices){item in
+                        Button{
+                            candidate=item;selected=item.suggested(for:draft);proof=nil
+                        }label:{
+                            VStack(alignment:.leading){
+                                Text(item.name)
+                                Text([item.values[.author],item.values[.publisher],item.values[.published],item.values[.isbn]].compactMap{$0}.joined(separator:" · ")).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }.disabled(job != nil).onChange(of:isbn){clear()}.onChange(of:searchTitle){clear()}.onChange(of:searchAuthor){clear()}
             if job != nil {ProgressView("正在处理");Button("取消"){job?.cancel();job=nil}}
             if !error.isEmpty{Text(error).foregroundStyle(.secondary)}
             if let candidate {details(candidate)}
@@ -275,9 +298,12 @@ struct BookLookupView:View{
             }
         }.bookPage("在线补全书目").onAppear{
             if !seeded {
+                isbn=draft.details?.isbn ?? "";searchTitle=draft.title;searchAuthor=draft.author
                 seeded=true;useAuthor=draft.useAuthorFilename ?? true
                 query=draft.details?.sourceURL ?? draft.details?.platformID ?? ""
                 if let u=URL(string:query),let pair=try? BookSource.resolve(u){source=pair.0}
+                else if let existing=BookSource.allCases.first(where:{$0.title==draft.details?.sourceName}){source=existing}
+                else if let asin=draft.details?.asin,!asin.isEmpty{source = .kindle;query=asin}
             }
         }.onDisappear{job?.cancel();job=nil}
     }
@@ -309,7 +335,20 @@ struct BookLookupView:View{
             }
         }.disabled(job != nil)
     }
-    func clear(){candidate=nil;proof=nil;error="";selected=[]}
+    func search(){
+        let retry = !error.isEmpty
+        clear()
+        job=Task{
+            defer{if !Task.isCancelled{job=nil}}
+            do{
+                let list=try await BookLookup.shared.search(isbn:isbn,title:searchTitle,author:searchAuthor,refresh:retry)
+                try Task.checkCancellation()
+                choices=list
+                if list.isEmpty{error="没有找到可核对的版本，请检查 ISBN 或改用书名和作者。"}
+            }catch{show(error)}
+        }
+    }
+    func clear(){choices=[];candidate=nil;proof=nil;error="";selected=[]}
     func lookup(){
         let refresh = !error.isEmpty
         clear()
@@ -320,6 +359,8 @@ struct BookLookupView:View{
                 let url:URL
                 if let input=URL(string:raw),input.scheme != nil {url=input}
                 else{url=try source.link(raw)}
+                let actual=try BookSource.resolve(url).0
+                guard actual==source else{error="请选择与链接一致的来源（"+actual.title+"）。";return}
                 let item=try await BookLookup.shared.lookup(url,refresh:refresh)
                 try Task.checkCancellation()
                 candidate=item;selected=item.suggested(for:draft)

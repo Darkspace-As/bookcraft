@@ -27,10 +27,16 @@ final class HTTPSInput:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         return try await withTaskCancellationHandler(operation:{
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation{ (c:CheckedContinuation<Data,Error>) in
-                delegate.continuation=c
-                task.resume()
+                queue.addOperation {
+                    if task.state == .canceling || task.state == .completed {
+                        c.resume(throwing:CancellationError())
+                    }else{
+                        delegate.continuation=c
+                        task.resume()
+                    }
+                }
             }
-        },onCancel:{task.cancel()})
+        },onCancel:{queue.addOperation{task.cancel()}})
     }
     func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping @Sendable (URLRequest?)->Void){
         failure=ConfigurationIssue("URL","链接发生跳转，请使用最终文件的直接地址")

@@ -60,3 +60,35 @@ final class BibliographyTests:XCTestCase{
         XCTAssertEqual(try Data(contentsOf:file),input)
     }
 }
+
+extension BibliographyTests {
+    func testEditionLinksAndUnsupportedDetails()throws {
+        for source in BookSource.allCases{
+            let id=source == .weRead ? "abcd01234":source == .kindle ? "B012345678":"123456"
+            let url=try source.link(id)
+            XCTAssertEqual(try BookSource.resolve(url).0,source)
+            XCTAssertThrowsError(try Bibliography.parse(Data("<title>验证页面</title>".utf8),url:url))
+        }
+        XCTAssertThrowsError(try BookSource.resolve(URL(string:"https://book.douban.com.example.com/subject/1234/")!))
+        let a=try BookSource.douban.link("123456")
+        let b=try BookSource.weRead.link("abcd01234")
+        let body="""
+        <script type="application/ld+json">{"@type":"Book","name":"山海","author":[{"name":"海青"}],"url":"\(a.absoluteString)","isbn":"9780140328721"}</script>
+        <span class="pl">出版社:</span><a>松风</a><br>
+        <span class="pl">出版时间:</span> 1999-5<br/>
+        <span class="pl"> 译者</span>: <a>山月</a><br/>
+        """
+        let c=try Bibliography.parse(Data(body.utf8),url:a)
+        XCTAssertEqual(c.values[.published],"1999-05")
+        XCTAssertEqual(c.values[.translator],"山月")
+        XCTAssertEqual(c.values[.publisher],"松风")
+        XCTAssertThrowsError(try Bibliography.parse(Data(body.utf8),url:b))
+        let second="""
+        <script type="application/ld+json">{"@type":"Book","name":"山海","author":{"name":"海青"},"url":"\(b.absoluteString)"}</script>
+        <span class="introDialog_content_pub_title">出版时间</span><span>2019年6月</span>
+        """
+        let other=try Bibliography.parse(Data(second.utf8),url:b)
+        XCTAssertEqual(other.values[.published],"2019-06")
+        XCTAssertNil(other.values[.isbn])
+    }
+}
