@@ -127,3 +127,7 @@
 ### 第九轮 · 2026-12-24
 
 已减少 TXT 检测、预览重放和 EPUB 文字叶的重复解析，新增[可复现基准](../Scripts/benchmark-refinement.sh)与[精修导出检查](../Scripts/check-refinement.sh)。下一项是用同批含图长书实测 iPhone 峰值内存、取消延迟与翻页响应，继续评估 TXT 按需读取。设备、真实样本与阅读器门禁保持开放。
+
+### 托管验证 · 2026-12-24
+
+两次修复后复测均遇到托管 ARM64 执行器容量不足。为手动验证增加 Intel 备选，沿用完整检查。应用、核心库和测试与 `0e9cb4b` 相同。见[开发指南](DEVELOPMENT_GUIDE.md)与[验收记录](V1.1_ACCEPTANCE.md)。

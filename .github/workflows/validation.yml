@@ -1,6 +1,11 @@
 name: BookCraft validation
 on:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: "Use the Intel macOS 15 runner when the ARM64 pool is unavailable"
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -16,7 +21,7 @@ permissions:
   contents: read
 jobs:
   apple-sdk:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +30,7 @@ jobs:
       - name: Core tests and unsigned simulator build
         run: bash Scripts/validate.sh
   epub-conformance:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +47,7 @@ jobs:
       - name: Generate and validate seven original EPUB samples
         run: bash Scripts/check-epub.sh
   release-smoke:
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
@@ -90,7 +95,7 @@ jobs:
   foundation-benchmark:
     if: >-
       github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'refactor: V1.1')
-    runs-on: macos-15
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-15-intel' || 'macos-15' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4

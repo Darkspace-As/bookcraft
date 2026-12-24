@@ -123,3 +123,11 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 在 Linux SwiftPM 的仓库根目录运行 `bash Scripts/benchmark-refinement.sh`，使用 Release BookCore 生成百万字、万行的合成样本。每组第 0 次预热，记录其余三次的中位数，同时检查字节数、匹配数与候选数。它补充现有 `Scripts/benchmark-foundation.sh`，不替代原基准。
 
 安装项目指定的 EPUBCheck 并配置 EPUBCHECK_JAR 后，除原 `bash Scripts/check-epub.sh` 外，可在 Linux SwiftPM 运行 `bash Scripts/check-refinement.sh`。后者链接完整 BookCore，生成带 SVG 与脚注的 EPUB，经过两次预览确认、保存重开与导出，比较源文件、正文变化、资源、阅读顺序及导航，再交给 EPUBCheck。独立脚本使用 Linux SwiftPM 的对象文件路径，未接入 Apple 工作流。
+
+### 历史兼容和回退
+
+参见 [ADR 0002](adr/0002-refinement-history.md)。升级前备份完整项目和队列。带新操作的项目须使用能识别它的版本打开。不要为兼容旧应用丢弃操作或重写项目。复测时分别检查旧全文替换、带保护的精修、队列重审和导出。
+
+### 托管 macOS 执行器不足时
+
+首次手动验证仍用 `gh workflow run validation.yml --ref feature/smart-refinement`。若 Actions 注明 ARM64 执行器容量不足且作业未开始，可执行 `gh workflow run validation.yml --ref feature/smart-refinement -f intel=true`。仅手动事件可选 [macOS 15 Intel](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)，验证脚本、超时、产物检查和发布条件不变。设备产物仍检查 arm64。跨架构基准分别记录。
