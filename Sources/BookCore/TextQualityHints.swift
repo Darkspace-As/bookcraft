@@ -12,7 +12,8 @@ enum TextQualityHints {
 
     static func likelyWrapped(_ previous: String, _ next: String) -> Bool {
         guard previous.utf8.count <= 4096, next.utf8.count <= 4096,
-              previous.count >= 24, next.count >= 6,
+              previous.count >= 24, next.count >= 6, previous != next,
+              AnnotationMarkers.textKind(previous) == nil, AnnotationMarkers.textKind(next) == nil,
               let end = previous.last, let start = next.first,
               isHan(end), isHan(start),
               !TextTransform.isHeading(previous), !TextTransform.isHeading(next),

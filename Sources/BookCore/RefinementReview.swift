@@ -54,7 +54,7 @@ enum NoticeRefinement {
         var total = 0
         func add(_ target: RefinementNoticeTarget, title: String, position: String, text: String,
                  preceding: String?, following: String?) {
-            guard eligible(text) else { return }
+            guard eligible(text), AnnotationMarkers.textKind(text) == nil else { return }
             total += 1
             guard total > offset, candidates.count < maxSelection else { return }
             candidates.append(.init(title: title, position: position, text: text,
@@ -126,7 +126,7 @@ extension ProjectStore {
         guard chosen.count == selected.count else { throw BookError.invalid("notice selection") }
         let edits = chosen.map(\.edit)
         try NoticeRefinement.validate(edits)
-        let candidate = try edit(draft, operation: .refineNotices(edits))
+        let candidate = try edit(draft, operation: .refineProtectedNotices(edits))
         let examples = chosen.prefix(20).enumerated().map { index, item in
             RefinementExample(id: index, title: item.title + " · " + item.position,
                               before: item.text, after: review.isEPUB ? "（段落文字已清空，保留结构）" : "（此行已删除）")

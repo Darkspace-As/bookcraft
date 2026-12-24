@@ -209,6 +209,29 @@ final class SmartRefinementTests: XCTestCase {
         }
     }
 
+    func testRefinementProtectsMarkedAnnotationsAndLegacyHistory() throws {
+        let source = try BookEngine.parse(Data("正文".utf8), format: .txt)
+        var files = try ZIP.read(BookEngine.export(source, as: .epub))
+        let original = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>书</title></head><body><p id=\"body\">最新网址</p><section class=\"paragraph-comment\"><p id=\"comment\">最新网址</p></section><div role=\"doc-footnote\"><p id=\"note\">最新网址</p></div><p class=\"chapter-comment\">最新网址</p><div class=\"comment\"><p>最新网址</p></div><p>其他正文</p></body></html>"
+        files["EPUB/c1.xhtml"] = Data(original.utf8)
+        let raw = try ZIP.write([("mimetype", BookEngine.mime)] + files.keys.filter{$0 != "mimetype"}.sorted().map{($0,files[$0]!)})
+        try withProject(raw, extension: "epub") { store, draft, url in
+            let review = try store.reviewNotices(draft)
+            XCTAssertEqual(review.eligibleCount, 1)
+            let preview = try store.previewRefinement(draft, presets: [], literal: ReplaceRule("最新网址", "已修复"))
+            XCTAssertEqual(preview.rules.first?.matches, 1)
+            let applied = try store.applyRefinement(preview, to: draft)
+            let book = try store.book(applied)
+            let html = String(decoding: try XCTUnwrap(book.resourceData(at:"EPUB/c1.xhtml")), as: UTF8.self)
+            XCTAssertEqual(html, original.replacingOccurrences(of:"id=\"body\">最新网址", with:"id=\"body\">已修复"))
+            let legacy = try store.edit(draft, operation:.replaceText(ReplaceRule("最新网址","旧操作")))
+            let oldBook = try store.book(legacy)
+            let oldHTML = String(decoding: try XCTUnwrap(oldBook.resourceData(at:"EPUB/c1.xhtml")), as: UTF8.self)
+            XCTAssertTrue(oldHTML.contains("id=\"comment\">旧操作"))
+            XCTAssertEqual(try Data(contentsOf:url),raw)
+        }
+    }
+
     func testEPUBPreviewUsesSameSafeTextLeaves() throws {
         let source = try BookEngine.parse(Data("正文".utf8), format: .txt)
         var files = try ZIP.read(BookEngine.export(source, as: .epub))

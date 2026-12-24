@@ -137,7 +137,7 @@ enum SmartRefinement {
     /// Fixed, linear TXT rules are independent of generic regex size and line limits.
     static func transform(_ operation: EditorOperation, in text: String) throws -> (String, Int) {
         switch operation {
-        case let .replaceText(rule): return try TextTransform.replacement(rule, in: text)
+        case let .replaceText(rule), let .refineLiteral(rule): return try TextTransform.replacement(rule, in: text)
         case let .refineText(preset):
             if preset == .joinWrappedLines { return try TextQualityHints.joinWrapped(text) }
             guard preset == .trailingWhitespace || preset == .extraBlankLines else {
@@ -363,6 +363,12 @@ extension ProjectStore {
             named.append(("自定义文字替换", EditorOperation.replaceText(literal)))
         }
         guard !named.isEmpty else { throw BookError.invalid("empty refinement") }
+        if format == .epub {
+            named = named.map { title, operation in
+                if case let .replaceText(rule) = operation { return (title, .refineLiteral(rule)) }
+                return (title, operation)
+            }
+        }
         let original = try book(draft)
         var counts = Array(repeating: 0, count: named.count)
         var examples: [RefinementExample] = []
