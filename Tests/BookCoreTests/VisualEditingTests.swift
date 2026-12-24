@@ -293,3 +293,16 @@ extension VisualEditingTests {
         XCTAssertEqual(try Data(contentsOf: url), raw)
     }
 }
+
+extension VisualEditingTests {
+    func testUTF8WindowDoesNotRepairCutScalarsOrDropInlineBOM() throws {
+        let value = "\u{feff}段落𠮷"
+        let bytes = Data(value.utf8)
+        XCTAssertEqual(VisualTextIndex.strictUTF8(bytes), value)
+        for count in 1...3 {
+            XCTAssertNil(VisualTextIndex.strictUTF8(bytes.dropLast(count)))
+        }
+        XCTAssertNil(VisualTextIndex.strictUTF8([0x80]))
+        XCTAssertEqual(VisualTextIndex.strictUTF8([UInt8]()), "")
+    }
+}

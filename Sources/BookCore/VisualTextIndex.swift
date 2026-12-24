@@ -112,6 +112,13 @@ struct VisualTextIndex: Codable, Sendable {
         catch { return nil } // Missing, outdated or damaged cache: use the canonical parser.
     }
 
+    // String(validating:as:) requires iOS 18 / macOS 15. Compare the decoded
+    // bytes exactly so a partial scalar never becomes a replacement character.
+    static func strictUTF8<Bytes: Collection>(_ bytes: Bytes) -> String? where Bytes.Element == UInt8 {
+        let text = String(decoding: bytes, as: UTF8.self)
+        return text.utf8.elementsEqual(bytes) ? text : nil
+    }
+
     /// A bounded prefix normally suffices for the 30,000-character chapter proof.
     /// Fall back for unusually long grapheme clusters, never split the last one.
     func opening(source: URL) throws -> String? {
@@ -124,7 +131,7 @@ struct VisualTextIndex: Codable, Sendable {
         try stamp.check(source)
         try Task.checkCancellation()
         for trim in 0...min(3, data.count) {
-            if let text = String(validating: data.dropLast(trim), as: UTF8.self) {
+            if let text = Self.strictUTF8(data.dropLast(trim)) {
                 let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
                     .replacingOccurrences(of: "\r", with: "\n")
                 guard normalized.prefix(30_001).count > 30_000 else { return nil }
@@ -152,7 +159,7 @@ struct VisualTextIndex: Codable, Sendable {
                 let editable: String?
                 if bytes.count > VisualEditing.editableLimit { editable = nil }
                 else {
-                    guard let value = String(validating: bytes, as: UTF8.self) else { throw BookError.conflict }
+                    guard let value = Self.strictUTF8(bytes) else { throw BookError.conflict }
                     editable = value
                 }
                 let sample = editable ?? String(decoding: bytes.prefix(4096), as: UTF8.self)
