@@ -232,7 +232,9 @@ struct BookLookupView:View{
     @State private var previous:ProjectDraft?
     @State private var applied:ProjectDraft?
     @State private var seeded=false
-    @State private var isbn="",searchTitle="",searchAuthor=""
+    @State private var isbn=""
+    @State private var searchTitle=""
+    @State private var searchAuthor=""
     @State private var choices=[BookCandidate]()
 
     var body:some View{

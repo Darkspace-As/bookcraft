@@ -60,6 +60,10 @@ if [[ -n "${BOOKCRAFT_UI_CAPTURE_DIR:-}" ]]; then
   cp "$work/launch.png" "$work/picker.png" "$BOOKCRAFT_UI_CAPTURE_DIR/"
 fi
 echo 'In-app import/export diagnostic and native picker presentation passed. This launch-argument test is not an automated tap or external-file selection test.'
+# The independent device build no longer needs the simulator's memory or CPU.
+xcrun simctl shutdown "$created"
+xcrun simctl delete "$created"
+created=""
 # Verify the release device compilation without creating a signed archive or IPA.
 xcodebuild -project BookCraft.xcodeproj -scheme BookCraft -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$work/device" CODE_SIGNING_ALLOWED=NO build
 echo 'Unsigned device Release build succeeded; signing and installation remain separate.'

@@ -52,7 +52,8 @@ jobs:
         run: bash Scripts/check-epub.sh
   release-smoke:
     runs-on: ${{ inputs.macos26 && 'macos-26' || github.event_name == 'workflow_dispatch' && inputs.intel && 'macos-15-intel' || 'macos-15' }}
-    timeout-minutes: 35
+    # On a cold Intel runner the two-architecture simulator build alone took 27 minutes.
+    timeout-minutes: 70
     steps:
       - uses: actions/checkout@v4
       - name: Select native iOS 26 SDK
@@ -63,6 +64,7 @@ jobs:
           BOOKCRAFT_UI_CAPTURE_DIR: ${{ runner.temp }}/bookcraft-ui
         run: bash Scripts/smoke-ios.sh
       - name: Upload simulator UI evidence
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: BookCraft-1.0.7-ui-smoke
@@ -79,7 +81,7 @@ jobs:
   ui-journeys:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.macos26 && 'macos-26' || inputs.intel && 'macos-15-intel' || 'macos-15' }}
-    timeout-minutes: 30
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
       - run: bash Scripts/select-native-sdk.sh
