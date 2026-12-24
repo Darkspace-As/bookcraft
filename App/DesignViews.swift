@@ -22,19 +22,18 @@ struct FrontPagesView:View {
     @Binding var design:BookDesign
     var draft:ProjectDraft?=nil
     var pages:[FrontPage]{design.frontPages ?? []}
+    var pageList: Binding<[FrontPage]> { Binding(get: { pages }, set: { design.frontPages = $0 }) }
+    @Environment(Workspace.self) private var model
     var body:some View{List{
         Section("我的扉页"){
             if validIDs{
                 ForEach(pages,id:\.pageID){p in
                     if let id=p.pageID{
-                        NavigationLink{FrontPageForm(page:Binding(get:{pages.first{$0.pageID==id} ?? p},set:{v in var a=pages;if let index=a.firstIndex(where:{$0.pageID==id}){a[index]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "旧版扉页 · 打开后转为组件")}
+                        NavigationLink{FrontPageForm(pages:pageList,original:p,draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "旧版扉页 · 打开后转为组件")}
                         .contextMenu {
                             Button("复制扉页", systemImage: "plus.square.on.square") {
-                                guard pages.count < 12, let index = pages.firstIndex(where: { $0.pageID == id }) else { return }
-                                var copy = pages[index], all = pages
-                                copy.pageID = UUID()
-                                copy.blocks = copy.blocks?.map { block in var next = block; next.id = UUID(); return next }
-                                all.insert(copy, at: index + 1); design.frontPages = all
+                                do { design.frontPages = try FrontPageEditing.duplicatePage(id, in: pages) }
+                                catch { model.error = UserFacingError.message(error) }
                             }.disabled(pages.count >= 12)
                         }
                     }
@@ -51,24 +50,87 @@ struct FrontPagesView:View {
     var validIDs:Bool{let ids=pages.compactMap(\.pageID);return ids.count==pages.count && Set(ids).count==ids.count}
 }
 private extension Array{subscript(safe i:Int)->Element?{indices.contains(i) ? self[i]:nil}}
-struct FrontPageForm:View {
-    @Binding var page:FrontPage
-    var draft:ProjectDraft?=nil
-    var cover:Data?=nil
+struct FrontPageForm: View {
+    @Binding var pages: [FrontPage]
+    let original: FrontPage
+    let initial: FrontPage
+    let draft: ProjectDraft?
+    let cover: Data?
     @Environment(Workspace.self) private var model
-    @State private var context:FrontPageContext?
-    var body:some View{VStack(spacing:0){
-        FrontLivePreview(page:page,context:context)
-        List{
-            NavigationLink{FrontBlockList(page:$page,context:context)}label:{MenuRow("自定义组件","square.stack.3d.up","添加、排序、复制、隐藏及代码编辑")}
-            NavigationLink{FrontPageStyleForm(page:$page,context:context)}label:{MenuRow("背景设置","photo.on.rectangle","颜色、背景图片、四边留白")}
+    @Environment(\.dismiss) private var dismiss
+    @State private var context: FrontPageContext?
+    @State private var working: FrontPage
+    @State private var changed = false
+    @State private var before = false
+    @State private var applied = false
+    @State private var failed = false
+
+    init(pages: Binding<[FrontPage]>, original: FrontPage, draft: ProjectDraft? = nil, cover: Data? = nil) {
+        _pages = pages; self.original = original; self.draft = draft; self.cover = cover
+        var value = original
+        value.enableBlocks()
+        initial = value; _working = State(initialValue: value)
+    }
+
+    private var editing: Binding<FrontPage> {
+        Binding(get: { working }, set: { working = $0; changed = true; before = false })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Picker("扉页版本", selection: $before) {
+                Text("调整前").tag(true)
+                Text("调整后").tag(false)
+            }.pickerStyle(.segmented).padding(.horizontal).padding(.top, 8)
+            FrontLivePreview(page: before ? initial : working, context: context)
+            List {
+                NavigationLink { FrontBlockList(page: editing, context: context) } label: {
+                    MenuRow("自定义组件", "square.stack.3d.up", "\(working.blocks?.count ?? 0) 个组件")
+                }
+                NavigationLink { FrontPageStyleForm(page: editing, context: context) } label: {
+                    MenuRow("背景设置", "photo.on.rectangle")
+                }
+                if failed {
+                    Button("重新读取书籍资料", systemImage: "arrow.clockwise") { Task { await loadContext() } }
+                        .disabled(model.busy)
+                }
+                Section {
+                    Button("撤回本次调整") { working = initial; changed = false; before = false }
+                        .disabled(!changed)
+                }
+            }
+        }.bookPage("扉页编辑")
+            .guardUnapplied(changed && !applied)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("应用") { apply() }
+                        .disabled((!changed && original.blocks != nil) || context == nil || model.busy)
+                }
+            }
+            .task { if context == nil { await loadContext() } }
+    }
+
+    private func loadContext() async {
+        failed = false
+        if let draft {
+            let image = cover
+            let result = await model.work(queueIfBusy: true) { store in try store.frontPageContext(draft, cover: image) }
+            if !Task.isCancelled { context = result; failed = result == nil }
+        } else {
+            var details = BookDetails()
+            details.category = "奇幻"; details.listedDate = "2025-01-01"; details.serialStatus = "完结"
+            context = FrontPageContext(title: "山海之间", author: "示例作者", details: details,
+                                       wordCount: 2313000, cover: cover, chapterCount: 320)
         }
-    }.bookPage("扉页编辑").task{
-        if page.blocks==nil{page.enableBlocks()}
-        let d=draft,c=cover
-        if let d{context=await model.work(queueIfBusy:true){store in try store.frontPageContext(d,cover:c)}}
-        else{var details=BookDetails();details.category="奇幻";details.listedDate="2025-01-01";details.serialStatus="完结";context=FrontPageContext(title:"山海之间",author:"示例作者",details:details,wordCount:2313000,cover:c,chapterCount:320)}
-    }}
+    }
+
+    private func apply() {
+        guard let context else { return }
+        do {
+            pages = try FrontPageEditing.replacing(original, with: working, in: pages, context: context)
+            applied = true; dismiss()
+        } catch { model.error = UserFacingError.message(error) }
+    }
 }
 struct FrontLivePreview:View{
     let page:FrontPage
@@ -79,12 +141,13 @@ struct FrontLivePreview:View{
         return try? FrontPageRenderer.preview(page,context:context)
     }
     var body:some View{
+        let rendered = html
         VStack(spacing:4){
-            HStack{Text("实时扉页").font(.caption).foregroundStyle(.secondary);Spacer();Button{expanded=true}label:{Image(systemName:"arrow.up.left.and.arrow.down.right").accessibilityLabel("全屏预览")}.disabled(html==nil)}
-            if let html{SafePreview(html:html,navigate:{_ in}).id(html).frame(height:220).clipShape(RoundedRectangle(cornerRadius:8))}
+            HStack{Text("实时扉页").font(.caption).foregroundStyle(.secondary);Spacer();Button{expanded=true}label:{Image(systemName:"arrow.up.left.and.arrow.down.right").accessibilityLabel("全屏预览")}.disabled(rendered==nil)}
+            if let html=rendered{SafePreview(html:html,navigate:{_ in}).id(html).frame(height:220).clipShape(RoundedRectangle(cornerRadius:8))}
             else{Text(context==nil ? "正在读取书籍资料…" : "当前设置无法预览，请检查组件").font(.caption).foregroundStyle(.secondary).frame(height:120)}
         }.padding(.horizontal).padding(.vertical,6).sheet(isPresented:$expanded){
-            NavigationStack{if let html{SafePreview(html:html,navigate:{_ in}).id(html).navigationTitle("扉页预览").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){expanded=false}}}}}
+            NavigationStack{if let html=rendered{SafePreview(html:html,navigate:{_ in}).id(html).navigationTitle("扉页预览").navigationBarTitleDisplayMode(.inline).toolbar{ToolbarItem(placement:.confirmationAction){Button("完成"){expanded=false}}}}}
         }
     }
 }
@@ -124,7 +187,11 @@ struct FrontBlockList:View {
         Section("组件 · \(blocks.count)/32"){
             ForEach(blocks){b in NavigationLink{FrontBlockEditor(block:binding(b.id),page:$page,context:context)}label:{MenuRow(b.name,b.enabled ? "square.stack":"eye.slash",b.kind.label)}.contextMenu{
                 Button(b.enabled ? "隐藏":"显示"){var v=b;v.enabled.toggle();binding(b.id).wrappedValue=v}
-                Button("复制组件"){guard blocks.count<32,let i=blocks.firstIndex(where:{$0.id==b.id})else{return};var a=blocks,c=b;c.id=UUID();a.insert(c,at:i+1);page.blocks=a}.disabled(blocks.count>=32)
+                Button("上移组件", systemImage: "chevron.up") { move(b.id, by: -1) }
+                    .disabled(blocks.first?.id == b.id)
+                Button("下移组件", systemImage: "chevron.down") { move(b.id, by: 1) }
+                    .disabled(blocks.last?.id == b.id)
+                Button("复制组件"){guard blocks.count<32,let i=blocks.firstIndex(where:{$0.id==b.id})else{return};var a=blocks;a.insert(FrontPageEditing.duplicateBlock(b),at:i+1);page.blocks=a}.disabled(blocks.count>=32)
             }}.onDelete{var a=blocks;a.remove(atOffsets:$0);page.blocks=a}.onMove{var a=blocks;a.move(fromOffsets:$0,toOffset:$1);page.blocks=a}
         }
         NavigationLink{List{
@@ -140,6 +207,9 @@ struct FrontBlockList:View {
             }
         }.bookPage("添加组件")}label:{MenuRow("添加组件","plus","书名、作者、字数、文字、图片及分割线")}.disabled(blocks.count>=32)
     }}.bookPage("组件管理").toolbar{EditButton()}}
+    private func move(_ id: UUID, by delta: Int) {
+        if let next = try? FrontPageEditing.movingBlock(id, by: delta, in: page) { page = next }
+    }
 }
 struct FrontBlockEditor:View {
     @Binding var block:FrontBlock
