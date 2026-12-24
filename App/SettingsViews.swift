@@ -38,6 +38,7 @@ struct SettingsHome:View {
     var body:some View{List {
         Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
         Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","新书默认风格、章节、图片与注释")}}
+        ConfigurationSection(model:model)
         Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
     }.bookPage("设置",root:true)}
 }
@@ -318,4 +319,215 @@ struct LocalInboxView:View {
         if !status.isEmpty{Section{Text(status)}}
     }.bookPage("本机导入目录").onAppear{refresh()}}
     func refresh(){do{try FileManager.default.createDirectory(at:model.inboxURL,withIntermediateDirectories:true);files=try FileManager.default.contentsOfDirectory(at:model.inboxURL,includingPropertiesForKeys:[.isRegularFileKey],options:[.skipsHiddenFiles]).filter{["txt","epub"].contains($0.pathExtension.lowercased()) && (try? $0.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile)==true}.sorted{$0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending}}catch{model.log("技术详情："+String(describing:error));model.error=UserFacingError.message(error)}}
+}
+
+private struct ConfigurationSection:View {
+    let model:Workspace
+    @State private var copied=false
+    var body:some View{
+        Section("AI 规则与模板"){
+            NavigationLink{
+                List{
+                    Section("制作规则"){
+                        Text("复制规则说明给外部 AI，补充你的要求，例如整理 TXT 的重复下载提示和异常空行，保留后记、书评和诗歌换行。")
+                    }
+                    Section("制作模板"){
+                        Text("复制模板说明，请 AI 制作纸感模板，扉页显示书名和作者，信息页显示来源和简介，章节标题居中并保留脚注。")
+                    }
+                    Section("导入和检查"){
+                        Text("先粘贴内容或选择文件。只有文件已真实托管时才使用 HTTPS 直链。书匠不会把书稿发给 AI。检查样例或选择自己的书试运行，满意后保存副本。")
+                    }
+                }.bookPage("如何让 AI 帮我制作")
+            }label:{MenuRow("如何让 AI 帮我制作","questionmark.circle")}
+            Button{copy(true)}label:{MenuRow("复制规则制作说明","doc.on.doc")}
+            Button{copy(false)}label:{MenuRow("复制模板制作说明","doc.on.doc")}
+            NavigationLink{ConfigurationEditor(model:model)}label:{MenuRow("粘贴 AI 返回内容","doc.on.clipboard")}
+            NavigationLink{ConfigurationEditor(model:model,mode:.file)}label:{MenuRow("从文件导入","doc")}
+            NavigationLink{ConfigurationEditor(model:model,mode:.link)}label:{MenuRow("从 HTTPS 链接导入","link")}
+            NavigationLink{ConfigurationLibrary(model:model)}label:{MenuRow("已导入的规则与模板","books.vertical")}
+        }.alert("制作说明已复制",isPresented:$copied){Button("好"){}}
+    }
+    func copy(_ rules:Bool){
+        do{UIPasteboard.general.string=try ConfigurationImport.instructions(rules:rules);copied=true}
+        catch{model.error="制作说明暂时无法生成。"}
+    }
+}
+
+private struct ConfigurationLibrary:View{
+    let model:Workspace
+    @AppStorage("BookCraft.refinementRecipes.v1") private var stored=Data()
+    @State private var removing:UUID?
+    var body:some View{
+        List{
+            Section("我的方案"){
+                if let list=try? RefinementRecipeCatalog.decode(stored){
+                    if list.isEmpty{Text("尚无个人方案").foregroundStyle(.secondary)}
+                    ForEach(list){item in
+                        NavigationLink(item.name){
+                            ConfigurationEditor(model:model,initial:(try? ConfigurationImport.export(item)) ?? "")
+                        }.swipeActions{Button("删除",role:.destructive){removing=item.id}}
+                    }
+                }else{Text("方案库无法读取，原文件已保留。")}
+            }
+            Section("个人模板"){
+                ForEach(TemplateKind.allCases,id:\.self){kind in
+                    NavigationLink(kind.label){TemplateList(model:model,kind:kind)}
+                }
+            }
+        }.bookPage("已导入的规则与模板")
+        .confirmationDialog("删除这个个人方案？",isPresented:Binding(get:{removing != nil},set:{if !$0{removing=nil}}),titleVisibility:.visible){
+            Button("删除",role:.destructive){
+                do{
+                    var items=try RefinementRecipeCatalog.decode(stored)
+                    items.removeAll{$0.id==removing}
+                    stored=try RefinementRecipeCatalog.encode(items)
+                }catch{model.error="未能更新方案库。"}
+            }
+        }
+    }
+}
+
+private struct ConfigurationEditor:View {
+    enum Mode{case text,file,link}
+    let model:Workspace,mode:Mode
+    @State private var text:String
+    @State private var url=""
+    @State private var request:Task<Void,Never>?
+    @State private var checked:CheckedConfiguration?
+    @State private var message=""
+    @State private var saved=false
+    @State private var bookID:UUID?
+    @State private var review:RefinementPreview?
+    @State private var proof:TemplateProof?
+    @AppStorage("BookCraft.refinementRecipes.v1") private var stored=Data()
+    init(model:Workspace,mode:Mode = .text,initial:String=""){
+        self.model=model;self.mode=mode;_text=State(initialValue:initial)
+    }
+    var body:some View {
+        List{
+            Section{
+                if mode == .file {
+                    Button("选择配置文件"){
+                        model.chooseFiles(types:[.json,.plainText,.data],multiple:false,origin:"配置导入"){files in
+                            if let file=files.first{run(file:file)}
+                        }
+                    }
+                }else if mode == .link {
+                    TextField("已托管文件的 HTTPS 直链",text:$url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    Button("获取并检查"){run(link:url)}
+                }
+                if mode == .text || !text.isEmpty {
+                    TextEditor(text:Binding(get:{text},set:{text=$0;clear()}))
+                        .frame(minHeight:140).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityLabel("配置内容")
+                    Button("检查并试运行"){run()}.disabled(text.isEmpty)
+                    if !text.isEmpty{ShareLink(item:text){Label("分享配置文本",systemImage:"square.and.arrow.up")}}
+                }
+                if mode == .text {
+                    Button("试用内置规则示例"){text=(try? ConfigurationImport.example(rules:true)) ?? "";run()}
+                    Button("试用纸感模板示例"){text=(try? ConfigurationImport.example(rules:false)) ?? "";run()}
+                }
+            }footer:{Text("支持 2 MB 以内的 JSON。请核对内容后再保存。")}.disabled(request != nil)
+            if request != nil {
+                ProgressView("正在检查配置")
+                Button("取消"){request?.cancel();request=nil;clear()}
+            }
+            if !message.isEmpty {
+                Section("需要修正"){
+                    Text(message).textSelection(.enabled)
+                    Button("复制给 AI 修正"){UIPasteboard.general.string="请按书匠制作说明修正以下问题，并仅返回完整 JSON。\n"+message}
+                }
+            }
+            if let checked {
+                Section(checked.name){
+                    Text(checked.purpose)
+                    LabeledContent("适用格式",value:checked.formats)
+                    if let rule=checked.rule {
+                        ForEach(rule.presets,id:\.self){Text($0.title)}
+                        if let literal=rule.literal {Text("文字替换　\(literal.pattern) → \(literal.replacement)")}
+                    }
+                    if let t=checked.template {
+                        LabeledContent("类型",value:t.kind.label)
+                        if let design=t.recipe.design{
+                            if let edition=design.edition {Text(edition.title)}
+                            if let layout=design.infoPage?.layout{Text(layout.title+"信息页")}
+                            if let size=design.typography?.sizeEm {Text("正文字号 \(size.formatted()) em")}
+                        }
+                    }
+                    Picker("试运行用书",selection:$bookID){
+                        Text("原创示例").tag(nil as UUID?)
+                        ForEach(model.projects){Text($0.title).tag(Optional($0.id))}
+                    }.onChange(of:bookID){run()}.disabled(request != nil)
+                }
+                results
+                if (review != nil || proof != nil) && !saved{
+                    Button("确认保存到个人库"){save(checked)}.disabled(model.busy)
+                }
+                if saved{Label("已保存副本",systemImage:"checkmark.circle")}
+            }
+        }.bookPage("检查并试运行").onDisappear{request?.cancel();request=nil}
+    }
+
+    @ViewBuilder var results:some View{
+        if let review {
+            Section("试运行结果"){
+                ForEach(review.rules){item in LabeledContent(item.title,value:String(item.matches))}
+                if !review.canApply{Text("这本书没有需要应用的更改。")}
+                ForEach(review.examples){item in
+                    VStack(alignment:.leading,spacing:4){Text(item.before).foregroundStyle(.secondary);Text(item.after)}
+                }
+            }
+        }
+        if let proof {
+            Section("试运行结果"){
+                ForEach(proof.warnings,id:\.self){Text($0)}
+                NavigationLink("浏览套用后的成品"){
+                    OutputPreview(publication:proof.publication,draft:proof.draft)
+                }
+            }
+        }
+    }
+    func clear(){checked=nil;review=nil;proof=nil;message="";saved=false}
+    func run(file:URL?=nil,link:String?=nil){
+        clear()
+        let original=text,store=model.store,id=bookID
+        request=Task{
+            defer{if !Task.isCancelled {request=nil}}
+            do{
+                let data:Data
+                if let file {data=try await Task.detached{try ConfigurationImport.file(file)}.value}
+                else if let link {
+                    guard let target=URL(string:link) else{throw URLError(.badURL)}
+                    data=try await ConfigurationImport.download(target)
+                }else{data=Data(original.utf8)}
+                try Task.checkCancellation()
+                guard let raw=String(data:data,encoding:.utf8) else{throw URLError(.cannotDecodeContentData)}
+                text=raw
+                let item=try await Task.detached{try ConfigurationImport.check(data)}.value
+                try Task.checkCancellation()
+                checked=item
+                let pair=try await Task.detached{()throws->(RefinementPreview?,TemplateProof?) in
+                    let book=try id.map{try store.read($0)}
+                    if let template=item.template {
+                        return (nil,try store.proof(template,book:book))
+                    }
+                    return (try item.trial(in:store,book:book),nil)
+                }.value
+                try Task.checkCancellation()
+                review=pair.0;proof=pair.1
+            }catch{if !Task.isCancelled{message=(error as? ConfigurationIssue)?.errorDescription ?? (error is URLError ? "下载或解码失败，请检查网络和直链。":UserFacingError.message(error))}}
+        }
+    }
+    func save(_ item:CheckedConfiguration){
+        if let rule=item.rule {
+            do{
+                var list=try RefinementRecipeCatalog.decode(stored)
+                guard !list.contains(where:{$0.name.lowercased()==rule.name.lowercased()}) else{message="name · 已有同名方案，请修改名称。";return}
+                list.append(rule);stored=try RefinementRecipeCatalog.encode(list);saved=true
+            }catch{message="方案库已满或无法读取，原数据已保留。"}
+        }else if let template=item.template{
+            let library=model.templates
+            Task{if await model.work({_ in try library.duplicate(template,name:item.name)}) != nil{saved=true}}
+        }
+    }
 }

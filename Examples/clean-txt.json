@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 2,
+  "type": "rules",
+  "name": "保留诗节的净化",
+  "purpose": "整理明确下载提示和异常空行，保留后记、书评与诗歌",
+  "operations": ["downloadHints", "proseClean"]
+}

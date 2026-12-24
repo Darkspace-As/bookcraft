@@ -41,6 +41,16 @@ final class Journeys: XCTestCase {
         }
     }
 
+    @MainActor func testConfiguration(){
+        let app=launch()
+        tap("设置",in:app)
+        tap("粘贴 AI 返回内容",in:app)
+        tap("试用纸感模板示例",in:app)
+        tap("浏览套用后的成品",in:app)
+        XCTAssertTrue(app.staticTexts["1 / 7"].waitForExistence(timeout:10))
+        capture("config-proof",app)
+    }
+
     @MainActor func testEdition() {
         let app=launch()
         tap("模板",in:app)

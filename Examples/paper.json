@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 2,
+  "type": "complete",
+  "name": "纸感小集",
+  "purpose": "书名作者扉页、来源简介和脚注分层",
+  "edition": "paper",
+  "layout": "douban",
+  "bindings": ["title", "author"],
+  "sizeEm": 1.15,
+  "headingAlignment": "center"
+}
