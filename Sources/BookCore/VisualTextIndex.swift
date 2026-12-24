@@ -59,8 +59,11 @@ struct VisualTextIndex: Codable, Sendable {
         var offsets = [start], lines = 1
         // Compare against the actual importer result. Other encodings keep using
         // the full parser, including ambiguous input and manual encoding choices.
+        // Foundation newline replacement can return a bridged, non-contiguous
+        // string on Apple platforms. Request a contiguous UTF-8 view explicitly.
+        var normalized = book.chapters[0].text
         let matches = try book.source.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> Bool in
-            try book.chapters[0].text.utf8.withContiguousStorageIfAvailable { expected in
+            try normalized.withUTF8 { expected in
                 var i = start, j = 0
                 while i < raw.count {
                     if (i & (chunkSize - 1)) < 2 { try Task.checkCancellation() }
@@ -75,7 +78,7 @@ struct VisualTextIndex: Codable, Sendable {
                     }
                 }
                 return j == expected.count
-            } ?? false
+            }
         }
         guard matches else { return nil }
         let index = Self(project: d.id, stamp: stamp, starts: offsets, total: lines,

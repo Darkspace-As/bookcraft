@@ -175,6 +175,8 @@ extension VisualEditingTests {
         try raw.write(to: url)
         let store = ProjectStore(root: dir.appendingPathComponent("projects"))
         let d = try store.importFile(url), source = try store.source(d)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: VisualTextIndex.url(for: source).path),
+                      "Import must generate an index even when Foundation bridges normalized text")
         let index = try XCTUnwrap(VisualTextIndex.load(d, source: source))
         XCTAssertEqual(index.total, rows.count + 1)
         let original = try store.book(d)
