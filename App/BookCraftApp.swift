@@ -513,9 +513,37 @@ struct RootView:View {
     }
 
 }
-struct TaskHistoryView:View {
-    let model:Workspace
-    var body:some View{List{ForEach(model.queue.batches){b in NavigationLink{BatchDetail(model:model,id:b.id)}label:{MenuRow(b.template?.name ?? "原配置转换","tray.full","\((b.completed))/\(b.jobs.count)")}}}.overlay{if model.queue.batches.isEmpty{ContentUnavailableView("暂无任务",systemImage:"clock")}}.bookPage("历史任务").task{await model.queue.initialize();await model.queue.refresh()}}
+struct TaskHistoryView: View {
+    let model: Workspace
+    var body: some View {
+        List {
+            if !model.queue.unavailable.isEmpty {
+                Section {
+                    Label("有 \(model.queue.unavailable.count) 个任务暂时无法恢复", systemImage: "exclamationmark.triangle")
+                    Text("已保留这些任务的文件。请检查可用空间，其他任务可以继续处理。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("重新检查") { Task { await model.queue.checkInterrupted() } }
+                        .disabled(model.queue.checking || model.queue.runningID != nil)
+                }
+            }
+            ForEach(model.queue.batches) { batch in
+                NavigationLink { BatchDetail(model: model, id: batch.id) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        MenuRow(batch.template?.name ?? "原配置转换", "tray.full", "\(batch.completed)/\(batch.jobs.count)")
+                        if model.queue.interrupted[batch.id] != nil && !batch.cancelled {
+                            Label("上次处理中断，等待继续", systemImage: "pause.circle")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }.overlay {
+            if model.queue.unavailable.isEmpty && model.queue.batches.isEmpty {
+                if model.queue.checking { ProgressView("检查任务") }
+                else { ContentUnavailableView("暂无任务", systemImage: "clock") }
+            }
+        }.bookPage("历史任务").task { await model.queue.initialize(); await model.queue.refresh() }
+    }
 }
 extension PageTheme { var label:String { switch self { case .classic:"古典典藏";case .modern:"现代深色";case .paper:"清新纸质";case .minimal:"极简出版" } } }
 struct FutureFeature:View { let title:String,detail:String; var body:some View { ContentUnavailableView(title,systemImage:"hammer",description:Text(detail)).bookPage(title) } }

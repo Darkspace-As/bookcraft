@@ -57,6 +57,18 @@ public struct AutomationBatch: Codable, Sendable, Identifiable {
     public var settled: Int { jobs.filter { ![.queued,.running].contains($0.status) }.count }
 }
 
+/// Faults belong to a batch. A malformed or incomplete manifest must not
+/// prevent recovery of unrelated work, and must never authorize file cleanup.
+public struct AutomationInventory: Sendable {
+    public let batches: [AutomationBatch]
+    public let unavailable: [UUID]
+}
+
+public struct AutomationRecovery: Sendable {
+    public let resumedAsPaused: [UUID: Int]
+    public let unavailable: [UUID]
+}
+
 // One actor per workspace. The worker owns only an isolated, frozen input snapshot.
 // A job is committed only after a validated output exists. Interrupted running jobs
 // are requeued on explicit recovery; private uncommitted output is discarded on retry.
@@ -78,6 +90,10 @@ public actor AutomationQueue {
     }
     public func read(_ id:UUID) throws -> AutomationBatch {
         let url=manifest(id)
+        guard try folder(id).resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true,
+              try url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+            throw BookError.invalid("batch folder")
+        }
         var b=try JSONDecoder().decode(AutomationBatch.self,from:Self.readBounded(url,limit:Self.manifestLimit,checkCancellation:false))
         guard b.id==id,b.jobs.count<=50,Set(b.jobs.map(\.id)).count==b.jobs.count else { throw BookError.invalid("batch identity") }
         if active==id,let progress,let i=b.jobs.firstIndex(where:{$0.id==progress.job && $0.status == .running}){b.jobs[i].phase=progress.current()};return b
@@ -89,27 +105,65 @@ public actor AutomationQueue {
             return try read(id)
         }.sorted{$0.created>$1.created}
     }
-    public func recover() throws {
-        guard active==nil else { return }
-        for var b in try list() {
-            var changed=false
-            for i in b.jobs.indices {
-                let status=b.jobs[i].status
-                // A completed manifest is the commit point. Never remove committed output.
-                guard status != .completed && status != .completedWithWarnings else {continue}
-                let dir=jobFolder(b.id,b.jobs[i].id)
-                try Self.removeTransientFiles(dir)
-                if status == .running || (b.cancelled && status == .queued) {
-                    b.jobs[i].status=b.cancelled ? .cancelled:.queued
-                    b.jobs[i].error=nil;b.jobs[i].phase=nil;changed=true
-                }
-                if b.jobs[i].outputName != nil || b.jobs[i].outputDigest != nil {
-                    b.jobs[i].outputName=nil;b.jobs[i].outputDigest=nil;changed=true
+    private func batchIDs() throws -> [UUID] {
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        return try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .compactMap { UUID(uuidString: $0.lastPathComponent) }
+    }
+
+    public func inventory() throws -> AutomationInventory {
+        var readable: [AutomationBatch] = [], unavailable: [UUID] = []
+        for id in try batchIDs() {
+            try Task.checkCancellation()
+            do { readable.append(try read(id)) }
+            catch { unavailable.append(id) }
+        }
+        return AutomationInventory(batches: readable.sorted { $0.created > $1.created }, unavailable: unavailable)
+    }
+
+    @discardableResult
+    public func recover() throws -> AutomationRecovery {
+        guard active == nil else { throw BookError.conflict }
+        var paused: [UUID: Int] = [:], unavailable: [UUID] = []
+        for id in try batchIDs() {
+            try Task.checkCancellation()
+            do {
+                let count = try recoverBatch(id)
+                if count > 0 { paused[id] = count }
+            } catch { unavailable.append(id) }
+        }
+        return AutomationRecovery(resumedAsPaused: paused, unavailable: unavailable)
+    }
+
+    private func recoverBatch(_ id: UUID) throws -> Int {
+        var b = try read(id), changed = false, interrupted = 0
+        for i in b.jobs.indices {
+            let status = b.jobs[i].status
+            guard status != .completed && status != .completedWithWarnings else { continue }
+            let dir = jobFolder(b.id, b.jobs[i].id)
+            // Never follow an unexpected folder link while cleaning private staging files.
+            if fm.fileExists(atPath: dir.path) {
+                guard try dir.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink != true else {
+                    throw BookError.invalid("job folder")
                 }
             }
-            if !b.paused && b.jobs.contains(where:{$0.status == .queued}) { b.paused=true;changed=true }
-            if changed { try write(b) }
+            try Self.removeTransientFiles(dir)
+            if status == .running || (b.cancelled && status == .queued) {
+                if !b.cancelled { interrupted += 1 }
+                b.jobs[i].status = b.cancelled ? .cancelled : .queued
+                b.jobs[i].error = nil
+                changed = true
+            }
+            if b.jobs[i].phase != nil || b.jobs[i].outputName != nil || b.jobs[i].outputDigest != nil {
+                b.jobs[i].phase = nil
+                b.jobs[i].outputName = nil
+                b.jobs[i].outputDigest = nil
+                changed = true
+            }
         }
+        if !b.paused && b.jobs.contains(where: { $0.status == .queued }) { b.paused = true; changed = true }
+        if changed { try write(b) }
+        return interrupted
     }
     public func enqueue(_ inputs:[JobInput], template:TemplateRevision?=nil, options:AutomationOptions=AutomationOptions()) throws -> AutomationBatch {
         guard !inputs.isEmpty,inputs.count<=50,template?.kind == .complete || template==nil else { throw BookError.invalid("batch input/template") }
@@ -173,7 +227,18 @@ public actor AutomationQueue {
         return data
     }
     static func message(_ error:Error)->String { if let e=error as? BookError {return String(describing:e)};return "File or processing error (\((error as NSError).code))" }
-    public func resume(_ id:UUID) throws { var b=try read(id);guard !b.cancelled else {throw BookError.invalid("cancelled batch")};b.paused=false;try write(b) }
+    public func resume(_ id: UUID) throws {
+        var b = try read(id)
+        guard !b.cancelled else { throw BookError.invalid("cancelled batch") }
+        // A worker may have finished but failed to commit its final manifest.
+        // Permit an explicit retry without requiring another app launch.
+        if active != id, b.jobs.contains(where: { $0.status == .running }) {
+            _ = try recoverBatch(id)
+            b = try read(id)
+        }
+        b.paused = false
+        try write(b)
+    }
     public func pause(_ id:UUID) throws { var b=try read(id);b.paused=true;try write(b) }
     public func cancel(_ id:UUID) throws {
         var b=try read(id);b.paused=true;b.cancelled=true
@@ -226,7 +291,7 @@ public actor AutomationQueue {
             try Self.removeTransientFiles(dir)
             let store:ProjectStore,draft:ProjectDraft
             if let id=j.projectID {store=ProjectStore(root:dir.appendingPathComponent("snapshot",isDirectory:true));draft=try store.read(id)}
-            else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding)}
+            else {guard safeName(j.name) else {throw BookError.invalid("input name")};store=ProjectStore(root:work);draft=try store.importFile(dir.appendingPathComponent("input").appendingPathComponent(j.name),encoding:j.encoding, buildReadingIndex:false)}
             try Task.checkCancellation()
             progress.set(.template);var d=try store.recognizeMissingMetadata(draft)
             if let template {

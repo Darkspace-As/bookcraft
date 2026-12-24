@@ -134,6 +134,9 @@ public struct ProjectStore: Sendable {
         return d
     }
     public func importFile(_ url: URL, encoding: TextEncoding? = nil) throws -> ProjectDraft {
+        try importFile(url, encoding: encoding, buildReadingIndex: true)
+    }
+    func importFile(_ url: URL, encoding: TextEncoding?, buildReadingIndex: Bool) throws -> ProjectDraft {
         guard let format=BookFormat(rawValue:url.pathExtension.lowercased())else{throw BookError.unsupported("extension")}
         let fallback=url.deletingPathExtension().lastPathComponent
         var d=ProjectDraft(id:UUID(),filename:url.lastPathComponent,format:format.rawValue,title:fallback,author:"",encoding:encoding,textOverride:nil,plan:nil,design:nil,modified:Date())
@@ -147,6 +150,9 @@ public struct ProjectStore: Sendable {
             }else{
                 let b=try BookEngine.parse(AutomationQueue.readBounded(snapshot,limit:ZIP.entryLimit),format:.txt,title:fallback,encoding:encoding)
                 d.title=b.title;d.author=b.author;d.wordCount=b.wordCount;d.details=b.details
+                // Optional read acceleration must never prevent a valid import.
+                if buildReadingIndex { _ = try? VisualTextIndex.create(d, source: snapshot, book: b) }
+                try Task.checkCancellation()
             }
             d.metadataRecognitionVersion=1;d.imported=d.modified;d.revision=UUID();try write(d);return d
         }

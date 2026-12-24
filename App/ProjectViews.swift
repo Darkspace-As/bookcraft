@@ -74,8 +74,7 @@ struct ProjectView:View {
         }
     }
     func reload()async{let d=draft;if let counts=await model.work(queueIfBusy:true,{store in
-        if let indexed=try store.indexedPublication(d){return (indexed.documentCount,indexed.wordCount)}
-        let b=try store.book(d);return (b.recognizedChapterCount,b.wordCount)
+        try store.readingCounts(d)
     }){documentCount=counts.0;currentWordCount=counts.1}}
     func save()async{
         checkpointTask?.cancel();let d=draft

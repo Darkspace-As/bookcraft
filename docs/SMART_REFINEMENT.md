@@ -136,3 +136,9 @@ TXT 行尾空白和连续空行已改为固定线性规则，独立于通用正�
 以 [0e9cb4b](https://github.com/Darkspace-As/bookcraft/commit/0e9cb4b65e36ee5db4ac0c0cc1ed295e952abe9c) 为应用代码基线。[7e81420](https://github.com/Darkspace-As/bookcraft/commit/7e8142036d719cdaf24b4fed099bf8eadb2703d1) 增加可选的手动验证执行器并记录 [历史兼容决策](adr/0002-refinement-history.md)。两份提交应用代码一致，结果按环境见 [V1.1 验收](V1.1_ACCEPTANCE.md)。
 
 下轮先用合法的含图、跨文档脚注及明确评论样本复测实际阅读器。保留源文件副本并核对导出目录、图片、锚点、回链、未命中的正文及封面图层。再在小屏与辅助字号下逐项检查审阅、键盘、图层和确认交互，记录手机峰值内存及取消响应。未标记评论及任意原书 CSS 不在现有保证范围。
+
+## 第十轮 · 可视化正文与任务恢复
+
+交接点为 [875303f](https://github.com/Darkspace-As/bookcraft/commit/875303f6ba70cd9d41554e47338e610b90e9e9c4)。原实现每次翻组都会重读整本 TXT，EPUB 也重复打开出版物并解析当前文档。可视化阅读现在复用单章会话。无计划、无正文覆盖、无历史且符合索引条件的 UTF-8 TXT 按组读取。编辑预览独立检查原文，应用时再次核对源文件与草稿，继续走原有恢复稿、历史和导出路径。
+
+「可视化正文」支持按行或可编辑段落跳转，TXT 样张随组变化，展开后可查看章首。未确认输入单独保留，冲突时只供复制。此前一个不可解码的队列清单会使整次恢复提前退出，现在按批次隔离，并保留异常目录。历史任务说明哪些书需要手动继续。详情见 [使用说明](USER_GUIDE.md)、[ADR 0003](adr/0003-visual-reading-and-recovery.md) 和 [验收记录](V1.1_ACCEPTANCE.md)。

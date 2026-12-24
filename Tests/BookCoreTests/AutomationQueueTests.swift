@@ -259,3 +259,68 @@ extension AutomationQueueTests {
         XCTAssertEqual(try Data(contentsOf: source), raw)
     }
 }
+
+extension AutomationQueueTests {
+    func testUnreadableAndIncompleteBatchesDoNotBlockHealthyRecovery() async throws {
+        let (root, store, queue) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = root.appendingPathComponent("queue")
+        let source = root.appendingPathComponent("input.txt")
+        try Data("原文".utf8).write(to: source)
+        let broken = try await queue.enqueue([.file(source, nil)])
+        let badManifest = base.appendingPathComponent(broken.id.uuidString).appendingPathComponent("batch.json")
+        let brokenBytes = Data("{truncated".utf8)
+        try brokenBytes.write(to: badManifest)
+        let partial = UUID(), folder = base.appendingPathComponent(partial.uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var batch = try await queue.enqueue([.file(source, nil), .file(source, nil)])
+        batch.paused = false
+        batch.jobs[0].status = .running
+        batch.jobs[0].phase = .committing
+        batch.jobs[0].attempts = 1
+        let manifest = base.appendingPathComponent(batch.id.uuidString).appendingPathComponent("batch.json")
+        try JSONEncoder().encode(batch).write(to: manifest, options: .atomic)
+
+        let next = AutomationQueue(root: base, projects: store)
+        let report = try await next.recover()
+        XCTAssertEqual(Set(report.unavailable), [broken.id, partial])
+        XCTAssertEqual(report.resumedAsPaused[batch.id], 1)
+        let inventory = try await next.inventory()
+        XCTAssertEqual(Set(inventory.unavailable), [broken.id, partial])
+        let recovered = try XCTUnwrap(inventory.batches.first)
+        XCTAssertEqual(inventory.batches.count, 1)
+        XCTAssertTrue(recovered.paused)
+        XCTAssertEqual(recovered.jobs.map(\.status), [.queued, .queued])
+        XCTAssertNil(recovered.jobs[0].phase)
+        let second = try await next.recover()
+        XCTAssertTrue(second.resumedAsPaused.isEmpty)
+        try await next.resume(batch.id)
+        while try await next.runNext(batch.id) {}
+        let outputs = try await next.outputs(batch.id)
+        XCTAssertEqual(outputs.count, 2)
+        XCTAssertEqual(try Data(contentsOf: badManifest), brokenBytes)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testResumeRepairsInterruptedCommitWithoutRelaunchOrImplicitReview() async throws {
+        let (root, _, queue) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("input.txt")
+        try Data("正文".utf8).write(to: source)
+        var batch = try await queue.enqueue([.file(source, nil), .file(source, nil)])
+        batch.jobs[0].status = .running
+        batch.jobs[0].attempts = 1
+        batch.jobs[0].phase = .committing
+        batch.jobs[1].status = .needsConfirmation
+        let dir = root.appendingPathComponent("queue").appendingPathComponent(batch.id.uuidString)
+        try JSONEncoder().encode(batch).write(to: dir.appendingPathComponent("batch.json"), options: .atomic)
+        try await queue.resume(batch.id)
+        while try await queue.runNext(batch.id) {}
+        let recovered = try await queue.read(batch.id)
+        XCTAssertEqual(recovered.jobs.map(\.status), [.completed, .needsConfirmation])
+        XCTAssertEqual(recovered.jobs[0].attempts, 2)
+        XCTAssertFalse(recovered.jobs[1].confirmed)
+        let outputs = try await queue.outputs(batch.id)
+        XCTAssertEqual(outputs.count, 1)
+    }
+}

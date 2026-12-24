@@ -1015,6 +1015,8 @@ private struct RefinementPublicationReader: View {
 
 struct VisualBodyStudio: View {
     let context: EditContext
+    @State private var pending: VisualInput?
+    @State private var removing = false
     @State private var chapters: [VisualChapter] = []
     @State private var query = ""
     @State private var loaded = false
@@ -1022,6 +1024,22 @@ struct VisualBodyStudio: View {
 
     var body: some View {
         List {
+            if let pending {
+                Section("上次未应用的文字") {
+                    NavigationLink {
+                        ResumeVisualInput(context: context, input: pending)
+                    } label: {
+                        Label("继续编辑", systemImage: "pencil.and.list.clipboard")
+                    }
+                    Text("输入已单独保留。恢复后需重新预览并确认，才会写入项目。")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Button("丢弃这份输入", role: .destructive) { removing = true }
+                }
+            }
+            if loaded && !chapters.isEmpty && !query.isEmpty &&
+               !chapters.contains(where: { $0.title.localizedCaseInsensitiveContains(query) }) {
+                ContentUnavailableView.search(text: query)
+            }
             if loaded && chapters.isEmpty {
                 ContentUnavailableView("没有可编辑章节", systemImage: "book.closed")
             }
@@ -1037,13 +1055,64 @@ struct VisualBodyStudio: View {
                 Button("重新读取") { Task { await load() } }
             }
         }.bookPage("可视化正文").searchable(text: $query, prompt: "搜索章节")
-            .task { await load() }
+            .task(id: context.generation) { await load() }
+            .confirmationDialog("丢弃未应用的文字？", isPresented: $removing, titleVisibility: .visible) {
+                Button("丢弃", role: .destructive) {
+                    guard let input = pending else { return }
+                    Task {
+                        if await model.work({ try $0.discardVisualInput(input.project, session: input.id); return true }) == true {
+                            pending = nil
+                        }
+                    }
+                }
+            }
     }
 
     private func load() async {
-        let draft = context.draft.wrappedValue
-        if let result = await model.work(queueIfBusy: true, { try $0.visualChapters(draft) }), !Task.isCancelled {
+        let draft = context.draft.wrappedValue, token = context.generation
+        do {
+            let input = try await model.projectIO.run { try $0.visualInput(draft.id) }
+            guard !Task.isCancelled, token == context.generation else { return }
+            pending = input
+        } catch is CancellationError { return }
+        catch { model.error = "上次输入暂时无法读取，已保留文件。其他章节仍可打开。" }
+        if let result = await model.work(queueIfBusy: true, { try $0.visualChapters(draft) }),
+           !Task.isCancelled, token == context.generation {
             chapters = result; loaded = true
+        }
+    }
+}
+
+private struct ResumeVisualInput: View {
+    let context: EditContext
+    let input: VisualInput
+    @State private var page: VisualChapterPage?
+    @State private var checked = false
+
+    var body: some View {
+        Group {
+            if let page, let block = page.blocks.first(where: { $0.id == input.block }),
+               let original = block.editableText {
+                VisualBlockEditor(context: context, page: page, block: block, original: original,
+                                  restored: input, didApply: {})
+            } else if checked {
+                List {
+                    Text("原位置已变化或无法读取。可复制下方文字，再返回正文核对位置。")
+                    Text(input.text.isEmpty ? "（原输入为空）" : input.text).textSelection(.enabled)
+                }.bookPage("上次输入")
+            } else { ProgressView("核对原文") }
+        }.task {
+            let draft = context.draft.wrappedValue, token = context.generation, saved = input
+            do {
+                let result = try await context.model.projectIO.run { store -> VisualChapterPage? in
+                    let page = try store.visualChapterPage(draft, chapter: saved.chapter, offset: saved.offset)
+                    return saved.matches(page) ? page : nil
+                }
+                guard !Task.isCancelled else { return }
+                if token == context.generation { page = result }
+            } catch is CancellationError { return }
+            catch { page = nil }
+            checked = true
         }
     }
 }
@@ -1057,81 +1126,167 @@ private struct VisualChapterScreen: View {
     @State private var failed = false
     @State private var expanded = false
     private var model: Workspace { context.model }
-    private var taskKey: String { "\(offset):\(revision)" }
+    @State private var reader: VisualChapterReader?
+    @State private var readerGeneration: UInt64?
+    @State private var jump = false
+    @State private var number = ""
+    @State private var target: Int?
+    @State private var jumpError = false
+    private var taskKey: String { "\(context.generation):\(offset):\(revision)" }
 
     var body: some View {
         VStack(spacing: 0) {
             if let page, let html = page.html {
                 SafePreview(html: html, navigate: { _ in }).id(html)
-                    .frame(minHeight: 150, maxHeight: 230)
-                    .accessibilityLabel("当前章节阅读预览")
+                    .modifier(BookProofHeight(regular: 210))
+                    .accessibilityLabel(page.isEPUB ? "当前章节阅读预览" : "本组正文预览")
                 Button("展开阅读预览", systemImage: "arrow.up.left.and.arrow.down.right") { expanded = true }
                     .font(.caption).padding(.vertical, 5)
             }
-            List {
-                if let page {
-                    Section(page.isEPUB ? "可编辑段落" : "正文行") {
-                        if page.blocks.isEmpty { Text("此章没有可安全修改的文字").foregroundStyle(.secondary) }
-                        ForEach(page.blocks) { block in
-                            if let text = block.editableText {
-                                NavigationLink {
-                                    VisualBlockEditor(context: context, page: page, block: block, original: text) {
-                                        offset = 0; revision += 1
-                                    }
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        Text(page.isEPUB ? "段落 \(block.id + 1)" : "第 \(block.id + 1) 行")
-                                            .font(.caption).foregroundStyle(.secondary)
-                                        Text(block.excerpt.isEmpty ? "（空白）" : block.excerpt).lineLimit(4)
-                                    }.padding(.vertical, 3)
-                                }.disabled(model.busy)
-                            } else {
-                                VStack(alignment: .leading) {
-                                    Text(block.excerpt).lineLimit(3)
-                                    Text("文字较长，请使用原有高级编辑器").font(.caption).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                List {
+                    if let page {
+                        if !page.isEPUB {
+                            Text("上方预览跟随当前组，超长行仅显示摘录。").font(.caption).foregroundStyle(.secondary)
+                        }
+                        Section(page.isEPUB ? "可编辑段落" : "正文行") {
+                            if page.blocks.isEmpty { Text("此章没有可安全修改的文字").foregroundStyle(.secondary) }
+                            ForEach(page.blocks) { block in
+                                if let text = block.editableText {
+                                    NavigationLink {
+                                        VisualBlockEditor(context: context, page: page, block: block, original: text) {
+                                            target = block.id; revision += 1
+                                        }
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            Text(page.isEPUB ? "段落 \(block.id + 1)" : "第 \(block.id + 1) 行")
+                                                .font(.caption).foregroundStyle(.secondary)
+                                            Text(block.excerpt.isEmpty ? "（空白）" : block.excerpt).lineLimit(4)
+                                        }.padding(.vertical, 3)
+                                    }.disabled(model.busy).id(block.id)
+                                } else {
+                                    VStack(alignment: .leading) {
+                                        Text(block.excerpt).lineLimit(3)
+                                        Text("文字较长，请使用原有高级编辑器").font(.caption).foregroundStyle(.secondary)
+                                    }.id(block.id)
                                 }
                             }
                         }
-                    }
-                    if page.totalBlocks > 0 {
-                        Section {
-                            BookActionRow {
-                                Button("上一组", systemImage: "chevron.left") { offset = max(0, offset - 20) }
-                                    .disabled(!page.hasPrevious || model.busy)
-                                Spacer()
-                                Text("\(page.offset + 1)–\(page.offset + page.blocks.count) / \(page.totalBlocks)")
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("下一组", systemImage: "chevron.right") { offset += 20 }
-                                    .disabled(!page.hasNext || model.busy)
+                        if page.totalBlocks > 0 {
+                            Section {
+                                BookActionRow {
+                                    Button("上一组", systemImage: "chevron.left") { offset = page.previousOffset }
+                                        .disabled(!page.hasPrevious || model.busy)
+                                    Spacer()
+                                    Text("\(page.offset + 1)–\(page.offset + page.blocks.count) / \(page.totalBlocks)")
+                                        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    Spacer()
+                                    Button("下一组", systemImage: "chevron.right") { offset = page.nextOffset }
+                                        .disabled(!page.hasNext || model.busy)
+                                }
                             }
                         }
-                    }
-                    if page.isEPUB {
-                        Text("含嵌套格式或链接的文字不在编辑列表中。").font(.footnote).foregroundStyle(.secondary)
-                    }
-                } else if failed {
-                    ContentUnavailableView("章节无法读取", systemImage: "exclamationmark.triangle")
-                    Button("重新读取") { revision += 1 }
-                } else { ProgressView("正在读取章节") }
-            }
-        }.bookPage(chapter.title)
-            .task(id: taskKey) {
-                page = nil; failed = false
-                let draft = context.draft.wrappedValue, start = offset, index = chapter.id
-                let result = await model.work(queueIfBusy: true) { try $0.visualChapterPage(draft, chapter: index, offset: start) }
-                guard !Task.isCancelled else { return }
-                page = result; failed = result == nil
-            }
-            .sheet(isPresented: $expanded) {
-                NavigationStack {
-                    if let html = page?.html {
-                        SafePreview(html: html, navigate: { _ in })
-                            .navigationTitle("章节预览").navigationBarTitleDisplayMode(.inline)
-                            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { expanded = false } } }
+                        if page.isEPUB {
+                            Text("含嵌套格式或链接的文字不在编辑列表中。").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if failed {
+                        ContentUnavailableView("章节无法读取", systemImage: "exclamationmark.triangle")
+                        Button("重新读取") { reader = nil; revision += 1 }
+                        if offset > 0 { Button("返回开头") { target = nil; offset = 0 } }
+                    } else { ProgressView("正在读取章节") }
+                }
+                .onChange(of: page?.offset) {
+                    guard let page else { return }
+                    proxy.scrollTo(target ?? page.offset, anchor: .top)
+                    target = nil
+                }
+                .onChange(of: target) {
+                    if let target, page?.blocks.contains(where: { $0.id == target }) == true {
+                        proxy.scrollTo(target, anchor: .top)
+                        self.target = nil
                     }
                 }
             }
+        }.bookPage(chapter.title)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("跳转", systemImage: "arrow.right.to.line") {
+                        number = ""; jump = true
+                    }.disabled((page?.totalBlocks ?? 0) == 0 || model.busy)
+                }
+            }
+            .alert(page?.isEPUB == true ? "跳到段落" : "跳到正文行", isPresented: $jump) {
+                TextField("输入序号", text: $number).keyboardType(.numberPad)
+                Button("前往") {
+                    guard let page, let n = Int(number), let start = try? page.pageOffset(containing: n) else {
+                        jumpError = true; return
+                    }
+                    target = n - 1; offset = start
+                }
+                Button("取消", role: .cancel) {}
+            } message: { Text("输入 1 到 \(page?.totalBlocks ?? 0) 之间的序号。") }
+            .alert("序号超出范围，请重新输入", isPresented: $jumpError) {
+                Button("重新输入") { jump = true }
+                Button("取消", role: .cancel) {}
+            }
+            .task(id: taskKey) {
+                page = nil; failed = false
+                let draft = context.draft.wrappedValue, start = offset, index = chapter.id
+                let token = context.generation, key = taskKey
+                let cached = readerGeneration == token ? reader : nil
+                if cached == nil { reader = nil }
+                let result = await model.work(queueIfBusy: true) { store in
+                    let source = try cached ?? store.visualReader(draft, chapter: index)
+                    return (source, try source.page(offset: start))
+                }
+                guard !Task.isCancelled, token == context.generation, key == taskKey else { return }
+                reader = result?.0; readerGeneration = token
+                page = result?.1; failed = result == nil
+            }
+            .sheet(isPresented: $expanded) {
+                if let page { VisualChapterProof(context: context, page: page) }
+            }
+    }
+}
+
+private struct VisualChapterProof: View {
+    let context: EditContext
+    let page: VisualChapterPage
+    @Environment(\.dismiss) private var dismiss
+    @State private var showOpening = false
+    @State private var opening: String?
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            VStack {
+                if !page.isEPUB {
+                    Picker("预览范围", selection: $showOpening) {
+                        Text("当前组").tag(false)
+                        Text("章首").tag(true)
+                    }.pickerStyle(.segmented).padding(.horizontal)
+                }
+                if let html = showOpening ? opening : page.html {
+                    SafePreview(html: html, navigate: { _ in }).id(html)
+                } else if failed {
+                    ContentUnavailableView("无法生成章首预览", systemImage: "book.closed")
+                } else { ProgressView("正在读取章首") }
+            }
+            .navigationTitle("章节预览").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .task(id: showOpening) {
+                guard showOpening, opening == nil else { return }
+                failed = false
+                let draft = context.draft.wrappedValue, index = page.chapter.id, token = context.generation
+                let result = await context.model.work(queueIfBusy: true) { store in
+                    let source = try store.visualTypographySource(draft, chapter: index)
+                    return try source.render(design: draft.effectiveDesign ?? BookDesign())
+                }
+                guard !Task.isCancelled, token == context.generation else { return }
+                opening = result
+                failed = result == nil
+            }
+        }
     }
 }
 
@@ -1149,9 +1304,17 @@ private struct VisualBlockEditor: View {
     @State private var applying = false
     @State private var confirming = false
 
-    init(context: EditContext, page: VisualChapterPage, block: VisualTextBlock, original: String, didApply: @escaping () -> Void) {
+    @Environment(\.scenePhase) private var scene
+    @State private var session: UUID
+    @State private var saveTask: Task<Void, Never>?
+    @State private var inputStatus = ""
+    @State private var leaving = false
+
+    init(context: EditContext, page: VisualChapterPage, block: VisualTextBlock, original: String,
+         restored: VisualInput? = nil, didApply: @escaping () -> Void) {
         self.context = context; self.page = page; self.block = block; self.original = original; self.didApply = didApply
-        _text = State(initialValue: original)
+        _text = State(initialValue: restored?.text ?? original)
+        _session = State(initialValue: restored?.id ?? UUID())
     }
 
     private var changed: Bool { text != original }
@@ -1168,18 +1331,24 @@ private struct VisualBlockEditor: View {
                 SafePreview(html: html, navigate: { _ in }).id(html).modifier(BookProofHeight(regular: 180))
                 Text("差异附近的文字样张 · 最多 3000 字符").font(.caption2).foregroundStyle(.secondary)
             }
-            TextEditor(text: $text).padding(8).disabled(model.busy)
+            TextEditor(text: $text).padding(8).disabled(model.busy || applying)
                 .focused($editingText)
                 .scrollDismissesKeyboard(.interactively)
                 .accessibilityLabel("编辑文字")
+            if !inputStatus.isEmpty && changed {
+                Text(inputStatus).font(.caption).foregroundStyle(.secondary).padding(.horizontal)
+            }
             Button("生成修改预览", systemImage: "eye") {
                 editingText = false
                 Task { await prepare() }
             }
                 .buttonStyle(.borderedProminent).disabled(!valid || model.busy).padding()
         }.bookPage(page.isEPUB ? "编辑段落" : "编辑正文行")
-            .guardUnapplied(changed && !applying)
+            .navigationBarBackButtonHidden(changed || applying)
             .toolbar {
+                if changed && !applying {
+                    ToolbarItem(placement: .topBarLeading) { Button("返回") { leaving = true } }
+                }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
                     Button("完成输入") { editingText = false }
@@ -1189,28 +1358,91 @@ private struct VisualBlockEditor: View {
                         .disabled(editingText || preview?.proposedText != text || !valid || model.busy || applying)
                 }
             }
-            .onChange(of: text) { preview = nil }
+            .onChange(of: text) { preview = nil; scheduleInput() }
+            .onChange(of: scene) { if scene != .active && changed { scheduleInput(immediate: true) } }
+            .confirmationDialog("尚未应用这次输入", isPresented: $leaving, titleVisibility: .visible) {
+                Button("保留输入并返回") { Task { await leave(keeping: true) } }.disabled(!valid)
+                Button("放弃输入", role: .destructive) { Task { await leave(keeping: false) } }
+                Button("继续编辑", role: .cancel) {}
+            }
             .confirmationDialog("应用已预览的文字修改？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("确认应用") { Task { await apply() } }
                 Button("取消", role: .cancel) {}
             }
     }
 
+    private func scheduleInput(immediate: Bool = false) {
+        saveTask?.cancel()
+        guard !applying else { return }
+        guard valid || !changed else {
+            inputStatus = "输入过长或含无效字符，请调整后再保留。"
+            return
+        }
+        inputStatus = "正在保留输入…"
+        saveTask = Task {
+            do {
+                if !immediate { try await Task.sleep(for: .milliseconds(650)) }
+                try Task.checkCancellation()
+                try await saveInput()
+                if !Task.isCancelled { inputStatus = "输入已保留，尚未应用" }
+            } catch is CancellationError {}
+            catch {
+                if !Task.isCancelled { inputStatus = "未能保留输入，请检查空间或先处理上次保留的文字。" }
+            }
+        }
+    }
+
+    private func saveInput() async throws {
+        let draft = context.draft.wrappedValue, snapshot = page, item = block.id, value = text, id = session
+        try await model.projectIO.run {
+            try $0.storeVisualInput(draft, page: snapshot, block: item, text: value, session: id)
+        }
+    }
+
+    private func leave(keeping: Bool) async {
+        saveTask?.cancel()
+        applying = true
+        do {
+            if keeping { try await saveInput() }
+            else {
+                let project = context.draft.wrappedValue.id, id = session
+                try await model.projectIO.run { store in
+                    if try store.visualInput(project)?.id == id {
+                        try store.discardVisualInput(project, session: id)
+                    }
+                }
+            }
+            dismiss()
+        } catch {
+            applying = false
+            model.error = "无法更新保留的文字。请检查可用空间，或先处理上次输入。"
+        }
+    }
+
     private func prepare() async {
+        let token = context.generation
         let draft = context.draft.wrappedValue, value = text, item = block.id, snapshot = page
         preview = nil
         if let result = await model.work({ try $0.previewVisualBlock(draft, page: snapshot, block: item, replacement: value) }),
-           !Task.isCancelled, text == value { preview = result }
+           !Task.isCancelled, token == context.generation, text == value { preview = result }
     }
 
     private func apply() async {
-        guard let preview, preview.proposedText == text else { return }
+        guard let preview, preview.proposedText == text, !applying else { return }
+        saveTask?.cancel()
         applying = true
-        let draft = context.draft.wrappedValue
-        if let next = await model.work({ try $0.applyVisualBlock(preview, to: draft) }) {
-            context.draft.wrappedValue = next; context.dirty.wrappedValue = true
+        let draft = context.draft.wrappedValue, token = context.generation, id = session
+        if let next = await model.work({ try $0.applyVisualBlock(preview, to: draft) }),
+           context.accept(next, generation: token) {
+            do {
+                try await model.projectIO.run { store in
+                    if try store.visualInput(draft.id)?.id == id {
+                        try store.discardVisualInput(draft.id, session: id)
+                    }
+                }
+            } catch { model.log("编辑已经应用，未能移除上次输入。") }
             didApply(); dismiss()
-        } else { applying = false; self.preview = nil }
+        } else { applying = false; self.preview = nil; scheduleInput(immediate: true) }
     }
 }
 

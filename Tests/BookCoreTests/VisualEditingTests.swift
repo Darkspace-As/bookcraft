@@ -155,3 +155,141 @@ final class VisualEditingTests: XCTestCase {
         XCTAssertEqual(try store.read(draft.id).revision, draft.revision)
     }
 }
+
+extension VisualEditingTests {
+    func testSparseReadingWindowMatchesImporterAndTracksCurrentProof() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("mixed.txt")
+        // CR is the final byte of the first 64 KiB read. Include a long line,
+        // empty lines, a BOM, mixed endings and several sparse anchor boundaries.
+        let rows = (0..<603).map { i -> String in
+            if i == 0 { return String(repeating: "a", count: 65535) }
+            if i == 202 { return String(repeating: "山", count: 85_000) }
+            return i % 15 == 0 ? "" : "第\(i)行 · 😀𠮷"
+        }
+        let raw = Data([0xef, 0xbb, 0xbf]) + Data(rows.enumerated().map {
+            $0.element + ["\r\n", "\r", "\n"][$0.offset % 3]
+        }.joined().utf8)
+        try raw.write(to: url)
+        let store = ProjectStore(root: dir.appendingPathComponent("projects"))
+        let d = try store.importFile(url), source = try store.source(d)
+        let index = try XCTUnwrap(VisualTextIndex.load(d, source: source))
+        XCTAssertEqual(index.total, rows.count + 1)
+        let original = try store.book(d)
+        let expected = original.chapters[0].text.components(separatedBy: "\n")
+        let opening = try store.visualTypographySource(d, chapter: 0)
+        XCTAssertEqual(opening.chapter?.text, String(original.chapters[0].text.prefix(30_000)))
+        let counts = try store.readingCounts(d)
+        XCTAssertEqual(counts.0, original.recognizedChapterCount)
+        XCTAssertEqual(counts.1, original.wordCount)
+        let reader = try store.visualReader(d, chapter: 0)
+        for offset in [0, 20, 180, 200, 220, 400, 580, 600, 40] {
+            let result = try reader.page(offset: offset)
+            let reference = try VisualEditing.window(expected, offset: offset)
+            XCTAssertEqual(result.blocks.map(\.editableText), reference.map(\.editableText))
+            XCTAssertEqual(result.blocks.map(\.excerpt), reference.map(\.excerpt))
+            XCTAssertEqual(result.blocks.map(\.id), reference.map(\.id))
+            XCTAssertEqual(result.totalBlocks, expected.count)
+        }
+        let page = try reader.page(offset: 600)
+        XCTAssertEqual(page.blocks.last?.editableText, "")
+        XCTAssertTrue(page.html?.contains("第601行") == true)
+        XCTAssertFalse(page.html?.contains("第1行") == true)
+        XCTAssertEqual(try page.pageOffset(containing: 601), 600)
+        XCTAssertEqual(try page.pageOffset(containing: 600), 580)
+        XCTAssertEqual(page.previousOffset, 580)
+        XCTAssertFalse(page.hasNext)
+        for n in [0, -1, Int.max, 605] { XCTAssertThrowsError(try page.pageOffset(containing: n)) }
+        for n in [-20, 1, 620, Int.max] { XCTAssertThrowsError(try reader.page(offset: n)) }
+        let preview = try store.previewVisualBlock(d, page: page, block: 601, replacement: "新的一行")
+        let changed = try store.applyVisualBlock(preview, to: d)
+        let edited = try store.visualReader(changed, chapter: 0)
+        XCTAssertEqual(try edited.page(offset: 600).blocks[1].editableText, "新的一行")
+        XCTAssertEqual(try edited.page(offset: 180).blocks.count, 20)
+        XCTAssertNil(try VisualTextIndex.load(changed, source: source))
+        let exported = try store.export(store.read(store.save(changed).id), format: .txt)
+        var amended = expected
+        amended[601] = "新的一行"
+        XCTAssertEqual(try Data(contentsOf: exported), Data(amended.joined(separator: "\n").utf8))
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+    }
+
+    func testBrokenIndexRebuildAndSourceChangeRejectsStalePage() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("chapter.txt")
+        let bytes = Data(String(repeating: "正文\n", count: 40_000).utf8)
+        try bytes.write(to: url)
+        let store = ProjectStore(root: dir.appendingPathComponent("projects"))
+        let d = try store.importFile(url), source = try store.source(d)
+        let cache = VisualTextIndex.url(for: source)
+        try Data("broken".utf8).write(to: cache)
+        let fallback = try store.visualChapterPage(d, chapter: 0, offset: 39_980)
+        XCTAssertEqual(fallback.blocks.first?.editableText, "正文")
+        XCTAssertNotNil(try VisualTextIndex.load(d, source: source))
+        let session = try store.visualReader(d, chapter: 0)
+        let page = try session.page(offset: 20)
+        let preview = try store.previewVisualBlock(d, page: page, block: 20, replacement: "新文")
+        try Data(String(repeating: "原文\n", count: 40_000).utf8).write(to: source, options: .atomic)
+        XCTAssertNil(try VisualTextIndex.load(d, source: source))
+        XCTAssertThrowsError(try session.page(offset: 40))
+        XCTAssertThrowsError(try store.previewVisualBlock(d, page: page, block: 20, replacement: "错位"))
+        XCTAssertThrowsError(try store.applyVisualBlock(preview, to: d))
+        XCTAssertNil(try store.recovery(d.id))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    func testUTF16AndOverrideRetainEditingCoordinatesWithoutRawOffsets() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("utf16.txt")
+        let bytes = Data([0xff,0xfe]) + (try XCTUnwrap(String(repeating: "山水\r\n", count: 36_000).data(using: .utf16LittleEndian)))
+        try bytes.write(to: url)
+        let store = ProjectStore(root: dir.appendingPathComponent("projects"))
+        var d = try store.importFile(url)
+        XCTAssertNil(try VisualTextIndex.load(d, source: store.source(d)))
+        XCTAssertEqual(try store.visualChapterPage(d, chapter: 0, offset: 35_980).blocks.last?.editableText, "山水")
+        d.textOverride = "手工改写\r\n第二行"
+        let page = try store.visualChapterPage(d, chapter: 0)
+        XCTAssertEqual(page.blocks.compactMap(\.editableText), d.textOverride?.components(separatedBy: "\n"))
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    func testUnappliedInputRecoveryIsSeparateFromProjectAndCannotReplaceAnotherSession() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("draft.txt")
+        let raw = Data((0..<45).map { "原文\($0)" }.joined(separator: "\n").utf8)
+        try raw.write(to: url)
+        let store = ProjectStore(root: dir.appendingPathComponent("projects"))
+        let d = try store.importFile(url), session = UUID()
+        let page = try store.visualChapterPage(d, chapter: 0, offset: 40)
+        try store.storeVisualInput(d, page: page, block: 43, text: "尚未确认", session: session)
+        let reopened = ProjectStore(root: store.root)
+        let input = try XCTUnwrap(reopened.visualInput(d.id))
+        XCTAssertEqual(input.offset, 40)
+        XCTAssertTrue(input.matches(try reopened.visualChapterPage(d, chapter: input.chapter, offset: input.offset)))
+        XCTAssertFalse(input.matches(try reopened.visualChapterPage(d, chapter: 0)))
+        XCTAssertEqual(input.text, "尚未确认")
+        XCTAssertNil(try reopened.recovery(d.id))
+        XCTAssertEqual(try Data(contentsOf: reopened.export(reopened.read(d.id), format: .txt)), raw)
+        XCTAssertThrowsError(try reopened.storeVisualInput(d, page: page, block: 43, text: "其他窗口", session: UUID()))
+        XCTAssertThrowsError(try reopened.discardVisualInput(d.id, session: UUID()))
+        XCTAssertThrowsError(try reopened.storeVisualInput(d, page: page, block: 43, text: String(repeating:"大",count:30_000), session: session))
+        let preview = try reopened.previewVisualBlock(d, page: page, block: input.block, replacement: input.text)
+        let next = try reopened.applyVisualBlock(preview, to: d)
+        XCTAssertFalse(input.matches(try reopened.visualChapterPage(next, chapter: 0, offset: 40)))
+        XCTAssertEqual(try reopened.visualInput(d.id)?.text, input.text)
+        let saved = try reopened.save(next)
+        XCTAssertThrowsError(try reopened.storeVisualInput(d, page: page, block: 43, text: "旧", session: session))
+        try reopened.discardVisualInput(d.id, session: session)
+        XCTAssertNil(try reopened.visualInput(d.id))
+        XCTAssertTrue(try reopened.book(saved).chapters[0].text.contains(input.text))
+        XCTAssertEqual(try Data(contentsOf: url), raw)
+    }
+}

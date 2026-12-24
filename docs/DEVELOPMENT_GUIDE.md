@@ -133,3 +133,9 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 首次手动验证仍用 `gh workflow run validation.yml --ref feature/smart-refinement`。若 Actions 注明 ARM64 执行器容量不足且作业未开始，可执行 `gh workflow run validation.yml --ref feature/smart-refinement -f intel=true`。仅手动事件可选 [macOS 15 Intel](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)，验证脚本、超时、产物检查和发布条件不变。设备产物仍检查 arm64。跨架构基准分别记录。
 
 本轮在 `7e81420` 实际执行 Intel 手动验证，详见 [V1.1 验收](V1.1_ACCEPTANCE.md)。日志提示 checkout、setup-java 与 upload-artifact 的 v4 版本依赖旧 Node 运行时，setup-java v4 已弃用。后续独立评审 Actions 版本，升级后复验安装、上传和摘要核对，保留权限和发布条件。
+
+### 2026-12-24 第十轮复验
+
+- 在 Linux SwiftPM 工作区执行 `bash Scripts/benchmark-reading.sh`。对照组将同一对脚本复制到 `875303f` 的独立解包目录后加 `--legacy`。5 万行合成 UTF-8 文本，CRLF 换行。按导入、项目统计、可视化目录和五次翻组分别计时，每次核对首尾文字、行数和样张。第 0 次预热，取其余三次中位数。
+- `bash Scripts/check-interruption.sh` 只在 Linux 测试临时目录执行。第一个进程将未应用文字写入磁盘，完成第一本书，观察到第二本书的运行状态已落盘后自行退出。第二个进程读取相同目录，验证恢复、重复恢复、继续、成品及输入隔离。脚本只接受预定中断退出码，不能替代 iOS 进后台或真机强杀。
+- 另执行标准 `bash Scripts/validate.sh` 与 `bash Scripts/check-refinement.sh`。Apple 构建按 [验收清单](V1.1_ACCEPTANCE.md) 独立记录。索引失效、恢复资料、隐私和回退参见 [ADR 0003](adr/0003-visual-reading-and-recovery.md)。

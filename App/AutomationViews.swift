@@ -14,18 +14,53 @@ import BookCore
     var initialized=false
     private var task:Task<Void,Never>?
     init(engine:AutomationQueue){self.engine=engine}
-    func initialize() async {guard !initialized else{return};initialized=true;do{try await engine.recover();await refresh()}catch{self.error=UserFacingError.message(error);initialized=false}}
-    func refresh() async {do{batches=try await engine.list();schemes=try await engine.schemes()}catch{self.error=UserFacingError.message(error)}}
+    var unavailable = Set<UUID>()
+    var interrupted: [UUID: Int] = [:]
+    private var recoveryFailures = Set<UUID>()
+    var checking = false
+
+    func initialize() async {
+        guard !initialized else { return }
+        initialized = true
+        await checkInterrupted()
+    }
+
+    func checkInterrupted() async {
+        guard runningID == nil, !checking else { return }
+        checking = true
+        defer { checking = false }
+        do {
+            let result = try await engine.recover()
+            interrupted.merge(result.resumedAsPaused) { _, new in new }
+            recoveryFailures = Set(result.unavailable)
+            await refresh()
+        } catch is CancellationError {
+            initialized = false
+        } catch {
+            self.error = UserFacingError.message(error)
+            initialized = false
+        }
+    }
+
+    func refresh() async {
+        do {
+            let inventory = try await engine.inventory()
+            batches = inventory.batches
+            unavailable = Set(inventory.unavailable).union(recoveryFailures)
+            schemes = try await engine.schemes()
+        } catch is CancellationError {
+        } catch { self.error = UserFacingError.message(error) }
+    }
     func enqueue(_ inputs:[JobInput],template:TemplateRevision?,options:AutomationOptions) async -> AutomationBatch? {
         do{let b=try await engine.enqueue(inputs,template:template,options:options);await refresh();return b}catch{self.error=UserFacingError.message(error);return nil}
     }
-    func start(_ id:UUID){guard runningID==nil else{return};runningID=id
-        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{self.error=UserFacingError.message(error);try? await engine.pause(id);await refresh()} }
+    func start(_ id:UUID){guard runningID==nil, !checking else{return};runningID=id
+        task=Task { defer{runningID=nil;task=nil};do{try await engine.resume(id);interrupted[id]=nil;recoveryFailures.remove(id);await refresh();while !Task.isCancelled {let ran=try await engine.runNext(id);await refresh();if !ran{break}}}catch{self.error=UserFacingError.message(error);try? await engine.pause(id);await refresh()} }
     }
     func pause(_ id:UUID) async {do{try await engine.pause(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
     func cancel(_ id:UUID) async {do{try await engine.cancel(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
     func retry(_ id:UUID,job:UUID,confirmed:Bool) async {do{try await engine.retry(id,job:job,confirmChanges:confirmed);await refresh()}catch{self.error=UserFacingError.message(error)}}
-    func remove(_ id:UUID) async {do{try await engine.delete(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
+    func remove(_ id:UUID) async {do{try await engine.delete(id);interrupted[id]=nil;recoveryFailures.remove(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
     func saveScheme(_ name:String,template:UUID?,output:BookFormat?) async {do{_ = try await engine.saveScheme(name:name,templateID:template,output:output);await refresh()}catch{self.error=UserFacingError.message(error)}}
     func removeScheme(_ id:UUID) async {do{try await engine.deleteScheme(id);await refresh()}catch{self.error=UserFacingError.message(error)}}
     func outputURLs(_ id:UUID) async -> [URL] {do{return try await engine.outputs(id)}catch{self.error=UserFacingError.message(error);return []}}
@@ -300,7 +335,14 @@ struct BatchDetail:View {
     @Environment(\.dismiss) private var dismiss
     var batch:AutomationBatch?{model.queue.batches.first{$0.id==id}}
     var body:some View {List{if let b=batch{
-        Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if let recipe=b.options.refinement{LabeledContent("精修方案",value:recipe.name)};if model.queue.runningID==id{Text(b.cancelled ? "正在停止当前任务":b.paused ? "当前书完成后暂停":(b.jobs.first{$0.status == .running}?.phase?.label ?? "正在处理当前书…")).foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消剩余及当前任务",role:.destructive){confirmingCancel=true}}}}
+        if let count = model.queue.interrupted[id], !b.cancelled {
+            Section {
+                Label("上次有 \(count) 本处理中断，已暂停", systemImage: "pause.circle")
+                Text("继续后会从中断的书重新处理。已完成的成品和待确认的修改都会保留。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        Section("进度"){ProgressView(value:Double(b.settled),total:Double(max(1,b.jobs.count)));LabeledContent("成品",value:"\(b.completed)/\(b.jobs.count)");LabeledContent("模板版本",value:b.template.map{"\($0.name) · v\($0.revision)"} ?? "无模板");if let recipe=b.options.refinement{LabeledContent("精修方案",value:recipe.name)};if model.queue.runningID==id{Text(b.cancelled ? "正在停止当前任务":b.paused ? "当前书完成后暂停":(b.jobs.first{$0.status == .running}?.phase?.label ?? "正在处理当前书…")).foregroundStyle(.secondary)};if !b.cancelled {if model.queue.runningID==id && !b.paused{Button("暂停队列",systemImage:"pause"){Task{await model.queue.pause(id)}}}else if b.jobs.contains(where:{$0.status == .queued || $0.status == .running}) {Button("开始 / 继续",systemImage:"play"){model.queue.start(id)}.disabled(model.queue.runningID != nil || model.queue.checking)};if b.jobs.contains(where:{[.queued,.running,.failed,.needsConfirmation].contains($0.status)}){Button("取消剩余及当前任务",role:.destructive){confirmingCancel=true}}}}
         if b.jobs.contains(where:{$0.status == .needsConfirmation}) {
             Section {
                 NavigationLink{BatchPendingReview(model:model,id:id)}label:{
