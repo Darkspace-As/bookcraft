@@ -2,13 +2,14 @@ import Foundation
 
 /// Conservative, user-selected repairs. No rule removes suspected advertisements automatically.
 public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable {
-    case trailingWhitespace, extraBlankLines, zeroWidthSpace
+    case trailingWhitespace, extraBlankLines, zeroWidthSpace, joinWrappedLines
 
     public var title: String {
         switch self {
         case .trailingWhitespace: "清除行尾空白"
         case .extraBlankLines: "压缩连续空行"
         case .zeroWidthSpace: "移除零宽空格"
+        case .joinWrappedLines: "合并疑似异常断行（需审核）"
         }
     }
 
@@ -18,14 +19,14 @@ public enum RefinementPreset: String, CaseIterable, Hashable, Codable, Sendable 
 
     var operation: EditorOperation {
         switch self {
-        case .trailingWhitespace, .extraBlankLines: .refineText(self)
+        case .trailingWhitespace, .extraBlankLines, .joinWrappedLines: .refineText(self)
         case .zeroWidthSpace: .replaceText(ReplaceRule("\u{200B}", ""))
         }
     }
 }
 
 public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
-    case trailingWhitespace, extraBlankLines, zeroWidthSpace, replacementCharacter, possibleNotice, duplicateHeading, chapterGap, chapterOrder
+    case trailingWhitespace, extraBlankLines, zeroWidthSpace, replacementCharacter, possibleNotice, duplicateHeading, chapterGap, chapterOrder, wrappedLine, duplicateBody, punctuation
 
     public var title: String {
         switch self {
@@ -37,6 +38,9 @@ public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
         case .duplicateHeading: "重复章节标题候选"
         case .chapterGap: "疑似缺章或跳号"
         case .chapterOrder: "章节倒序或重号候选"
+        case .wrappedLine: "疑似异常断行"
+        case .duplicateBody: "相邻重复正文候选"
+        case .punctuation: "标点异常候选"
         }
     }
 
@@ -50,6 +54,9 @@ public enum RefinementIssue: String, CaseIterable, Hashable, Sendable {
         case .duplicateHeading: "同卷内标题相同仍可能是有意安排，请核对。"
         case .chapterGap: "编号跳跃不一定缺章，请与原书目录核对。"
         case .chapterOrder: "编号重复或倒退不一定有误，请核对分卷及顺序。"
+        case .wrappedLine: "仅提示连续中文长句的可能断行，可主动选择合并规则并检查预览。"
+        case .duplicateBody: "重复可能是有意修辞，请在可视化正文核对，不自动删除。"
+        case .punctuation: "请核对标点组合是否有意使用，不自动修改。"
         }
     }
 }
@@ -132,6 +139,7 @@ enum SmartRefinement {
         switch operation {
         case let .replaceText(rule): return try TextTransform.replacement(rule, in: text)
         case let .refineText(preset):
+            if preset == .joinWrappedLines { return try TextQualityHints.joinWrapped(text) }
             guard preset == .trailingWhitespace || preset == .extraBlankLines else {
                 throw BookError.invalid("TXT refinement operation")
             }
@@ -252,6 +260,7 @@ enum SmartRefinement {
                     start = end
                 }
             }
+            var priorLine: String?
             for (index, part) in text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
                 if index % 128 == 0 { try Task.checkCancellation() }
                 let line = String(part)
@@ -261,7 +270,19 @@ enum SmartRefinement {
                 if line.contains("\u{200B}") { record(.zeroWidthSpace, title: title, text: line) }
                 if line.contains("\u{FFFD}") { record(.replacementCharacter, title: title, text: line) }
                 if isNotice(line) { record(.possibleNotice, title: title, text: line) }
-                if book.format == .txt { inspectHeading(line, title: title) }
+                if TextQualityHints.suspiciousPunctuation(line) { record(.punctuation, title: title, text: line) }
+                if book.format == .txt {
+                    if let priorLine {
+                        if TextQualityHints.likelyWrapped(priorLine, line) {
+                            record(.wrappedLine, title: title, text: String(priorLine.suffix(75)) + "\n" + String(line.prefix(75)))
+                        }
+                        if TextQualityHints.likelyDuplicate(priorLine, line) {
+                            record(.duplicateBody, title: title, text: line)
+                        }
+                    }
+                    inspectHeading(line, title: title)
+                    priorLine = line
+                }
             }
         }
         return RefinementReport(findings: RefinementIssue.allCases.compactMap { issue in
