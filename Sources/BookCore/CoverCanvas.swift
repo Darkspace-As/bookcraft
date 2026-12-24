@@ -1,6 +1,6 @@
 import Foundation
 
-public enum CoverCanvasRatio: String, CaseIterable, Hashable, Sendable {
+public enum CoverCanvasRatio: String, CaseIterable, Hashable, Codable, Sendable {
     case portrait, book, tall, square
     public var label: String {
         switch self {
@@ -20,7 +20,7 @@ public enum CoverCanvasRatio: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-public enum CoverCanvasColor: String, CaseIterable, Hashable, Sendable {
+public enum CoverCanvasColor: String, CaseIterable, Hashable, Codable, Sendable {
     case ink, paper, white, green, blue, red, gold
     public var label: String {
         switch self {
@@ -46,7 +46,7 @@ public enum CoverCanvasColor: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-public enum CoverTextAlignment: String, CaseIterable, Hashable, Sendable {
+public enum CoverTextAlignment: String, CaseIterable, Hashable, Codable, Sendable {
     case left, center, right
     public var label: String {
         switch self {
@@ -66,7 +66,7 @@ public struct CoverLayerRectangle: Equatable, Sendable {
 
 /// Normalized text box; position represents the fraction of available travel.
 /// The rectangle always stays inside the canvas, including after resizing.
-public struct CoverTextLayer: Identifiable, Hashable, Sendable {
+public struct CoverTextLayer: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
     public var text: String
     public var color: CoverCanvasColor = .white
@@ -112,9 +112,8 @@ public struct CoverTextLayer: Identifiable, Hashable, Sendable {
     }
 }
 
-/// Session-only design; the accepted raster becomes the existing BookDesign.coverImage.
-/// No new persisted project schema or executable template format.
-public struct CoverCanvas: Hashable, Sendable {
+/// Editable composition. The accepted raster remains the existing EPUB coverImage.
+public struct CoverCanvas: Hashable, Codable, Sendable {
     public static let layerLimit = 8
     public var ratio: CoverCanvasRatio = .portrait
     public var background: CoverCanvasColor = .green
@@ -124,7 +123,7 @@ public struct CoverCanvas: Hashable, Sendable {
 
     public init(title: String, author: String, usesPhoto: Bool = false) {
         self.usesPhoto = usesPhoto
-        var heading = CoverTextLayer(text: title.isEmpty ? "书名" : String(title.prefix(256)))
+        var heading = CoverTextLayer(text: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "书名" : String(title.prefix(256)))
         heading.vertical = 0.27; heading.height = 0.38; heading.fontScale = 0.115; heading.bold = true
         layers = [heading]
         if !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -149,5 +148,45 @@ public struct CoverCanvas: Hashable, Sendable {
             layers[index].horizontal = max(0, min(1, (rect.x + dx) / (1 - layer.width)))
         }
         layers[index].vertical = max(0, min(1, (rect.y + dy) / (1 - layer.height)))
+    }
+}
+
+
+/// Optional, project-local source of an accepted raster. It is excluded from
+/// reusable templates and EPUB rendering; binary assets use the existing CAS.
+public struct SavedCoverComposition: Codable, Sendable {
+    public let canvas: CoverCanvas
+    public let backgroundImage: Data?
+    public let rasterDigest: String
+
+    public init(canvas: CoverCanvas, backgroundImage: Data?, raster: Data) throws {
+        self.canvas = canvas
+        self.backgroundImage = backgroundImage
+        self.rasterDigest = ContentDigest.sha256(raster)
+        try validate(raster: raster)
+    }
+
+    public func validate(raster: Data) throws {
+        try canvas.validate()
+        guard FrontPageRenderer.acceptsImage(raster), ContentDigest.sha256(raster) == rasterDigest,
+              backgroundImage.map({ FrontPageRenderer.acceptsImage($0) }) ?? true,
+              !canvas.usesPhoto || backgroundImage != nil else {
+            throw BookError.invalid("saved cover composition")
+        }
+    }
+}
+
+extension BookDesign {
+    /// Do not restore a stale composition after replacement or template application.
+    public var restorableCoverComposition: SavedCoverComposition? {
+        guard let savedCoverComposition, let coverImage,
+              (try? savedCoverComposition.validate(raster: coverImage)) != nil else { return nil }
+        return savedCoverComposition
+    }
+
+    public mutating func setCoverComposition(canvas: CoverCanvas, background: Data?, raster: Data) throws {
+        let saved = try SavedCoverComposition(canvas: canvas, backgroundImage: background, raster: raster)
+        coverImage = raster
+        savedCoverComposition = saved
     }
 }

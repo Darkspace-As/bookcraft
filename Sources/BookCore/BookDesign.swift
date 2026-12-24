@@ -194,7 +194,10 @@ public struct BookDesign: Codable, Sendable {
     public var typography: Typography? = nil
     public var frontPages: [FrontPage]? = nil
     public var infoPage: InfoPage? = nil
-    public var coverImage: Data? = nil
+    public var coverImage: Data? = nil {
+        didSet { if oldValue != coverImage { savedCoverComposition = nil } }
+    }
+    public var savedCoverComposition: SavedCoverComposition? = nil
     public var fontData: Data? = nil
     public var fontEmbeddingAuthorized: Bool? = nil
     public init() {}

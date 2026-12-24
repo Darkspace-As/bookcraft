@@ -38,6 +38,27 @@ final class CoverCanvasTests: XCTestCase {
         XCTAssertThrowsError(try canvas.translate(canvas.layers[0].id, dx: .nan, dy: 0))
     }
 
+    func testSavedCompositionRoundTripAndRasterReplacement() throws {
+        let png = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jf2sAAAAASUVORK5CYII="))
+        var design = BookDesign()
+        let canvas = CoverCanvas(title: "可编辑", author: "作者", usesPhoto: true)
+        try design.setCoverComposition(canvas: canvas, background: png, raster: png)
+        let restored = try JSONDecoder().decode(BookDesign.self, from: JSONEncoder().encode(design))
+        XCTAssertEqual(restored.restorableCoverComposition?.canvas, canvas)
+        XCTAssertEqual(restored.restorableCoverComposition?.backgroundImage, png)
+        design.coverImage = nil
+        XCTAssertNil(design.savedCoverComposition)
+        var invalid = restored
+        invalid.coverImage = Data("different".utf8)
+        invalid.savedCoverComposition = restored.savedCoverComposition
+        XCTAssertNil(invalid.restorableCoverComposition)
+        let legacy = try JSONDecoder().decode(BookDesign.self, from: Data("{}".utf8))
+        XCTAssertNil(legacy.savedCoverComposition)
+        var recipe = TemplateRecipe(); recipe.design = restored
+        XCTAssertNil(TemplateEngine.component(recipe, kind: .complete).design?.savedCoverComposition)
+        XCTAssertNil(TemplateEngine.component(recipe, kind: .cover).design?.savedCoverComposition)
+    }
+
     func testInvalidTextGeometryAndLayerLimit() throws {
         var canvas = CoverCanvas(title: "书", author: "")
         canvas.layers[0].text = String(repeating: "字", count: 257)

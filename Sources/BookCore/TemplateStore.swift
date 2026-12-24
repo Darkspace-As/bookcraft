@@ -39,7 +39,7 @@ public struct TemplateApplication: Sendable {
 }
 public enum TemplateEngine {
     public static func component(_ recipe: TemplateRecipe, kind: TemplateKind) -> TemplateRecipe {
-        if kind == .complete { var r=recipe;r.overlayTypography=nil;r.design?.frontDetails=nil;return r }
+        if kind == .complete { var r=recipe;r.overlayTypography=nil;r.design?.frontDetails=nil;r.design?.savedCoverComposition=nil;return r }
         var out=TemplateRecipe(), d=BookDesign()
         switch kind {
         case .complete: break
@@ -53,7 +53,7 @@ public enum TemplateEngine {
         return out
     }
     public static func merge(_ base: TemplateRecipe, _ part: TemplateRecipe, kind: TemplateKind) -> TemplateRecipe {
-        if kind == .complete { return part }
+        if kind == .complete { var r = part; r.design?.savedCoverComposition = nil; return r }
         var r=base, d=base.design ?? BookDesign()
         switch kind {
         case .complete: break
@@ -70,7 +70,7 @@ public enum TemplateEngine {
             } else {d.typography=part.design?.typography;d.fontData=part.design?.fontData;d.fontEmbeddingAuthorized=part.design?.fontEmbeddingAuthorized}
             r.design=d
         case .frontPages: d.frontPages=part.design?.frontPages; r.design=d
-        case .cover: d.coverImage=part.design?.coverImage; r.design=d
+        case .cover: d.coverImage=part.design?.coverImage; d.savedCoverComposition=nil; r.design=d
         case .info: d.infoPage=part.design?.infoPage;d.reviewPage=part.design?.reviewPage;d.customPages=part.design?.customPages; r.design=d
         case .cleanup: r.plan=part.plan
         case .output: r.output=part.output
@@ -82,7 +82,7 @@ public enum TemplateEngine {
         for c in components { guard c.kind != .complete, seen.insert(c.kind.rawValue).inserted else { throw BookError.invalid("duplicate or complete component") }; r=merge(r,c.recipe,kind:c.kind) }
         return r
     }
-    public static func capture(_ draft: ProjectDraft) -> TemplateRecipe { var r=TemplateRecipe(); r.design=draft.design; r.plan=draft.plan; r.output=draft.preferredOutput; return r }
+    public static func capture(_ draft: ProjectDraft) -> TemplateRecipe { var r=TemplateRecipe(); r.design=draft.design; r.design?.savedCoverComposition=nil; r.plan=draft.plan; r.output=draft.preferredOutput; return r }
     public static func preset(_ theme: PageTheme) -> TemplateRecipe {
         var r=TemplateRecipe(), d=BookDesign(), p=FrontPage(), t=Typography()
         p.theme=theme;p.subtitle="{{title}}";p.imprint="私人典藏";d.frontPages=[p];t.indent=2;t.lineHeight=1.8;t.paragraphSpacing=0.6
@@ -105,7 +105,7 @@ public enum TemplateEngine {
     public static func prepare(_ template:TemplateRevision, for draft:ProjectDraft, store:ProjectStore, confirmFont:Bool=false) throws -> TemplateApplication {
         var d=try store.recognizeMissingMetadata(draft)
         var r=merge(capture(d),template.recipe,kind:template.kind),warnings:[String]=[]
-        if template.kind == .complete, r.design?.coverImage==nil,let cover=d.design?.coverImage{var design=r.design ?? BookDesign();design.coverImage=cover;r.design=design}
+        if template.kind == .complete, r.design?.coverImage==nil,let cover=d.design?.coverImage{var design=r.design ?? BookDesign();design.coverImage=cover;design.savedCoverComposition=d.design?.restorableCoverComposition;r.design=design}
         if draft.format=="txt",(draft.editorHistory?.operations.isEmpty == false) {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]
             guard try e.encode(r.plan)==e.encode(draft.plan) else {throw BookError.invalid("clear professional history before changing cleanup plan")}
@@ -129,6 +129,7 @@ public enum TemplateEngine {
         if template.kind == .complete || template.kind == .frontPages, var pages=r.design?.frontPages { for i in pages.indices { pages[i].subtitle=expand(pages[i].subtitle,values:values);pages[i].imprint=expand(pages[i].imprint,values:values);pages[i].sealText=expand(pages[i].sealText,values:values) };r.design?.frontPages=pages }
         if template.kind == .complete || template.kind == .info, var info=r.design?.infoPage { info.synopsis=expand(info.synopsis,values:values);info.edition=expand(info.edition,values:values);r.design?.infoPage=info }
         if template.kind == .complete && r.design?.infoPage?.items != nil{d.includeDetails=false}
+        if template.kind != .cover, r.design?.coverImage == d.design?.coverImage, let saved=d.design?.restorableCoverComposition { r.design?.savedCoverComposition=saved }
         d.design=r.design;d.plan=r.plan;d.preferredOutput=r.output;d.templateID=template.id;d.templateRevision=template.revision
         // Validate against actual source before offering confirmation, without writing a draft.
         _=try store.validateOutput(d)

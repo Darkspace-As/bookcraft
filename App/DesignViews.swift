@@ -354,10 +354,10 @@ struct CoverView:View {
             NavigationLink{List(model.projects){book in Button{Task{
                 if let data=await model.work(queueIfBusy:true,{store in guard let data=try store.coverData(book) else{throw BookError.invalid("该书没有封面")};return data}){do{try select(data)}catch{model.error=UserFacingError.message(error)}}
             }}label:{LibraryBookRow(draft:book,store:model.store)}}.bookPage("提取书籍封面")}label:{MenuRow("从书库提取封面","books.vertical")}
-            Button("使用原书封面",role:.destructive){design.coverImage=nil}.disabled(design.coverImage==nil)
+            Button("使用原书封面",role:.destructive){design.coverImage=nil;design.savedCoverComposition=nil}.disabled(design.coverImage==nil)
         }
     }.bookPage("封面设计").onChange(of:photo){_,item in guard let item else{return};Task{defer{photo=nil};do{guard let data=try await item.loadTransferable(type:Data.self) else{throw BookError.invalid("image")};try select(data)}catch{model.error=UserFacingError.message(error)}}}}
-    func select(_ data:Data)throws{design.coverImage=try CoverImageImport.normalized(data)}
+    func select(_ data:Data)throws{design.coverImage=try CoverImageImport.normalized(data);design.savedCoverComposition=nil}
 }
 enum CoverImageImport{
     static func normalized(_ data:Data)throws->Data{
@@ -815,7 +815,7 @@ private struct CoverCropStudio: View {
             .confirmationDialog("使用裁切后的图片作为新封面？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("应用封面") {
                     guard let output, renderedSettings == settings else { return }
-                    design.coverImage = output; dismiss()
+                    design.coverImage = output; design.savedCoverComposition = nil; dismiss()
                 }
                 Button("取消", role: .cancel) {}
             }
@@ -867,10 +867,11 @@ private struct CoverCropStudio: View {
 private struct CoverCompositionStudio: View {
     @Binding var design: BookDesign
     let source: Data?
-    let initial: CoverCanvas
+    @State private var initial: CoverCanvas
     @State private var canvas: CoverCanvas
     @State private var selected: UUID?
     @State private var photo: UIImage?
+    @State private var backgroundBytes: Data?
     @State private var photoReady = false
     @State private var image: UIImage?
     @State private var renderedCanvas: CoverCanvas?
@@ -881,9 +882,11 @@ private struct CoverCompositionStudio: View {
     @Environment(\.dismiss) private var dismiss
 
     init(design: Binding<BookDesign>, source: Data?, title: String, author: String) {
-        _design = design; self.source = source
-        let value = CoverCanvas(title: title, author: author, usesPhoto: source != nil)
-        initial = value; _canvas = State(initialValue: value)
+        _design = design
+        let saved = design.wrappedValue.restorableCoverComposition
+        self.source = saved == nil ? source : saved?.backgroundImage
+        let value = saved?.canvas ?? CoverCanvas(title: title, author: author, usesPhoto: source != nil)
+        _initial = State(initialValue: value); _canvas = State(initialValue: value)
         _selected = State(initialValue: value.layers.first?.id)
     }
 
@@ -982,7 +985,16 @@ private struct CoverCompositionStudio: View {
                 }
             }
             .task {
-                if let source { photo = try? CoverCompositionRenderer.thumbnail(source) }
+                if let source, let decoded = try? CoverCompositionRenderer.thumbnail(source) {
+                    for quality: CGFloat in [0.9, 0.8, 0.68, 0.55] {
+                        if let bytes = decoded.jpegData(compressionQuality: quality), FrontPageRenderer.acceptsImage(bytes) {
+                            backgroundBytes = bytes; photo = UIImage(data: bytes); break
+                        }
+                    }
+                    if FrontPageRenderer.acceptsImage(source), let exact = UIImage(data: source), design.restorableCoverComposition != nil {
+                        backgroundBytes = source; photo = exact
+                    }
+                }
                 if photo == nil { canvas.usesPhoto = false }
                 photoReady = true
             }
@@ -1002,11 +1014,15 @@ private struct CoverCompositionStudio: View {
             .confirmationDialog("生成并使用这张封面？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("应用封面") {
                     guard let output, renderedCanvas == canvas else { return }
-                    design.coverImage = output; applied = true; dismiss()
+                    do {
+                        var next = design
+                        try next.setCoverComposition(canvas: canvas, background: backgroundBytes, raster: output)
+                        design = next; applied = true; dismiss()
+                    } catch { failed = true; output = nil }
                 }
                 Button("取消", role: .cancel) {}
             } message: {
-                Text("图层将合成为 JPEG 图片；原书不受影响。")
+                Text("导出使用 JPEG 成品，项目保留图层以供下次编辑。")
             }
     }
 

@@ -220,7 +220,7 @@ public actor AutomationQueue {
                 var selected=template
                 if options.preserveBookCover==true{
                     var recipe=template.recipe
-                    recipe.design?.coverImage=draft.design?.coverImage
+                    recipe.design?.coverImage=draft.design?.coverImage;recipe.design?.savedCoverComposition=nil
                     selected=TemplateRevision(id:template.id,revision:template.revision,name:template.name,kind:template.kind,recipe:recipe,created:template.created)
                 }
                 let applied=try TemplateEngine.prepare(selected,for:draft,store:store,confirmFont:options.confirmFont);d=applied.draft;j.report=applied.report;j.warnings=applied.warnings+(applied.report?.warnings ?? [])
@@ -248,7 +248,7 @@ public actor AutomationQueue {
             }
             // Preserve each book's own cover rather than copying a template's unrelated cover.
             if options.preserveBookCover==true{
-                if let own=draft.design?.coverImage{var design=d.design ?? BookDesign();design.coverImage=own;d.design=design}else{d.design?.coverImage=nil}
+                if let own=draft.design?.coverImage{var design=d.design ?? BookDesign();design.coverImage=own;design.savedCoverComposition=draft.design?.restorableCoverComposition;d.design=design}else{d.design?.coverImage=nil;d.design?.savedCoverComposition=nil}
                 if try store.coverData(draft)==nil{
                     let keys=[Self.coverKey(draft.title),Self.coverKey((draft.filename as NSString).deletingPathExtension)]
                     let matches=keys.compactMap{options.matchedCovers?[$0]}
