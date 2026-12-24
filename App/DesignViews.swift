@@ -11,7 +11,7 @@ struct PageDesignView:View {
     var design:Binding<BookDesign> { Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true}) }
     var body:some View { List {
         NavigationLink { FrontPagesView(design:design,draft:draft) } label:{ MenuRow("扉页设计","doc.richtext","\(draft.design?.frontPages?.count ?? 0) 张") }
-        NavigationLink { CoverView(design:design) } label:{ MenuRow("封面设计","photo",draft.design?.coverImage == nil ? "保留原封面" : "已选择图片") }
+        NavigationLink { ProjectCoverStudio(design:design,draft:draft) } label:{ MenuRow("封面设计","photo",draft.design?.coverImage == nil ? "保留原封面" : "已选择图片") }
         NavigationLink { InfoPageView(design:design) } label:{ MenuRow("书籍信息页","info.circle",draft.design?.infoPage == nil ? "关闭" : "启用") }
         NavigationLink{ReviewPageView(design:design,defaultText:draft.details?.review ?? "")}label:{MenuRow("书评页","text.bubble","独立书评与收藏评论")}
         NavigationLink{CustomPagesView(design:design)}label:{MenuRow("自定义页面","plus.rectangle","添加、排序和编辑独立文字页")}
@@ -28,6 +28,15 @@ struct FrontPagesView:View {
                 ForEach(pages,id:\.pageID){p in
                     if let id=p.pageID{
                         NavigationLink{FrontPageForm(page:Binding(get:{pages.first{$0.pageID==id} ?? p},set:{v in var a=pages;if let index=a.firstIndex(where:{$0.pageID==id}){a[index]=v;design.frontPages=a}}),draft:draft,cover:design.coverImage)}label:{MenuRow("扉页 \((pages.firstIndex{$0.pageID==id} ?? 0)+1)","doc.richtext",p.blocks.map{"\($0.count) 个组件"} ?? "旧版扉页 · 打开后转为组件")}
+                        .contextMenu {
+                            Button("复制扉页", systemImage: "plus.square.on.square") {
+                                guard pages.count < 12, let index = pages.firstIndex(where: { $0.pageID == id }) else { return }
+                                var copy = pages[index], all = pages
+                                copy.pageID = UUID()
+                                copy.blocks = copy.blocks?.map { block in var next = block; next.id = UUID(); return next }
+                                all.insert(copy, at: index + 1); design.frontPages = all
+                            }.disabled(pages.count >= 12)
+                        }
                     }
                 }.onDelete{var a=pages;a.remove(atOffsets:$0);design.frontPages=a}.onMove{var a=pages;a.move(fromOffsets:$0,toOffset:$1);design.frontPages=a}
             }else{ProgressView("迁移页面标识")}
@@ -35,6 +44,7 @@ struct FrontPagesView:View {
         Section("初始模板"){
             Button("起点式扉页",systemImage:"doc.richtext"){design.frontPages=pages+[.qidianPreset()]}.disabled(pages.count>=12)
             Button("七猫式扉页",systemImage:"doc.richtext"){design.frontPages=pages+[.qimaoPreset()]}.disabled(pages.count>=12)
+            Button("图文典藏扉页",systemImage:"photo.on.rectangle"){design.frontPages=pages+[.illustratedPreset()]}.disabled(pages.count>=12)
         }
         Section{Button("添加空白扉页",systemImage:"plus"){var p=FrontPage();p.theme = .minimal;p.blocks=[];design.frontPages=pages+[p]}.disabled(pages.count>=12)}
     }.bookPage("扉页设计").toolbar{EditButton()}.task{if !validIDs{var seen=Set<UUID>(),a=pages;for i in a.indices{if let id=a[i].pageID,seen.insert(id).inserted{continue};let id=UUID();a[i].pageID=id;seen.insert(id)};design.frontPages=a}}}
@@ -255,7 +265,10 @@ struct CoverView:View {
     var originalCover:Data?=nil
     @State private var photo:PhotosPickerItem?
     var body:some View{List{
-        if let data=design.coverImage ?? originalCover,let image=UIImage(data:data){Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)}
+        if let data=design.coverImage ?? originalCover,let image=UIImage(data:data){
+            Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:230).frame(maxWidth:.infinity)
+            NavigationLink{CoverCropStudio(design:$design,source:data)}label:{PrimaryMenuRow("裁切与旋转","crop.rotate","调整封面比例及构图",expanded:true)}
+        }
         Section{
             PhotosPicker(selection:$photo,matching:.images){Label("从相册导入",systemImage:"photo.on.rectangle")}
             Button("从文件导入",systemImage:"folder"){model.chooseFiles(types:[.image],multiple:false,origin:"封面"){urls in
@@ -341,9 +354,16 @@ private struct QuickTypographyStudio:View {
     @Binding var dirty:Bool
     @State private var style:Typography
     private let initial:Typography
-    @State private var title="排版示例"
-    @State private var excerpt="翻开一本书，文字在纸页间安静地展开。\n适当的行距和段落间隔，让阅读更加舒适。"
-    @State private var loaded=false
+    @State private var chapters: [VisualChapter] = []
+    @State private var chapterID = 0
+    @State private var sourceChapterID: Int?
+    @State private var source: VisualTypographySource?
+    @State private var rendered: String?
+    @State private var failed = false
+    @State private var before = false
+    @State private var choosingChapter = false
+    @State private var expanded = false
+    @State private var refreshToken = 0
     @State private var selected="正文"
     @State private var applying=false
     init(draft:Binding<ProjectDraft>,dirty:Binding<Bool>,initial:Typography){
@@ -353,17 +373,44 @@ private struct QuickTypographyStudio:View {
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         return (try? encoder.encode(style)) != (try? encoder.encode(initial))
     }
-    var sample: String?{
-        var design=draft.effectiveDesign ?? BookDesign();design.typography=style
-        return try? PreviewRenderer.typographySample(title:title,text:excerpt,design:design)
+    private var proofKey: String {
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        let selectedStyle = before ? initial : style
+        let key = (try? encoder.encode(selectedStyle))?.base64EncodedString() ?? "invalid"
+        return "\(source?.id.uuidString ?? ""):\(chapterID):\(before):\(key):\(refreshToken)"
     }
     var body:some View{VStack(spacing:0){
-        if let html=sample{
-            SafePreview(html:html,navigate:{_ in}).id(html)
-                .frame(minHeight:170,maxHeight:240)
-                .accessibilityLabel("正文排版预览")
-        }else{ContentUnavailableView("暂时无法预览",systemImage:"book").frame(height:180)}
-        Text(loaded ? "正文文字样张 · 不包含原书图片及原样式":"示例文字 · 正在读取本书正文").font(.caption2).foregroundStyle(.secondary).padding(.vertical,6)
+        HStack {
+            Button {
+                choosingChapter = true
+            } label: {
+                Label(chapters.first(where: { $0.id == chapterID })?.title ?? "选择章节", systemImage: "list.bullet")
+                    .lineLimit(1)
+            }.disabled(chapters.isEmpty || applying)
+            Spacer()
+            Button("全屏", systemImage: "arrow.up.left.and.arrow.down.right") { expanded = true }
+                .labelStyle(.iconOnly).disabled(rendered == nil)
+        }.padding(.horizontal).padding(.vertical, 5)
+        Picker("排版版本", selection: $before) {
+            Text("调整前").tag(true); Text("调整后").tag(false)
+        }.pickerStyle(.segmented).padding(.horizontal)
+        if let html = rendered {
+            SafePreview(html: html, navigate: { _ in }).id(html)
+                .frame(minHeight: 170, maxHeight: 240)
+                .accessibilityLabel("真实章节排版预览")
+        } else if failed {
+            ContentUnavailableView("章节暂时无法预览", systemImage: "book").frame(height: 170)
+        } else {
+            ProgressView("读取正文排版").frame(height: 170)
+        }
+        if failed {
+            Button("重新读取", systemImage: "arrow.clockwise") {
+                refreshToken += 1
+                Task { await loadSource() }
+            }.font(.caption)
+        }
+        Text(source?.isEPUB == true ? "安全预览 · 原书 CSS 未完全还原" : "正文预览 · 最多 30,000 字符")
+            .font(.caption2).foregroundStyle(.secondary).padding(.vertical, 5)
         Picker("调整项目",selection:$selected){ForEach(["正文","段落","标题","配色"],id:\.self){Text($0).tag($0)}}.pickerStyle(.segmented).padding(.horizontal)
         Form{
             switch selected{
@@ -399,27 +446,63 @@ private struct QuickTypographyStudio:View {
             Section{Button("撤回本次调整"){style=initial}.disabled(!changed)}
         }
     }.bookPage("可视化排版").guardUnapplied(changed && !applying)
-        .toolbar{Button("应用"){apply()}.disabled(!changed || applying || model.busy || sample==nil)}
-        .task{
-            let d=draft
-            if let result=await model.work({store -> (String,String) in
-                let chapter:Chapter
-                if let p=try store.indexedPublication(d),p.documentCount>0{chapter=try p.chapter(0)}
-                else{let b=try store.book(d);guard let first=b.chapters.first else{throw BookError.invalid("empty book")};chapter=first}
-                return (String(chapter.title.prefix(200)),String(chapter.text.prefix(3000)))
-            }),!result.1.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{title=result.0;excerpt=result.1;loaded=true}
+        .toolbar{Button("应用"){apply()}.disabled(!changed || applying || model.busy || source == nil)}
+        .task {
+            let d = draft
+            if let result = await model.work(queueIfBusy: true, { try $0.visualChapters(d) }), !Task.isCancelled {
+                chapters = result
+                if result.isEmpty { failed = true }
+            } else if !Task.isCancelled { failed = true }
+        }
+        .task(id: chapterID) { await loadSource() }
+        .task(id: proofKey) {
+            guard let source, sourceChapterID == chapterID else { return }
+            rendered = nil; failed = false
+            var design = draft.effectiveDesign ?? BookDesign()
+            design.typography = before ? initial : style
+            let snapshot = design
+            do {
+                try await Task.sleep(for: .milliseconds(150))
+                let worker = Task.detached(priority: .userInitiated) { try source.render(design: snapshot) }
+                let html = try await withTaskCancellationHandler(operation: { try await worker.value }, onCancel: { worker.cancel() })
+                if !Task.isCancelled { rendered = html }
+            } catch { if !Task.isCancelled { failed = true } }
+        }
+        .sheet(isPresented: $choosingChapter) {
+            NavigationStack {
+                TypographyChapterPicker(chapters: chapters, selected: chapterID) { id in
+                    chapterID = id; choosingChapter = false
+                }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { choosingChapter = false } } }
+            }
+        }
+        .sheet(isPresented: $expanded) {
+            NavigationStack {
+                if let html = rendered {
+                    SafePreview(html: html, navigate: { _ in }).id(html)
+                        .navigationTitle(before ? "调整前" : "调整后").navigationBarTitleDisplayMode(.inline)
+                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { expanded = false } } }
+                }
+            }
         }
     }
+    private func loadSource() async {
+        source = nil; sourceChapterID = nil; rendered = nil; failed = false
+        let d = draft, index = chapterID
+        let result = await model.work(queueIfBusy: true) { try $0.visualTypographySource(d, chapter: index) }
+        guard !Task.isCancelled, index == chapterID else { return }
+        source = result; sourceChapterID = result == nil ? nil : index; failed = result == nil
+    }
     private func apply(){
-        var next=draft,design=next.design ?? BookDesign();design.typography=style;next.design=design
-        let snapshot=next
+        let d = draft, selectedStyle = style
         applying=true
         Task{
-            if await model.work({store in try store.checkpoint(snapshot);return true})==true{
-                draft=snapshot;dirty=true;dismiss()
+            if let next=await model.work({try $0.checkpointVisualTypography(d, style: selectedStyle)}){
+                draft=next;dirty=true;dismiss()
             }else{applying=false}
         }
     }
+
 }
 
 struct NumberSetting:View {
@@ -522,3 +605,183 @@ struct CustomPageForm:View {
 private enum AssetRead { static func read(_ url:URL)throws->Data {let access=url.startAccessingSecurityScopedResource();defer{if access{url.stopAccessingSecurityScopedResource()}};guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? Int.max)<=16*1024*1024 else {throw BookError.limit("asset size")};let data=try Data(contentsOf:url);guard data.count<=16*1024*1024 else {throw BookError.limit("asset size")};return data} }
 private extension View {func assetError(_ error:Binding<String?>)->some View{alert("无法读取资源",isPresented:Binding(get:{error.wrappedValue != nil},set:{if !$0{error.wrappedValue=nil}})){Button("好",role:.cancel){error.wrappedValue=nil}}message:{Text(error.wrappedValue ?? "")}}}
 
+
+
+private struct TypographyChapterPicker: View {
+    let chapters: [VisualChapter]
+    let selected: Int
+    let choose: (Int) -> Void
+    @State private var query = ""
+    var body: some View {
+        List(chapters.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }) { chapter in
+            Button { choose(chapter.id) } label: {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(chapter.title).foregroundStyle(.primary)
+                        if let volume = chapter.volume { Text(volume).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer()
+                    if selected == chapter.id { Image(systemName: "checkmark") }
+                }
+            }
+        }.navigationTitle("选择章节").searchable(text: $query, prompt: "搜索章节")
+    }
+}
+
+private struct ProjectCoverStudio: View {
+    @Environment(Workspace.self) private var model
+    @Binding var design: BookDesign
+    let draft: ProjectDraft
+    @State private var original: Data?
+    var body: some View {
+        CoverView(design: $design, originalCover: original)
+            .task {
+                var d = draft; d.design?.coverImage = nil
+                let snapshot = d
+                if let result = await model.work(queueIfBusy: true, { store in
+                    try store.coverData(snapshot)
+                }) { original = result }
+            }
+    }
+}
+
+private enum CoverAspect: String, CaseIterable, Identifiable {
+    case original = "原图比例"
+    case twoThree = "2 : 3"
+    case threeFour = "3 : 4"
+    case tenSixteen = "5 : 8"
+    case square = "1 : 1"
+    var id: Self { self }
+    var ratio: Double? {
+        switch self {
+        case .original: nil
+        case .twoThree: 2.0 / 3
+        case .threeFour: 3.0 / 4
+        case .tenSixteen: 5.0 / 8
+        case .square: 1
+        }
+    }
+}
+
+private struct CoverCropSettings: Hashable {
+    var aspect: CoverAspect = .original
+    var turns = 0
+    var zoom = 1.0
+    var horizontal = 0.0
+    var vertical = 0.0
+}
+
+private struct CoverCropStudio: View {
+    @Binding var design: BookDesign
+    let source: Data
+    @Environment(\.dismiss) private var dismiss
+    @State private var settings = CoverCropSettings()
+    @State private var output: Data?
+    @State private var renderedSettings: CoverCropSettings?
+    @State private var failed = false
+    @State private var confirming = false
+    private var changed: Bool { settings != CoverCropSettings() }
+    var body: some View {
+        VStack(spacing: 0) {
+            if let output, let image = UIImage(data: output) {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 280).padding(10)
+                    .accessibilityLabel("裁切封面预览")
+            } else if failed {
+                ContentUnavailableView("无法处理此图片", systemImage: "photo.badge.exclamationmark")
+                    .frame(height: 180)
+            } else {
+                ProgressView("生成封面预览").frame(height: 180)
+            }
+            Form {
+                Section("构图") {
+                    Picker("封面比例", selection: $settings.aspect) {
+                        ForEach(CoverAspect.allCases) { aspect in Text(aspect.rawValue).tag(aspect) }
+                    }
+                    HStack {
+                        Button("向左旋转", systemImage: "rotate.left") { settings.turns = (settings.turns + 3) % 4 }
+                        Spacer()
+                        Button("向右旋转", systemImage: "rotate.right") { settings.turns = (settings.turns + 1) % 4 }
+                    }.buttonStyle(.borderless)
+                }
+                Section("裁切区域") {
+                    LabeledContent("缩放", value: String(format: "%.2f×", settings.zoom))
+                    Slider(value: $settings.zoom, in: 1...3, step: 0.05)
+                        .accessibilityLabel("封面缩放")
+                    Text("水平位置").font(.caption)
+                    Slider(value: $settings.horizontal, in: -1...1, step: 0.05)
+                        .accessibilityLabel("水平位置")
+                    Text("垂直位置").font(.caption)
+                    Slider(value: $settings.vertical, in: -1...1, step: 0.05)
+                        .accessibilityLabel("垂直位置")
+                }
+                Section { Button("撤回本次调整") { settings = CoverCropSettings() }.disabled(!changed) }
+            }
+        }.bookPage("裁切与旋转")
+            .guardUnapplied(changed)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("应用") { confirming = true }
+                        .disabled(!changed || output == nil || renderedSettings != settings)
+                }
+            }
+            .task(id: settings) {
+                let current = settings
+                renderedSettings = nil; failed = false
+                do {
+                    try await Task.sleep(for: .milliseconds(120))
+                    let data = try CoverRasterEditor.render(source, settings: current)
+                    guard !Task.isCancelled, settings == current else { return }
+                    output = data; renderedSettings = current
+                } catch {
+                    if !Task.isCancelled { output = nil; failed = true }
+                }
+            }
+            .confirmationDialog("使用裁切后的图片作为新封面？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("应用封面") {
+                    guard let output, renderedSettings == settings else { return }
+                    design.coverImage = output; dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            }
+    }
+}
+
+@MainActor private enum CoverRasterEditor {
+    static func render(_ data: Data, settings: CoverCropSettings) throws -> Data {
+        guard data.count <= 32 * 1024 * 1024,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString:Any],
+              let w = properties[kCGImagePropertyPixelWidth] as? NSNumber,
+              let h = properties[kCGImagePropertyPixelHeight] as? NSNumber,
+              w.doubleValue > 0, h.doubleValue > 0, w.doubleValue * h.doubleValue <= 80_000_000,
+              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1800
+              ] as CFDictionary) else { throw BookError.invalid("cover source") }
+        let original = UIImage(cgImage: cg)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1; format.opaque = true
+        let size = CGSize(width: CGFloat(cg.width), height: CGFloat(cg.height))
+        let rotatedSize = settings.turns % 2 == 0 ? size : CGSize(width: size.height, height: size.width)
+        let rotated = UIGraphicsImageRenderer(size: rotatedSize, format: format).image { context in
+            UIColor.white.setFill(); context.fill(CGRect(origin: .zero, size: rotatedSize))
+            let g = context.cgContext
+            g.translateBy(x: rotatedSize.width / 2, y: rotatedSize.height / 2)
+            g.rotate(by: CGFloat(settings.turns) * .pi / 2)
+            original.draw(in: CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height))
+        }
+        guard let raster = rotated.cgImage else { throw BookError.invalid("cover rotation") }
+        let crop = try CoverCropGeometry.rectangle(width: raster.width, height: raster.height,
+            ratio: settings.aspect.ratio, zoom: settings.zoom, horizontal: settings.horizontal, vertical: settings.vertical)
+        guard let image = raster.cropping(to: CGRect(x: CGFloat(crop.x), y: CGFloat(crop.y), width: CGFloat(crop.width), height: CGFloat(crop.height))) else {
+            throw BookError.invalid("cover crop")
+        }
+        let result = UIImage(cgImage: image)
+        for quality: CGFloat in [0.90, 0.80, 0.68, 0.55] {
+            if let bytes = result.jpegData(compressionQuality: quality), FrontPageRenderer.acceptsImage(bytes) { return bytes }
+        }
+        throw BookError.limit("cover output")
+    }
+}

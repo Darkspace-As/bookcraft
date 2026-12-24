@@ -63,6 +63,17 @@ final class VisualEditingTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), raw)
     }
 
+    func testCoverCropGeometryBoundsAndPosition() throws {
+        let centered = try CoverCropGeometry.rectangle(width: 1200, height: 800, ratio: 2.0 / 3, zoom: 1, horizontal: 0, vertical: 0)
+        XCTAssertEqual(centered, .init(x: 334, y: 0, width: 533, height: 800))
+        let original = try CoverCropGeometry.rectangle(width: 800, height: 1200, ratio: nil, zoom: 1, horizontal: 0, vertical: 0)
+        XCTAssertEqual(original, .init(x: 0, y: 0, width: 800, height: 1200))
+        let edge = try CoverCropGeometry.rectangle(width: 1200, height: 800, ratio: 1, zoom: 2, horizontal: 1, vertical: -1)
+        XCTAssertEqual(edge, .init(x: 800, y: 0, width: 400, height: 400))
+        XCTAssertThrowsError(try CoverCropGeometry.rectangle(width: 0, height: 800, ratio: 1, zoom: 1, horizontal: 0, vertical: 0))
+        XCTAssertThrowsError(try CoverCropGeometry.rectangle(width: 100, height: 100, ratio: 1, zoom: .infinity, horizontal: 0, vertical: 0))
+    }
+
     func testVisualPageBoundsAndLargeBlock() throws {
         let values = Array(repeating: "a", count: 21) + [String(repeating: "字", count: 30_000)]
         let result = try VisualEditing.window(values, offset: 20)
