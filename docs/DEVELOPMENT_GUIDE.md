@@ -131,3 +131,5 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 ### 托管 macOS 执行器不足时
 
 首次手动验证仍用 `gh workflow run validation.yml --ref feature/smart-refinement`。若 Actions 注明 ARM64 执行器容量不足且作业未开始，可执行 `gh workflow run validation.yml --ref feature/smart-refinement -f intel=true`。仅手动事件可选 [macOS 15 Intel](https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md)，验证脚本、超时、产物检查和发布条件不变。设备产物仍检查 arm64。跨架构基准分别记录。
+
+本轮在 `7e81420` 实际执行 Intel 手动验证，详见 [V1.1 验收](V1.1_ACCEPTANCE.md)。日志提示 checkout、setup-java 与 upload-artifact 的 v4 版本依赖旧 Node 运行时，setup-java v4 已弃用。后续独立评审 Actions 版本，升级后复验安装、上传和摘要核对，保留权限和发布条件。

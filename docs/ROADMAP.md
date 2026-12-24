@@ -131,3 +131,5 @@
 ### 托管验证 · 2026-12-24
 
 两次修复后复测均遇到托管 ARM64 执行器容量不足。为手动验证增加 Intel 备选，沿用完整检查。应用、核心库和测试与 `0e9cb4b` 相同。见[开发指南](DEVELOPMENT_GUIDE.md)与[验收记录](V1.1_ACCEPTANCE.md)。
+
+[应用代码 0e9cb4b](https://github.com/Darkspace-As/bookcraft/commit/0e9cb4b65e36ee5db4ac0c0cc1ed295e952abe9c) 的核心测试、Apple SDK、EPUBCheck、Release 模拟器和无签名设备构建、CLI 基准均取得分项通过记录。保留两次 CI 的取消记录及单次综合验证门槛。下一项是用《渡口的灯》复核 Apple Books 与另一款阅读器的跨章节跳转、脚注返回、目录和图片，再测小屏、动态字体、键盘、VoiceOver 及长书内存。尚未完成真机验收或发行。
