@@ -87,6 +87,31 @@ final class VisualEditingTests: XCTestCase {
         XCTAssertEqual(short.1, "新文")
     }
 
+    func testTXTWindowMatchesExistingEditorCoordinates() throws {
+        let inputs = ["", "\n", "\n\n", "正文", "正文\n", "\n正文", "甲\r\n乙\n",
+                      "😀\n𠮷\n", "a\u{2028}b\n",
+                      (0..<67).map { "第\($0)行" }.joined(separator: "\n") + "\n",
+                      String(repeating: "甲", count: 100_000) + "\n尾"]
+        for text in inputs {
+            let original = text.components(separatedBy: "\n")
+            for offset in stride(from: 0, to: original.count, by: 20) {
+                let page = try VisualEditing.txtWindow(text, offset: offset)
+                let expected = try VisualEditing.window(original, offset: offset)
+                XCTAssertEqual(page.total, original.count)
+                XCTAssertEqual(page.blocks.map(\.id), expected.map(\.id))
+                XCTAssertEqual(page.blocks.map(\.editableText), expected.map(\.editableText))
+                XCTAssertEqual(page.blocks.map(\.excerpt), expected.map(\.excerpt))
+            }
+        }
+        let large = String(repeating: "\n", count: 100_000)
+        let final = try VisualEditing.txtWindow(large, offset: 100_000)
+        XCTAssertEqual(final.total, 100_001)
+        XCTAssertEqual(final.blocks.first?.editableText, "")
+        for offset in [-20, 1, 40, Int.max] {
+            XCTAssertThrowsError(try VisualEditing.txtWindow("一\n二", offset: offset))
+        }
+    }
+
     func testVisualPageBoundsAndLargeBlock() throws {
         let values = Array(repeating: "a", count: 21) + [String(repeating: "字", count: 30_000)]
         let result = try VisualEditing.window(values, offset: 20)

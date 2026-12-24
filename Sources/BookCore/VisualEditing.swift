@@ -68,6 +68,39 @@ enum VisualEditing {
         }
     }
 
+    /// Scan LF-normalized TXT without allocating one String for every line.
+    /// Materialize only the requested window; preserve the legacy editor's
+    /// separator semantics for text containing CR.
+    static func txtWindow(_ text: String, offset: Int) throws -> (total: Int, blocks: [VisualTextBlock]) {
+        guard offset >= 0, offset % pageSize == 0 else { throw BookError.invalid("visual chapter page") }
+        let bytes = text.utf8
+        if bytes.contains(13) {
+            let lines = text.components(separatedBy: "\n")
+            return (lines.count, try window(lines, offset: offset))
+        }
+        var blocks: [VisualTextBlock] = [], line = 0, start = bytes.startIndex, checked = 0
+        func record(_ end: String.UTF8View.Index) {
+            if line >= offset, line - offset < pageSize {
+                let slice = bytes[start..<end]
+                let editable = slice.count <= editableLimit ? String(decoding: slice, as: UTF8.self) : nil
+                let excerpt = editable.map { String($0.prefix(240)) } ?? String(String(decoding: slice.prefix(4096), as: UTF8.self).prefix(240))
+                blocks.append(VisualTextBlock(id: line, excerpt: excerpt, editableText: editable))
+            }
+            line += 1
+        }
+        for index in bytes.indices {
+            checked += 1
+            if checked == 65536 { try Task.checkCancellation(); checked = 0 }
+            if bytes[index] == 10 {
+                record(index); start = bytes.index(after: index)
+            }
+        }
+        record(bytes.endIndex)
+        try Task.checkCancellation()
+        guard offset == 0 || offset < line else { throw BookError.invalid("visual chapter page") }
+        return (line, blocks)
+    }
+
     /// Center long-text proofs near the first changed character, instead of
     /// always showing the beginning of a potentially much longer paragraph.
     static func proofText(_ original: String, _ replacement: String) -> (String, String) {
@@ -124,9 +157,9 @@ extension ProjectStore {
         }
         let original = try book(draft)
         guard original.chapters.indices.contains(chapter) else { throw BookError.invalid("chapter index") }
-        let c = original.chapters[chapter], lines = c.text.components(separatedBy: "\n")
+        let c = original.chapters[chapter], window = try VisualEditing.txtWindow(c.text, offset: offset)
         return VisualChapterPage(chapter: .init(id: chapter, title: c.title, volume: c.volume),
-            offset: offset, totalBlocks: lines.count, blocks: try VisualEditing.window(lines, offset: offset),
+            offset: offset, totalBlocks: window.total, blocks: window.blocks,
             html: try? PreviewRenderer.html(book: original, page: chapter, design: draft.effectiveDesign),
             isEPUB: false, baseDigest: digest, path: nil)
     }
