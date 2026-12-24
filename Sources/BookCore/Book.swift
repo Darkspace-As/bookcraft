@@ -36,6 +36,7 @@ public struct NavigationEntry: Sendable, Equatable {
     public let fragment: String?
 }
 public struct Template: Codable, Sendable {
+    var semanticTags:Bool?
     public var frontPage = false
     public var indent = 2.0
     public var paragraphSpacing = 0.6
@@ -271,10 +272,7 @@ public enum BookEngine {
             if index<before{return prefix[index]}
             if index>=before+chapterCount{return suffix[index-before-chapterCount]}
             let i=index-before,c=book.chapters[i],id="c\(i+1)"
-            let body=try c.text.components(separatedBy:"\n").enumerated().map { index,line in
-                let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==c.title ? "h1" : "p"
-                return "<\(tag)>\(try escape(line))</\(tag)>"
-            }.joined()
+            let body=try paragraphs(c.text,title:c.title,semantic:template.semanticTags == true)
             return ("EPUB/\(id).xhtml",Data((header+body+"</body></html>").utf8))
         })
     }

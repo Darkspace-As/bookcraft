@@ -258,14 +258,17 @@ public struct ProjectStore: Sendable {
     }
     /// One artifact for preview, resource inspection and sharing; immutable draft snapshot.
     public func prepareEPUB(_ draft:ProjectDraft)throws->PreparedEPUB{
+        try prepareEPUB(draft,lease:nil)
+    }
+    func prepareEPUB(_ draft:ProjectDraft,lease:PreviewArchiveLease?)throws->PreparedEPUB{
         try draft.details?.validate()
-        let url=try outputURL(draft,format:.epub)
+        let url=try lease?.directory.appendingPathComponent("after.epub") ?? outputURL(draft,format:.epub)
         do{
             let count=try writeEPUB(draft,to:url)
-            let publication=try IndexedPublication.open(url,verifyAll:true)
+            let publication=try lease?.open("after.epub",title:draft.title,verifyAll:true) ?? IndexedPublication.open(url,verifyAll:true)
             let report=(try? ResourceAudit.inspect(publication)) ?? ResourceAuditReport(totalBytes:publication.resourcePaths.reduce(0){$0+(publication.resourceSize(at:$1) ?? 0)},references:0,missing:[],unlisted:[],candidates:[],limitations:["资源报告无法完整生成；请独立检查成品。"])
             return PreparedEPUB(snapshot:draft,publication:publication,url:url,report:report,digest:ContentDigest.sha256(publication.archive.data),sourceWordCount:count)
-        }catch{try? fm.removeItem(at:url.deletingLastPathComponent());throw error}
+        }catch{if lease==nil {try? fm.removeItem(at:url.deletingLastPathComponent())};throw error}
     }
     public func savePrepared(_ prepared:PreparedEPUB,for draft:ProjectDraft)throws->ProjectDraft{
         try locked(draft.id){try commit(draft,prepared:prepared)}

@@ -415,6 +415,7 @@ struct TypographyView:View {
     var design:Binding<BookDesign>{Binding(get:{draft.design ?? BookDesign()},set:{draft.design=$0;dirty=true})}
     var body:some View { List {
         Section{NavigationLink{QuickTypographyStudio(draft:$draft,dirty:$dirty,initial:style.wrappedValue)}label:{PrimaryMenuRow("可视化排版","textformat.size","边看正文边调整字号、行距、段距和配色",expanded:true)}}
+        NavigationLink { ReadingStudio(style:style,font:design.wrappedValue.fontData) } label:{MenuRow("整书风格与图文","book.pages")}
         NavigationLink { FontView(style:style,design:design) } label:{MenuRow("正文字体","textformat.size","字体、字号、字重、字距")}
         NavigationLink { ParagraphView(style:style,design:design.wrappedValue) } label:{MenuRow("段落样式","text.alignleft","缩进、行距、段距")}
         NavigationLink { HeadingView(style:style,design:design.wrappedValue) } label:{MenuRow("章节标题","textformat.alt","字号、对齐")}
@@ -1144,5 +1145,113 @@ private struct CoverLayerForm: View {
         let n = value.rgb
         return UIColor(red: CGFloat((n >> 16) & 255) / 255, green: CGFloat((n >> 8) & 255) / 255,
                        blue: CGFloat(n & 255) / 255, alpha: 1)
+    }
+}
+
+struct ReadingStudio:View {
+    @Binding var style:Typography
+    var font:Data?=nil
+    var defaults=false
+    @State private var group=0
+    @State private var html:String?
+    @State private var failed=false
+    @State private var samplePage=1
+    private var reading:Binding<ReadingStyle>{
+        Binding(get:{style.reading ?? ReadingStyle()},set:{style.reading=$0})
+    }
+    private var sampleKey:Data {
+        let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
+        return (try? encoder.encode(style)) ?? Data()
+    }
+    var body:some View {
+        Form{
+            Section {
+                if let html {
+                    SafePreview(html:html,navigate:{url in
+                        if url.path=="/2"{samplePage=2}
+                        else if url.path=="/1"{samplePage=1}
+                    }).id(html).frame(height:230)
+                }else if failed {Text("样例暂时无法显示，请检查字体和排版范围。")}
+                else {ProgressView("排版中")}
+                Picker("样例",selection:$samplePage){
+                    Text("分卷").tag(0);Text("图文").tag(1);Text("脚注").tag(2)
+                }.pickerStyle(.segmented)
+            } footer:{Text(defaults ? "用原创样文快速预览。更改会保存为以后导入书籍的默认值。":"样文仅展示所选风格。本书的实际内容请在「预览与导出」中查看。")}
+            Section{
+                Menu("选择起始风格",systemImage:"paintpalette"){
+                    ForEach(Edition.allCases,id:\.self){e in
+                        Button(e.title){style=e.typography}
+                    }
+                }
+                Picker("调整项目",selection:$group){
+                    Text("正文与混排").tag(0);Text("章节与分卷").tag(1);Text("引文、诗歌与分隔").tag(2)
+                    Text("插图与题注").tag(3);Text("脚注与评论").tag(4)
+                }.onChange(of:group){samplePage=group==4 ? 2:1}
+            }
+            Section{controls}
+        }.bookPage(defaults ? "排版增强":"整书风格与图文")
+        .task(id:sampleKey + Data([UInt8(samplePage)])){
+            let s=style,i=samplePage,f=font
+            do {
+                try await Task.sleep(for:.milliseconds(180))
+                let h=try await Task.detached { try BookShowcase.quick(s,volume:i==0,notes:i==2,font:f) }.value
+                try Task.checkCancellation()
+                failed=false;html=h
+            }catch{if !Task.isCancelled {failed=true;html=nil}}
+        }
+    }
+    @ViewBuilder var controls:some View {
+        switch group {
+        case 0:
+            Picker("正文字体",selection:$style.font){
+                Text("沿用原书").tag(nil as BodyFont?)
+                Text("系统").tag(Optional(BodyFont.system));Text("宋体风格").tag(Optional(BodyFont.serif))
+                Text("无衬线").tag(Optional(BodyFont.sansSerif))
+                if font != nil {Text("导入字体").tag(Optional(BodyFont.embedded))}
+            }
+            NumberSetting(title:"字号",value:$style.sizeEm,fallback:1,range:0.5...3,step:0.05)
+            NumberSetting(title:"行距",value:$style.lineHeight,fallback:1.8,range:1...3,step:0.1)
+            NumberSetting(title:"段距",value:$style.paragraphSpacing,fallback:0.6,range:0...4,step:0.1)
+            NumberSetting(title:"首行缩进",value:$style.indent,fallback:2,range:0...8,step:0.25)
+            NumberSetting(title:"页边距",value:$style.marginEm,fallback:1,range:0...4,step:0.25)
+            Toggle("中英文混排",isOn:reading.mixed)
+            Toggle("英文连字符断词",isOn:Binding(get:{style.hyphenation ?? false},set:{style.hyphenation=$0}))
+            Toggle("长单词自动换行",isOn:Binding(get:{style.wrapLongWords ?? false},set:{style.wrapLongWords=$0}))
+        case 1:
+            Picker("标题对齐",selection:$style.headingAlignment){
+                Text("原书").tag(nil as BookCore.TextAlignment?)
+                Text("左对齐").tag(Optional(BookCore.TextAlignment.left));Text("居中").tag(Optional(BookCore.TextAlignment.center))
+                Text("右对齐").tag(Optional(BookCore.TextAlignment.right));Text("两端").tag(Optional(BookCore.TextAlignment.justify))
+            }
+            NumberSetting(title:"标题字号",value:$style.headingSizeEm,fallback:1.2,range:0.7...3,step:0.05)
+            NumberSetting(title:"标题上方",value:$style.headingBefore,fallback:1,range:0...8,step:0.1)
+            NumberSetting(title:"标题下方",value:$style.headingAfter,fallback:1,range:0...8,step:0.1)
+            Toggle("已识别的章号独立成行",isOn:reading.numbered)
+            Toggle("放大章首，首段顶格",isOn:reading.opening)
+            Toggle("分卷装饰",isOn:reading.ornateVolume)
+            adjust("卷首留白",reading.volumeSpace,0...40,1)
+        case 2:
+            Toggle("引文边线",isOn:reading.quoteRule)
+            adjust("引文缩进",reading.quoteIndent,0...5,0.1)
+            adjust("引文字号",reading.quoteScale,0.6...1.6,0.05)
+            Toggle("保留诗节换行",isOn:reading.verse)
+            Picker("场景分隔",selection:reading.separator){
+                Text("横线").tag(Ornament.line);Text("星号").tag(Ornament.stars);Text("留白").tag(Ornament.space)
+            }
+        case 3:
+            adjust("图片宽度 (%)",reading.pictureWidth,20...100,2)
+            Picker("图片对齐",selection:reading.pictureAlignment){
+                Text("左").tag(BookCore.TextAlignment.left);Text("中").tag(BookCore.TextAlignment.center);Text("右").tag(BookCore.TextAlignment.right)
+            }
+            Toggle("题注在图上方",isOn:reading.captionAbove)
+            adjust("题注字号",reading.captionScale,0.6...1.5,0.05)
+        default:
+            Toggle("弱化脚注",isOn:Binding(get:{style.notes == .subtle},set:{style.notes=$0 ? .subtle:.preserve}))
+            Toggle("弱化评论",isOn:Binding(get:{style.comments == .subtle},set:{style.comments=$0 ? .subtle:.preserve}))
+            Toggle("突出注释标记和返回链接",isOn:reading.backlinks)
+        }
+    }
+    func adjust(_ label:String,_ field:Binding<Double>,_ range:ClosedRange<Double>,_ step:Double)->some View{
+        NumberSetting(title:label,value:Binding(get:{field.wrappedValue},set:{if let value=$0{field.wrappedValue=value}}),fallback:range.lowerBound,range:range,step:step)
     }
 }

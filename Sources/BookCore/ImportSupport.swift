@@ -63,6 +63,7 @@ public enum ImportFileAccess {
     }
 }
 public struct BookDetails:Codable,Sendable,Equatable {
+    public var subtitle:String?,sourceURL:String?,updated:String?,platformID:String?,isbn:String?,asin:String?
     public var tags="",characters="",synopsis="",review="",translator="",publisher="",published="",series="",status="",language=""
     public var category:String? = nil,listedDate:String? = nil,serialStatus:String? = nil,sourceName:String? = nil
     public var bookID:String? = nil,ratingCount:String? = nil,reviewCount:String? = nil,approvalRate:String? = nil
@@ -71,6 +72,7 @@ public struct BookDetails:Codable,Sendable,Equatable {
     public init(){}
     public var rows:[(String,String)] {
         let source:[(String,String)] = [
+            ("副标题",subtitle ?? ""),("来源链接",sourceURL ?? ""),("内容更新",updated ?? ""),("平台 ID",platformID ?? ""),("ISBN",isbn ?? ""),("ASIN",asin ?? ""),
             ("书籍 ID",bookID ?? ""),
             ("评价人数",ratingCount ?? ""),
             ("评价记录数",reviewCount ?? ""),

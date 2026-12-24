@@ -16,6 +16,7 @@ public struct PageFurniture:Codable,Sendable {
     public init(){}
 }
 public struct Typography: Codable, Sendable {
+    public var reading: ReadingStyle? = nil
     public var previewHeader:PageFurniture? = nil
     public var previewFooter:PageFurniture? = nil
     public var font: BodyFont? = nil
@@ -56,6 +57,7 @@ public struct Typography: Codable, Sendable {
     public init() {}
     func overlay(_ incoming:Typography)->Typography {
         var t=self
+        t.reading = incoming.reading ?? t.reading
         t.font=incoming.font ?? t.font;t.sizeEm=incoming.sizeEm ?? t.sizeEm;t.weight=incoming.weight ?? t.weight
         t.lineHeight=incoming.lineHeight ?? t.lineHeight;t.indent=incoming.indent ?? t.indent;t.paragraphSpacing=incoming.paragraphSpacing ?? t.paragraphSpacing
         t.marginEm=incoming.marginEm ?? t.marginEm;t.letterSpacingEm=incoming.letterSpacingEm ?? t.letterSpacingEm;t.alignment=incoming.alignment ?? t.alignment
@@ -116,6 +118,7 @@ public struct Typography: Codable, Sendable {
         if notes == .subtle { css += AnnotationMarkers.notesCSS }
         if comments == .subtle { css += AnnotationMarkers.commentsCSS }
         css += "\n.bc-page{text-align:center;padding:12% 5%;}.bc-page p{text-indent:0;text-align:center;}.bc-rule{width:35%;margin:2em auto;border:0;border-top:1px solid currentColor;}.bc-classic{color:#5b4834;background:#f5efe3;}.bc-modern{color:#e7e9e8;background:#263237;}.bc-paper{color:#384c3e;background:#e8eee5;}.bc-minimal{color:#222222;background:#ffffff;}.bc-cover{margin:0;text-align:center;}.bc-cover img{max-width:100%;max-height:95vh;width:auto;height:auto;}"
+        if let reading { css += try reading.css() }
         return css
     }
     /// Overlay only explicitly selected values; never turn unspecified fields into defaults.
@@ -134,6 +137,7 @@ public struct Typography: Codable, Sendable {
         rule("h1,h2,h3",[em("font-size",headingSizeEm),headingAlignment.map{"text-align:\($0.rawValue)"},em("margin-top",headingBefore),em("margin-bottom",headingAfter),headingWeight.map{"font-weight:\($0)"},headingFont.map{"font-family:\(family($0))"},headingColor.map{"color:\($0)"},em("letter-spacing",headingLetterSpacing),headingLineHeight.map{"line-height:\($0)"},headingKeepNext.map{"break-after:\($0 ? "avoid":"auto")"}])
         if notes == .subtle{result += AnnotationMarkers.notesCSS}
         if comments == .subtle{result += AnnotationMarkers.commentsCSS}
+        if let reading { result += try reading.css() }
         return result
     }
 
@@ -163,8 +167,9 @@ public struct FrontPage: Codable, Sendable {
     public init() {pageID=UUID()}
 }
 public enum InfoField:String,Codable,CaseIterable,Sendable{
+    case subtitle,translator,publisher,published,language,sourceURL,updated,platformID,isbn,asin
     case title,author,bookID,chapterCount,wordCount,category,listedDate,serialStatus,tags,rating,ratingCount,reviewCount,approvalRate,synopsis,source,custom
-    public var label:String{switch self{case .title:"书名";case .author:"作者";case .bookID:"书籍 ID";case .chapterCount:"章节数";case .wordCount:"字数";case .category:"类型";case .listedDate:"上架日期";case .serialStatus:"连载状态";case .tags:"标签";case .rating:"评分";case .ratingCount:"评价人数";case .reviewCount:"评价记录数";case .approvalRate:"好评率";case .synopsis:"简介";case .source:"来源";case .custom:"自定义信息"}}
+    public var label:String{switch self{case .subtitle:"副标题";case .translator:"译者";case .publisher:"出版社";case .published:"出版时间";case .language:"语言";case .sourceURL:"来源链接";case .updated:"内容更新";case .platformID:"平台 ID";case .isbn:"ISBN";case .asin:"ASIN";case .title:"书名";case .author:"作者";case .bookID:"书籍 ID";case .chapterCount:"章节数";case .wordCount:"字数";case .category:"类型";case .listedDate:"上架日期";case .serialStatus:"连载状态";case .tags:"标签";case .rating:"评分";case .ratingCount:"评价人数";case .reviewCount:"评价记录数";case .approvalRate:"好评率";case .synopsis:"简介";case .source:"来源";case .custom:"自定义信息"}}
 }
 public struct InfoItem:Codable,Sendable,Identifiable{
     public var id=UUID()
@@ -175,6 +180,7 @@ public struct InfoItem:Codable,Sendable,Identifiable{
     public init(_ field:InfoField){self.field=field;label=field.label}
 }
 public struct InfoPage: Codable, Sendable {
+    public var layout: SourceLayout? = nil
     public var synopsis: String? = nil
     public var edition: String? = nil
     public var showChapterCount: Bool? = nil
@@ -191,6 +197,7 @@ public struct CustomBookPage:Codable,Sendable {
     public init(){}
 }
 public struct BookDesign: Codable, Sendable {
+    public var edition: Edition? = nil
     public var frontDetails:BookDetails? = nil
     public var reviewPage:String? = nil
     public var customPages:[CustomBookPage]? = nil
@@ -337,6 +344,7 @@ public enum DesignEngine {
     }
     public static func export(_ book:Book, design:BookDesign, template:Template=Template()) throws -> Data {
         try template.validate()
+        var template=template;template.semanticTags=design.typography?.reading != nil
         let baseline=book.format == .txt ? try BookEngine.export(book,as:.epub,template:template):book.source
         let original=try IndexedPublication.build(ZIP.index(baseline),title:book.title,verifyAll:true)
         let overlay=DesignOverlay(original,directory:nil)
@@ -352,6 +360,7 @@ public enum DesignEngine {
         try fm.createDirectory(at:scratch,withIntermediateDirectories:true);defer{try? fm.removeItem(at:scratch)}
         let original:IndexedPublication
         if book.format == .txt{
+            var template=template;template.semanticTags=design.typography?.reading != nil
             let baseline=scratch.appendingPathComponent("baseline.epub")
             try BookEngine.save(book,to:baseline,protecting:source,template:template)
             original=try IndexedPublication.open(baseline,verifyAll:true)
@@ -399,8 +408,9 @@ public enum DesignEngine {
         guard [metadata,manifest,spine].allSatisfy({$0.attrs["xmlns"]==nil || $0.attrs["xmlns"]==opfNS}) else { throw BookError.unsupported("OPF child namespace") }
         let prefix="bcdesign-"+UUID().uuidString.lowercased(), directory=String(opf.split(separator:"/").dropLast().joined(separator:"/")), folder=(directory.isEmpty ? "" : directory+"/")+prefix
         let cssPath=folder+"/style.css", styleID=prefix+"-css"
-        let pages=design.frontPages ?? []; guard pages.count<=12 else { throw BookError.limit("front pages") }
+        var pages=design.frontPages ?? []; guard pages.count<=12 else { throw BookError.limit("front pages") }
         try FrontPageRenderer.validatePages(pages)
+        if let style=design.edition { pages.insert(style.jacket,at:0) }
         var addedManifest="", addedSpine="", newPages=[String]()
         func add(_ filename:String,_ data:Data,_ media:String,_ id:String,_ properties:String="") throws -> String {
             let target=folder+"/"+filename; guard !files.contains(target) else { throw BookError.conflict };try files.put(data,at:target)
@@ -437,13 +447,17 @@ public enum DesignEngine {
         }
         for (i,p) in pages.enumerated() {
             if p.blocks != nil,let context=frontContext{
-                let body=try FrontPageRenderer.body(p,context:context){data,media in
+                var live = p
+                if design.edition != nil && i == 0 && context.cover == nil { live.blocks?.removeAll { $0.kind == .cover } }
+                let body=try FrontPageRenderer.body(live,context:context){data,media in
                     let digest=ContentDigest.sha256(data);if let name=frontImages[digest]{return name}
                     frontBytes+=data.count;guard frontBytes<=12*1024*1024 else{throw BookError.limit("front output images")}
                     let n=frontImages.count+1,name="front-image-\(n)."+(media=="image/png" ? "png":"jpg")
                     _=try add(name,data,media,prefix+"-front-image-\(n)");frontImages[digest]=name;return name
                 }
-                try page("front-\(i+1)","扉页",body);continue
+                if design.edition != nil && i == 0 { try page("jacket","封面",body) }
+                else { try page("front-\(i+1)","扉页",body) }
+                continue
             }
             let subtitle=try BookEngine.escape(p.subtitle ?? ""), imprint=try BookEngine.escape(p.imprint ?? "")
             let order=p.components ?? FrontComponent.allCases, padding=p.verticalPadding ?? 12, size=p.titleSize ?? 1.2
@@ -484,7 +498,7 @@ public enum DesignEngine {
                 let target=try BookEngine.path(href,relativeTo:opf);guard files.contains(target) else {throw BookError.invalid("cover resource")};try files.put(cover,at:target)
             } else {
                 _=try add("cover."+ext,cover,media,prefix+"-cover-image","cover-image")
-                try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>")
+                if design.edition == nil { try page("cover","封面","<body class=\"bc-cover\"><img src=\"cover.\(ext)\" alt=\"\(title)\"/></body>") }
             }
         }
         if let info=design.infoPage {
@@ -508,7 +522,11 @@ public enum DesignEngine {
                     guard item.label.utf8.count<=256,actual.utf8.count<=65536 else{throw BookError.limit("info field")}
                     rows += "<p style=\"text-align:left;white-space:pre-wrap\">\(try BookEngine.escape(item.label))：\(try BookEngine.escape(actual))</p>"
                 }
-                try page("info","书籍信息","<body class=\"bc-page\"><h1>书籍信息</h1>\(rows)</body>")
+                if !rows.isEmpty {
+                    let slot = design.edition?.jacket
+                    let accent = slot?.foreground ?? "#33473C"
+                    try page("info","书籍信息","<body class=\"bc-component-page\" style=\"padding:8%;color:\(accent);background-color:#FFFFFF\"><h1>书籍信息</h1>\(rows)</body>")
+                }
             }else{
             let synopsis=try BookEngine.escape(info.synopsis ?? ""), edition=try BookEngine.escape(info.edition ?? "")
             try info.details?.validate()
@@ -518,6 +536,16 @@ public enum DesignEngine {
             try page("info","书籍信息","<body class=\"bc-page\"><h1>\(title)</h1><p>\(author)</p><p>\(edition)</p>\(info.showChapterCount==true ? "<p>文档数：\(meta.documentCount)</p>" : "")\(extra)<p>\(synopsis)</p></body>")
         }
             }
+        if let edition=design.edition {
+            var links = ""
+            for (i,path) in files.original.documentPaths.enumerated() {
+                let name=files.original.chapterTitle(i)
+                let target=try relative(path,from:folder+"/contents.xhtml")
+                let label=name.isEmpty ? "文档 \(i+1)" : name
+                links += "<p><a style=\"color:\(edition.jacket.foreground ?? "#333333")\" href=\"\(try BookEngine.escape(target))\">\(try BookEngine.escape(label))</a></p>"
+            }
+            try page("contents","目录","<body class=\"bc-component-page\" style=\"padding:8%;background-color:#FFFFFF;color:#272727\"><h1>目录</h1>\(links)</body>")
+        }
         if let review=design.reviewPage {
             guard review.utf8.count<=500_000 else{throw BookError.limit("review page")}
             try page("review","书评","<body class=\"bc-page\"><h1>书评</h1><p>\(try BookEngine.escape(review))</p></body>")

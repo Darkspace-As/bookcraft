@@ -41,6 +41,31 @@ final class Journeys: XCTestCase {
         }
     }
 
+    @MainActor func testEdition() {
+        let app=launch()
+        tap("模板",in:app)
+        tap("整书风格库",in:app)
+        capture("gallery",app)
+        tap("edition-serial",in:app)
+        let read=app.descendants(matching:.any)["read-proof"]
+        XCTAssertTrue(read.waitForExistence(timeout:45))
+        capture("proof",app)
+        read.tap()
+        for i in 0...6 {
+            let indicator=app.staticTexts["\(i+1) / 7"]
+            XCTAssertTrue(indicator.waitForExistence(timeout:10))
+            capture("book-\(i)",app)
+            if i<6 { tap("下一页",in:app) }
+        }
+    }
+
+    @MainActor func testTypography() {
+        let app=launch()
+        tap("设置",in:app)
+        tap("排版增强",in:app)
+        capture("typography",app)
+    }
+
     @MainActor func testScenes() {
         let app = launch()
         tap("模板",in:app)

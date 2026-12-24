@@ -9,7 +9,7 @@ struct PreviewExportView:View {
     @State private var result:URL?;@State private var lossy=false
     @State private var format:BookFormat = .epub
     var body:some View { List {
-        Section("预览") { Button("查看排版效果",systemImage:"eye"){let d=draft;Task{prepared=nil;result=nil;if let artifact=await model.work({try $0.prepareEPUB(d)}){prepared=artifact;showingPreview=true}}}.disabled(model.busy)
+        Section("预览") { Button("查看排版效果",systemImage:"eye"){let d=draft;Task{prepared=nil;result=nil;if let artifact=await model.work({try $0.prepareEPUB(d)}){guard d.matches(draft) else{model.error="草稿已变化，请重新预览。";return};prepared=artifact;showingPreview=true}}}.disabled(model.busy)
             if let prepared,prepared.publication.documentCount>0 { NavigationLink { OutputPreview(publication:prepared.publication,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.publication.documentCount) 个文档")};Text("可检查排版、图片和章节跳转。不同阅读器的显示可能有所不同。").font(.caption).foregroundStyle(.secondary) }
         }
         Section("质量检查") {NavigationLink{ResourceAuditView(model:model,draft:prepared?.snapshot ?? draft,initialReport:prepared?.report)}label:{MenuRow("EPUB 成品资源报告","checkmark.shield",prepared == nil ? "生成文件的依赖检查":"本次预览成品的报告")}}
@@ -19,7 +19,7 @@ struct PreviewExportView:View {
         let d=draft,f=format,artifact=prepared;result=nil
         Task{
             if f == .epub{
-                if let pair=await model.work({store in let ready=try artifact ?? store.prepareEPUB(d);return (try store.savePrepared(ready,for:d),ready.url)}){draft=pair.0;dirty=false;model.upsert(pair.0);result=pair.1;prepared=nil}
+                if let pair=await model.work({store in let ready=try artifact.flatMap{$0.snapshot.matches(d) ? $0:nil} ?? store.prepareEPUB(d);return (try store.savePrepared(ready,for:d),ready.url)}){draft=pair.0;dirty=false;model.upsert(pair.0);result=pair.1;prepared=nil}
                 else{prepared=nil}
             }else if let saved=await model.work({try $0.save(d)}){
                 draft=saved;dirty=false;model.upsert(saved);result=await model.work({try $0.export(saved,format:f,allowLossy:allow)})
@@ -57,7 +57,17 @@ struct OutputPreview:View{
             else{ProgressView("读取当前文档").frame(maxHeight:.infinity)}
         }
         if let footer=design?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
-    }.bookPage("成品排版预览").task(id:revision){
+    }.bookPage("成品排版预览").toolbar{
+        ToolbarItem(placement:.topBarTrailing){
+            Menu("目录",systemImage:"list.bullet"){
+                ForEach(0..<publication.documentCount,id:\.self){i in
+                    Button(publication.chapterTitle(i).isEmpty ? "文档 "+String(i+1):publication.chapterTitle(i)){
+                        if history.count>=50{history.removeFirst()};history.append(page);page=i;anchor=nil;revision+=1
+                    }
+                }
+            }
+        }
+    }.task(id:revision){
         rendered=nil;failed=false;let p=publication,i=page,a=anchor,d=design
         let worker=Task.detached(priority:.userInitiated){try p.previewHTML(page:i,design:d,anchor:a)}
         do{let html=try await withTaskCancellationHandler(operation:{try await worker.value},onCancel:{worker.cancel()});if !Task.isCancelled{rendered=html}}

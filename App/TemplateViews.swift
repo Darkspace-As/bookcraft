@@ -11,6 +11,7 @@ struct TemplateHome:View {
     @State private var catalog=TemplateCatalog()
     var body:some View {List {
         Section{
+            NavigationLink{EditionGallery(model:model)}label:{PrimaryMenuRow("整书风格库","books.vertical")}
             NavigationLink{DefaultTemplateView(model:model)}label:{PrimaryMenuRow("默认模板","checkmark.seal")}
             NavigationLink{TemplateList(model:model,kind:.complete)}label:{PrimaryMenuRow("我的完整模板","rectangle.stack")}
             NavigationLink{List{ForEach(TemplateKind.selectableChildren,id:\.self){kind in NavigationLink{TemplateList(model:model,kind:kind)}label:{MenuRow(kind.label,"square.stack")}}}.bookPage("子模板管理")}label:{PrimaryMenuRow("子模板管理","square.stack")}
@@ -60,6 +61,7 @@ struct TemplateEditor:View {
         Section("基本信息"){TextField("模板名称",text:$name);LabeledContent("类型",value:kind.label);if let existing{LabeledContent("版本",value:String(existing.revision))}}
         if kind == .complete {
             Section{
+                NavigationLink{EditionBrowser(model:model,fixed:.preview(name:name,recipe:recipe))}label:{MenuRow("预览整书效果","eye")}
                 NavigationLink{CompleteTemplateConfig(model:model,recipe:$recipe)}label:{MenuRow("配置与组合子模板","square.stack")}
             }
         }else{
@@ -150,8 +152,17 @@ struct TemplateCleanup:View {
 struct ApplyTemplateView:View {
     let model:Workspace;@Binding var draft:ProjectDraft;@Binding var dirty:Bool
     @State private var catalog=TemplateCatalog();@State private var application:TemplateApplication?;@State private var selectedName=""
-    var body:some View {List{if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){ForEach(Array(a.warnings.enumerated()),id:\.offset){_,w in Text(w)};if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}
-    func prepare(_ t:TemplateRevision){let d=draft;application=nil;selectedName=t.name;Task{application=await model.work{try TemplateEngine.prepare(t,for:d,store:$0)}}}
+    @State private var base:ProjectDraft?
+    @State private var request=UUID()
+    var body:some View {List{
+        NavigationLink{EditionGallery(model:model,project:$draft,dirty:$dirty)}label:{MenuRow("用本书预览整书风格","books.vertical")}
+        if let t=catalog.latest.first(where:{$0.id==catalog.defaultID}){Section{Button("使用默认：\(t.name)"){prepare(t)}}};Section("选择模板"){ForEach(catalog.latest){t in Button{prepare(t)}label:{MenuRow(t.name,"rectangle.stack","\(t.kind.label) · v\(t.revision)")}}};if let a=application{Section("应用预览：\(selectedName)"){ForEach(Array(a.warnings.enumerated()),id:\.offset){_,w in Text(w)};if let r=a.report{LabeledContent("字符数",value:"\(r.originalCharacters) → \(r.resultCharacters)");LabeledContent("章节数",value:String(r.chapterCount));ForEach(Array(r.changes.enumerated()),id:\.offset){_,c in Text("\(c.rule)：\(c.count)")};ForEach(Array(r.warnings.enumerated()),id:\.offset){_,w in Text(w)}};NavigationLink("浏览成品 EPUB"){EditionBrowser(model:model,prepared:a.draft)};Text("确认后应用配置到当前草稿，原始文件不会被修改。 ");Button("确认应用模板"){guard base?.matches(draft)==true else{model.error="草稿已变化，请重新选择模板。";application=nil;return};draft=a.draft;dirty=true;application=nil}}};}.bookPage("应用模板").task{let store=model.templates;if let c=await model.work(queueIfBusy:true,{_ in try store.load()}){catalog=c}}}
+    func prepare(_ t:TemplateRevision){let d=draft,key=UUID();request=key;application=nil;selectedName=t.name
+        Task{
+            let next=await model.work(queueIfBusy:true){try TemplateEngine.prepare(t,for:d,store:$0)}
+            guard key==request,d.matches(draft) else{return}
+            base=d;application=next
+        }}
 }
 
 struct CaptureTemplateView:View {
@@ -169,4 +180,127 @@ struct ExtractStyleView:View {
         Section {Button("分析原书排版",systemImage:"text.magnifyingglass"){let d=draft;Task{extracted=await model.work{try StyleExtraction.extract($0.book(d))};selected=Set(extracted?.fields ?? []);saved=false}};Text("仅提取可移植的简单 CSS 参数，不复制书籍内容或字体资源。 ").font(.caption).foregroundStyle(.secondary)}
         if let extracted {Section("选择要复用的参数"){ForEach(extracted.fields,id:\.self){field in Toggle(field,isOn:Binding(get:{selected.contains(field)},set:{if $0{selected.insert(field)}else{selected.remove(field)};saved=false}))};Text("未选择的字段不会覆盖目标项目。 ").font(.caption)};Section("提取限制"){ForEach(extracted.warnings,id:\.self){Text($0).font(.caption)}};Section("保存为正文排版子模板"){TextField("模板名称",text:$name);Button(saved ? "已保存":"保存模板"){let n=name,fields=selected,store=model.templates;Task{if await model.work({_ in let r=try StyleExtraction.select(extracted,fields:fields);return try store.save(name:n,kind:.typography,recipe:r)}) != nil{saved=true}}}.disabled(saved || selected.isEmpty || name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
     }.bookPage("提取排版模板")}
+}
+
+struct EditionGallery:View {
+    let model:Workspace
+    var project:Binding<ProjectDraft>?=nil
+    var dirty:Binding<Bool>?=nil
+    var body:some View{
+        List {
+            Section("用原创样书或本书查看成品"){
+                ForEach(Edition.allCases,id:\.self){edition in
+                    NavigationLink{
+                        EditionBrowser(model:model,initial:edition,project:project,dirty:dirty)
+                    }label:{
+                        HStack(spacing:16){
+                            if let html=try? BookShowcase.thumbnail(edition) {
+                                SafePreview(html:html,navigate:{_ in}).frame(width:270,height:354)
+                                    .scaleEffect(0.34).frame(width:92,height:121).clipped().allowsHitTesting(false).accessibilityHidden(true)
+                            }
+                            VStack(alignment:.leading,spacing:6){
+                                Text(edition.title).font(.headline)
+                                Text(description(edition)).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }.padding(.vertical,4)
+                    }.accessibilityIdentifier("edition-"+edition.rawValue)
+                }
+            }
+        }.bookPage("整书风格库")
+    }
+    private func description(_ e:Edition)->String {
+        switch e {
+        case .serial:"分明的章号与舒展段距"
+        case .song:"衬线正文与双线装饰"
+        case .modern:"左对齐标题与紧凑正文"
+        case .large:"放大字号与疏朗行距"
+        case .paper:"暖色纸面与宽留白"
+        case .notes:"引文、题注与脚注分层"
+        }
+    }
+}
+
+struct EditionBrowser:View {
+    let model:Workspace
+    let fixed:TemplateRevision?
+    let prepared:ProjectDraft?
+    let project:Binding<ProjectDraft>?
+    let dirty:Binding<Bool>?
+    @State private var selected:Edition
+    @State private var layout:SourceLayout?
+    @State private var bookID:UUID?
+    @State private var before=false
+    @State private var proof:TemplateProof?
+    @State private var thumbnail:String?
+    @State private var loaded:String?
+    @State private var attempt=0
+    @State private var failed=false
+    @Environment(\.dismiss) private var dismiss
+    init(model:Workspace,initial:Edition = .serial,fixed:TemplateRevision?=nil,prepared:ProjectDraft?=nil,project:Binding<ProjectDraft>?=nil,dirty:Binding<Bool>?=nil){
+        self.model=model;self.fixed=fixed;self.prepared=prepared;self.project=project;self.dirty=dirty
+        _selected=State(initialValue:initial)
+    }
+    private var key:String {
+        [selected.rawValue,layout?.rawValue ?? "",bookID?.uuidString ?? "",String(before),String(attempt)].joined(separator:"/")
+    }
+    var body:some View{
+        List{
+            if prepared==nil {
+                Section{
+                    if fixed==nil {
+                        Picker("整书风格",selection:$selected){ForEach(Edition.allCases,id:\.self){Text($0.title).tag($0)}}
+                        Picker("信息页版式",selection:$layout){
+                            Text("通用").tag(nil as SourceLayout?)
+                            ForEach(SourceLayout.allCases,id:\.self){Text($0.title).tag(Optional($0))}
+                        }
+                    }
+                    if project==nil {
+                        Picker("预览用书",selection:$bookID){
+                            Text("原创样书").tag(nil as UUID?)
+                            ForEach(model.projects){p in Text(p.title).tag(Optional(p.id))}
+                        }
+                    }
+                    Picker("对照",selection:$before){Text("原样").tag(true);Text("套用效果").tag(false)}.pickerStyle(.segmented)
+                }footer:{Text("信息页由书匠设计。切换版式不会改写来源。")}
+            }
+            Section("实际 EPUB · 仅预览"){
+                if let proof,loaded==key {
+                    let publication=proof.publication
+                    if let html=thumbnail {
+                        SafePreview(html:html,navigate:{_ in}).id(key).frame(height:250)
+                    }
+                    NavigationLink{OutputPreview(publication:publication,draft:proof.draft)}
+                        label:{MenuRow("浏览全部页面","book")}.accessibilityIdentifier("read-proof")
+                    Text("\(proof.draft.title) · \(publication.documentCount) 个文档").font(.footnote)
+                    ForEach(proof.warnings,id:\.self){Text($0)}
+                    if let project,!before {
+                        Button("确认应用到当前草稿"){
+                            guard proof.original.matches(project.wrappedValue) else {
+                                model.error="草稿已变化，请重新检查预览。";attempt+=1;return
+                            }
+                            project.wrappedValue=proof.draft;dirty?.wrappedValue=true;dismiss()
+                        }
+                    }
+                }else if failed{Button("重试生成"){attempt+=1}}
+                else {ProgressView("正在准备成品")}
+            }
+            if prepared==nil && fixed==nil {
+                NavigationLink("复制到个人模板并编辑"){
+                    TemplateEditor(model:model,initial:selected.template(layout:layout).recipe,name:selected.title+" 副本")
+                }
+            }
+        }.bookPage("整书预览").task(id:key){
+            let request=key,book=prepared ?? project?.wrappedValue,id=bookID,showOriginal=before
+            let revision=prepared==nil ? (fixed ?? selected.template(layout:layout)):nil
+            proof=nil;failed=false
+            do{try await Task.sleep(for:.milliseconds(250))}catch{return}
+            let value=await model.work(queueIfBusy:true){store in
+                let source=try book ?? id.map{try store.read($0)}
+                let preview=try store.proof(revision,book:source,before:showOriginal)
+                return (preview,try? preview.publication.previewHTML(page:0,design:preview.draft.effectiveDesign))
+            }
+            guard !Task.isCancelled,key==request else{return}
+            proof=value?.0;thumbnail=value?.1;loaded=request;failed=value==nil
+        }
+    }
 }

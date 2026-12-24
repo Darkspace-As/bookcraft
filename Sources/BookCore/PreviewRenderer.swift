@@ -64,10 +64,7 @@ public enum PreviewRenderer {
             notice=componentPage ? "":"<p class=\"bc-preview-notice\">安全预览：仅本地图片、当前文档脚注及生成排版；跨文档链接可导航；原书 CSS 未完全还原。</p>"
         } else {
             let limited=String(chapter.text.prefix(30_000))
-            content=try limited.components(separatedBy:"\n").enumerated().map { index,line in
-                let tag=index==0 && line.trimmingCharacters(in:.whitespaces)==chapter.title ? "h1":"p"
-                return "<\(tag)>\(try BookEngine.escape(line))</\(tag)>"
-            }.joined()
+            content=try BookEngine.paragraphs(limited,title:chapter.title,semantic:design?.typography?.reading != nil)
             cls=pages.indices.contains(page) ? "bc-page bc-\((pages[page].theme ?? .classic).rawValue)" : ""
             notice="<p class=\"bc-preview-notice\">文字预览，最多 30,000 字符。</p>"
         }
@@ -75,12 +72,12 @@ public enum PreviewRenderer {
         return "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\"><style>\(css).bc-preview-notice{font:12px sans-serif;color:#777;text-indent:0;}a{overflow-wrap:anywhere}</style></head><body class=\"\(cls)\"\(bodyStyle)>\(content)\(notice)</body></html>"
     }
     private static func className(_ raw:String?)->String {
-        let known=Set(["bc-component-page","bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule"] + AnnotationMarkers.noteClasses + AnnotationMarkers.commentClasses)
+        let known=Set(["bc-component-page","bc-page","bc-cover","bc-classic","bc-modern","bc-paper","bc-minimal","bc-rule","bc-number","bc-volume","bc-verse","bc-scene","volume-title","poem","verse","stanza","bc-ref","bc-backlink"] + AnnotationMarkers.noteClasses + AnnotationMarkers.commentClasses)
         return (raw ?? "").split(whereSeparator:{$0.isWhitespace}).map(String.init).filter{known.contains($0)}.joined(separator:" ")
     }
     private static func componentStyle(_ raw:String?)throws->String {
         guard let raw,raw.utf8.count<=2048 else{return ""}
-        let allowed:Set<String>=["width","height","margin","padding","box-sizing","font-family","font-size","font-weight","line-height","letter-spacing","white-space","text-indent","text-align","color","background-color","display","border","border-top","border-radius","box-shadow","vertical-align","table-layout","border-collapse"]
+        let allowed:Set<String>=["width","height","margin","padding","box-sizing","font-family","font-size","font-weight","line-height","letter-spacing","white-space","text-indent","text-align","color","background-color","display","border","border-top","border-radius","box-shadow","vertical-align","table-layout","border-collapse","object-fit"]
         let rules=raw.split(separator:";").compactMap{rule -> String? in
             let p=rule.split(separator:":",maxSplits:1);guard p.count==2 else{return nil}
             let k=p[0].trimmingCharacters(in:.whitespaces),v=p[1].trimmingCharacters(in:.whitespaces)
@@ -120,7 +117,7 @@ public enum PreviewRenderer {
             if !classes.contains(marker){classes.append(marker)}
         }
         let cls=classes.joined(separator:" ");if !cls.isEmpty {attrs += " class=\"\(cls)\""}
-        if let role=node.attrs["role"], ["doc-noteref","doc-footnote","doc-endnote"].contains(role) {attrs += " role=\"\(role)\""}
+        if let role=node.attrs["role"], ["doc-noteref","doc-backlink","doc-footnote","doc-endnote"].contains(role) {attrs += " role=\"\(role)\""}
         if tag=="a",let href=node.attrs["href"],href.utf8.count<=512 {
             if href.hasPrefix("#") {attrs += " href=\"\(try BookEngine.escape(href))\""}
             else {

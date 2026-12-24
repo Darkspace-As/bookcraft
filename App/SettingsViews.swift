@@ -19,7 +19,8 @@ struct AppPreferences:Codable {
     var scheme:ColorScheme?{appearance=="dark" ? .dark:appearance=="light" ? .light:nil}
     var dynamicSize:DynamicTypeSize?{switch textSize{case "small":.small;case "medium":.medium;case "large":.large;case "xLarge":.xLarge;case "xxLarge":.xxLarge;default:nil}}
     var plan:TextPlan {var p=TextPlan();p.script=ScriptConversion(rawValue:script) ?? .none;p.collapseBlankLines=collapseBlankLines;p.trimTrailingWhitespace=trimWhitespace;p.joinWrappedLines=joinWrappedLines;return p}
-    var typography:Typography {var t=Typography();t.hyphenation=hyphenation ? true:nil;t.wrapLongWords=wrapLongWords ? true:nil;return t}
+    var defaultTypography:Typography?
+    var typography:Typography {if let defaultTypography{return defaultTypography};var t=Typography();t.hyphenation=hyphenation ? true:nil;t.wrapLongWords=wrapLongWords ? true:nil;return t}
 }
 struct AppAppearance:ViewModifier {
     let model:Workspace
@@ -36,7 +37,7 @@ struct SettingsHome:View {
     let model:Workspace
     var body:some View{List {
         Section{NavigationLink{AppearanceSettings(model:model)}label:{PrimaryMenuRow("主题与外观","paintpalette","主题色、明暗模式和字体")};NavigationLink{IconSettings(model:model)}label:{PrimaryMenuRow("应用图标","app.badge","切换内置应用图标")}}
-        Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","英文断词和默认排版")}}
+        Section{NavigationLink{BookDefaultsSettings(model:model)}label:{PrimaryMenuRow("书籍与文本","book.closed","编码、简繁转换与文本整理")};NavigationLink{TypographyDefaultsSettings(model:model)}label:{PrimaryMenuRow("排版增强","textformat","新书默认风格、章节、图片与注释")}}
         Section{NavigationLink{PermissionsSettings(model:model)}label:{MenuRow("权限与说明","lock.shield")};NavigationLink{AboutSettings(model:model)}label:{MenuRow("关于书匠","info.circle")}}
     }.bookPage("设置",root:true)}
 }
@@ -188,7 +189,9 @@ struct BookDefaultsSettings:View {
 }
 struct TypographyDefaultsSettings:View {
     @Bindable var model:Workspace
-    var body:some View{Form{Toggle("英文连字符断词",isOn:$model.preferences.hyphenation);Toggle("长单词自动换行",isOn:$model.preferences.wrapLongWords)}.bookPage("排版增强")}
+    var body:some View {
+        ReadingStudio(style:Binding(get:{model.preferences.typography},set:{model.preferences.defaultTypography=$0}),defaults:true)
+    }
 }
 struct SettingsRow: View {
     let name: String

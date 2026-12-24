@@ -105,6 +105,7 @@ public enum TemplateEngine {
     public static func prepare(_ template:TemplateRevision, for draft:ProjectDraft, store:ProjectStore, confirmFont:Bool=false) throws -> TemplateApplication {
         var d=try store.recognizeMissingMetadata(draft)
         var r=merge(capture(d),template.recipe,kind:template.kind),warnings:[String]=[]
+        if template.kind == .complete, r.design?.edition != nil, r.plan == nil { r.plan=d.plan }
         if template.kind == .complete, r.design?.coverImage==nil,let cover=d.design?.coverImage{var design=r.design ?? BookDesign();design.coverImage=cover;design.savedCoverComposition=d.design?.restorableCoverComposition;r.design=design}
         if draft.format=="txt",(draft.editorHistory?.operations.isEmpty == false) {
             let e=JSONEncoder();e.outputFormatting=[.sortedKeys]

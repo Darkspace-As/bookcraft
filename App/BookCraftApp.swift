@@ -86,7 +86,15 @@ private struct SimulatorDisplay: ViewModifier {
         let selected=encoding
         log("开始读取 \(url.pathExtension.lowercased()) 文件")
         // Do not silently discard file selection if the startup refresh is still running.
-        let result=await work(queueIfBusy:true) { store in try store.importFile(url,encoding:selected) }
+        let settings=preferences.defaultTypography
+        let result=await work(queueIfBusy:true) { store in
+            var book=try store.importFile(url,encoding:selected)
+            if let settings {
+                var design=book.design ?? BookDesign();design.typography=settings;book.design=design
+                return try store.save(book)
+            }
+            return book
+        }
         if let result { upsert(result);log("导入成功，\(result.format)，\(result.wordCount ?? 0) 字符") }
         else {log("导入未完成");if error==nil{error="未能导入书籍，请重新选择文件。"}}
         return result

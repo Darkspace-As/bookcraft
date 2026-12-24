@@ -139,3 +139,7 @@ iPhone 原生离线 EPUB/TXT 制作工作室，保留工作台、书库、模板
 - 在 Linux SwiftPM 工作区执行 `bash Scripts/benchmark-reading.sh`。对照组将同一对脚本复制到 `875303f` 的独立解包目录后加 `--legacy`。5 万行合成 UTF-8 文本，CRLF 换行。按导入、项目统计、可视化目录和五次翻组分别计时，每次核对首尾文字、行数和样张。第 0 次预热，取其余三次中位数。
 - `bash Scripts/check-interruption.sh` 只在 Linux 测试临时目录执行。第一个进程将未应用文字写入磁盘，完成第一本书，观察到第二本书的运行状态已落盘后自行退出。第二个进程读取相同目录，验证恢复、重复恢复、继续、成品及输入隔离。脚本只接受预定中断退出码，不能替代 iOS 进后台或真机强杀。
 - 另执行标准 `bash Scripts/validate.sh` 与 `bash Scripts/check-refinement.sh`。Apple 构建按 [验收清单](V1.1_ACCEPTANCE.md) 独立记录。索引失效、恢复资料、隐私和回退参见 [ADR 0003](adr/0003-visual-reading-and-recovery.md)。
+
+### 整书样例
+
+`swift test --filter EditionTests` 可验证样例导入、套用、回读和项目冲突。原生界面在独立 iOS 26 模拟器上运行 `BOOKCRAFT_UI_CAPTURE_DIR="$PWD/ui-evidence" bash Scripts/verify-ui.sh`。手动分支工作流通过 xcresulttool 导出附件，须同时核对测试状态和图片内容。
