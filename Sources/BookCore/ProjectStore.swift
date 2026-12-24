@@ -18,9 +18,16 @@ public struct ProjectDraft: Codable, Sendable, Identifiable {
     public var wordCount:Int? = nil
     public var details:BookDetails? = nil
     public var metadataRecognitionVersion:Int? = nil
+    public var origins:[String:FieldOrigin]?
+    public var useAuthorFilename:Bool?
+    public var localCreated:Date?,localModified:Date?
     public var includeDetails:Bool? = nil
     public var effectiveDesign:BookDesign? {
         var resolved=design
+        if origins?.values.contains(where:{!$0.manual})==true {
+            if resolved==nil{resolved=BookDesign()}
+            resolved?.publicationDetails=details
+        }
         if resolved?.frontPages?.contains(where:{$0.blocks != nil})==true || resolved?.infoPage?.items != nil{resolved?.frontDetails=details}
         guard includeDetails==true else{return resolved}
         var d=resolved ?? BookDesign(),info=d.infoPage ?? InfoPage()
@@ -154,6 +161,10 @@ public struct ProjectStore: Sendable {
                 if buildReadingIndex { _ = try? VisualTextIndex.create(d, source: snapshot, book: b) }
                 try Task.checkCancellation()
             }
+            if let attrs=try? url.resourceValues(forKeys:[.creationDateKey,.contentModificationDateKey]){
+                d.localCreated=attrs.creationDate;d.localModified=attrs.contentModificationDate
+            }
+            if d.details?.isbn==nil,let legacy=d.details?.bookID,legacy.lowercased().hasPrefix("urn:isbn:"){d.details?.isbn=Bibliography.isbn(legacy)}
             d.metadataRecognitionVersion=1;d.imported=d.modified;d.revision=UUID();try write(d);return d
         }
         catch { try? fm.removeItem(at:folder(d.id)); throw error }
@@ -276,9 +287,7 @@ public struct ProjectStore: Sendable {
     private func outputURL(_ d:ProjectDraft,format:BookFormat)throws->URL{
         let out=root.appendingPathComponent("Exports",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
         try fm.createDirectory(at:out,withIntermediateDirectories:true)
-        let raw=d.title.unicodeScalars.map { CharacterSet.controlCharacters.contains($0) || "/\\:".unicodeScalars.contains($0) ? "_" : String($0) }.joined()
-        let name=String(raw.prefix(60)).trimmingCharacters(in:.whitespacesAndNewlines)
-        let target=out.appendingPathComponent(name.isEmpty || name=="." || name==".." ? "BookCraft" : name).appendingPathExtension(format.rawValue)
+        let target=out.appendingPathComponent(d.outputStem).appendingPathExtension(format.rawValue)
         return target
     }
     /// A validated staged output, without committing a draft. Used for preparation and batch workers.

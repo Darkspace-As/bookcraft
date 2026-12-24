@@ -39,7 +39,7 @@ public struct TemplateApplication: Sendable {
 }
 public enum TemplateEngine {
     public static func component(_ recipe: TemplateRecipe, kind: TemplateKind) -> TemplateRecipe {
-        if kind == .complete { var r=recipe;r.overlayTypography=nil;r.design?.frontDetails=nil;r.design?.savedCoverComposition=nil;return r }
+        if kind == .complete { var r=recipe;r.overlayTypography=nil;r.design?.frontDetails=nil;r.design?.publicationDetails=nil;r.design?.savedCoverComposition=nil;return r }
         var out=TemplateRecipe(), d=BookDesign()
         switch kind {
         case .complete: break

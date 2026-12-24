@@ -63,6 +63,7 @@ public enum ImportFileAccess {
     }
 }
 public struct BookDetails:Codable,Sendable,Equatable {
+    public var sourceWords:String?
     public var subtitle:String?,sourceURL:String?,updated:String?,platformID:String?,isbn:String?,asin:String?
     public var tags="",characters="",synopsis="",review="",translator="",publisher="",published="",series="",status="",language=""
     public var category:String? = nil,listedDate:String? = nil,serialStatus:String? = nil,sourceName:String? = nil
@@ -72,7 +73,7 @@ public struct BookDetails:Codable,Sendable,Equatable {
     public init(){}
     public var rows:[(String,String)] {
         let source:[(String,String)] = [
-            ("副标题",subtitle ?? ""),("来源链接",sourceURL ?? ""),("内容更新",updated ?? ""),("平台 ID",platformID ?? ""),("ISBN",isbn ?? ""),("ASIN",asin ?? ""),
+            ("来源字数",sourceWords ?? ""),("副标题",subtitle ?? ""),("来源链接",sourceURL ?? ""),("内容更新",updated ?? ""),("平台 ID",platformID ?? ""),("ISBN",isbn ?? ""),("ASIN",asin ?? ""),
             ("书籍 ID",bookID ?? ""),
             ("评价人数",ratingCount ?? ""),
             ("评价记录数",reviewCount ?? ""),
@@ -92,7 +93,7 @@ public struct BookDetails:Codable,Sendable,Equatable {
     }
     public mutating func fillMissing(from source:Self){
         let text:[WritableKeyPath<Self,String>]=[\.tags,\.characters,\.synopsis,\.review,\.translator,\.publisher,\.published,\.series,\.status,\.language]
-        let optional:[WritableKeyPath<Self,String?>]=[\.category,\.listedDate,\.serialStatus,\.sourceName,\.bookID,\.ratingCount,\.reviewCount,\.approvalRate,\.sourceRating]
+        let optional:[WritableKeyPath<Self,String?>]=[\.subtitle,\.sourceURL,\.updated,\.platformID,\.isbn,\.asin,\.sourceWords,\.category,\.listedDate,\.serialStatus,\.sourceName,\.bookID,\.ratingCount,\.reviewCount,\.approvalRate,\.sourceRating]
         for key in text where self[keyPath:key].trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{self[keyPath:key]=source[keyPath:key]}
         for key in optional where (self[keyPath:key] ?? "").trimmingCharacters(in:.whitespacesAndNewlines).isEmpty{self[keyPath:key]=source[keyPath:key]}
     }

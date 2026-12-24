@@ -341,7 +341,12 @@ enum BookMetadataRecognition{
         case "上架","上架日期","上架时间","发布日期","listeddate","releasedate":if f.details.listedDate==nil{f.details.listedDate=v}
         case "连载","連載","连载状态","連載狀態","作品状态","serialstatus","status":if f.details.serialStatus==nil{f.details.serialStatus=v}
         case "来源","來源","source","platform":if f.details.sourceName==nil{f.details.sourceName=v}
-        case "书籍id","書籍id","作品id","bookid","identifier","isbn":if f.details.bookID==nil{f.details.bookID=v}
+        case "isbn":f.details.isbn=Bibliography.isbn(v)
+        case "副标题","subtitle":f.details.subtitle=v
+        case "来源链接","sourceurl":f.details.sourceURL=v
+        case "平台id","platformid":f.details.platformID=v
+        case "asin":f.details.asin=v
+        case "书籍id","書籍id","作品id","bookid","identifier":if f.details.bookID==nil{f.details.bookID=v}
         case "评分","評分","rating","calibre:rating":if f.details.sourceRating==nil{f.details.sourceRating=v}
         case "评价人数","評價人數","评分人数","ratingcount":if f.details.ratingCount==nil{f.details.ratingCount=v}
         case "评价记录数","评论数","評論數","reviewcount":if f.details.reviewCount==nil{f.details.reviewCount=v}
@@ -363,6 +368,11 @@ enum BookMetadataRecognition{
         var seen=Set<String>();let joined=tags.filter{seen.insert($0).inserted}.joined(separator:"、")
         if let v=clean(joined){f.details.tags=v}
         let ids=metadata.all("identifier")
+        for id in ids where f.details.isbn==nil { f.details.isbn=Bibliography.isbn(id.text) }
+        for n in metadata.all("source") where n.text.hasPrefix("https://") { f.details.sourceURL=n.text }
+        for n in metadata.all("contributor") {
+            if let id=n.attrs["id"],metadata.all("meta").contains(where:{$0.attrs["refines"]=="#"+id && $0.attrs["property"]=="role" && $0.text=="trl"}){f.details.translator=n.text}
+        }
         if let id=ids.first(where:{$0.attrs["id"]==identifier}) ?? ids.first{assign("identifier",id.text,to:&f)}
         for n in metadata.all("meta"){
             guard let name=n.attrs["property"] ?? n.attrs["name"] else{continue}

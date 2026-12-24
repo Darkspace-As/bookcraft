@@ -68,6 +68,7 @@ public struct CoverLayerRectangle: Equatable, Sendable {
 /// The rectangle always stays inside the canvas, including after resizing.
 public struct CoverTextLayer: Identifiable, Hashable, Codable, Sendable {
     public let id: UUID
+    public var binding:BibliographicField?
     public var text: String
     public var color: CoverCanvasColor = .white
     public var horizontal = 0.5
@@ -124,10 +125,12 @@ public struct CoverCanvas: Hashable, Codable, Sendable {
     public init(title: String, author: String, usesPhoto: Bool = false) {
         self.usesPhoto = usesPhoto
         var heading = CoverTextLayer(text: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "书名" : String(title.prefix(256)))
+        heading.binding = .title
         heading.vertical = 0.27; heading.height = 0.38; heading.fontScale = 0.115; heading.bold = true
         layers = [heading]
         if !author.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             var writer = CoverTextLayer(text: String(author.prefix(256)))
+            writer.binding = .author
             writer.vertical = 0.76; writer.height = 0.12; writer.fontScale = 0.048
             layers.append(writer)
         }

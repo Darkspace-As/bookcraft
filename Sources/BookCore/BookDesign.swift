@@ -198,6 +198,7 @@ public struct CustomBookPage:Codable,Sendable {
 }
 public struct BookDesign: Codable, Sendable {
     public var edition: Edition? = nil
+    var publicationDetails:BookDetails?
     public var frontDetails:BookDetails? = nil
     public var reviewPage:String? = nil
     public var customPages:[CustomBookPage]? = nil
@@ -572,6 +573,10 @@ public enum DesignEngine {
         }
         let patch=try XMLPatch(opfData), m=try patch.unique("manifest",parent:["package"],closing:true), s=try patch.unique("spine",parent:["package"],closing:false), md=try patch.unique("metadata",parent:["package"],closing:true)
         var edits=[(NSRange(location:m.range.location,length:0),addedManifest),(NSRange(location:NSMaxRange(s.range),length:0),addedSpine)]
+        if let details=design.publicationDetails {
+            let additions=try Bibliography.opf(details,metadata:metadata,prefix:prefix)
+            if !additions.isEmpty {edits.append((NSRange(location:md.range.location,length:0),additions))}
+        }
         if let spread=typography.pageSpread {
             let existing=metadata.children.filter{$0.name=="meta" && $0.attrs["property"]=="rendition:spread"}
             guard existing.isEmpty else{throw BookError.unsupported("existing rendition:spread; preserve original")}

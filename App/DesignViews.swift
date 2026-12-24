@@ -1050,7 +1050,7 @@ private struct CoverLayerForm: View {
     var body: some View {
         Form {
             Section("文字") {
-                TextField("文字", text: $layer.text, axis: .vertical).lineLimit(2...6)
+                TextField("文字", text: Binding(get:{layer.text},set:{layer.text=$0;layer.binding=nil}), axis: .vertical).lineLimit(2...6)
                 Toggle("显示", isOn: $layer.visible)
                 Picker("颜色", selection: $layer.color) {
                     ForEach(CoverCanvasColor.allCases, id: \.self) { Text($0.label).tag($0) }
@@ -1077,7 +1077,7 @@ private struct CoverLayerForm: View {
     }
 }
 
-@MainActor private enum CoverCompositionRenderer {
+@MainActor enum CoverCompositionRenderer {
     static func thumbnail(_ data: Data) throws -> UIImage {
         guard data.count <= 32 * 1024 * 1024,
               let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache:false] as CFDictionary),

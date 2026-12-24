@@ -28,6 +28,7 @@ struct ProjectView:View {
             Section("快速制作"){
                 NavigationLink{SmartRefinementView(context:editContext)}label:{PrimaryMenuRow("智能精修","wand.and.stars","检查问题、自动修复并比较修改前后",expanded:true)}
                 NavigationLink{AutomationSetup(model:model,single:true,refinementMode:true,initialProject:draft.id)}label:{MenuRow("一键精修成品","sparkles","按方案生成副本")}.disabled(dirty || model.busy)
+                NavigationLink{BookLookupView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("在线补全书目","books.vertical")}
                 NavigationLink{PreviewExportView(model:model,draft:trackedDraft,dirty:$dirty)}label:{PrimaryMenuRow("预览与导出","eye","查看实际排版、保存或分享成品")}
                 NavigationLink{ApplyTemplateView(model:model,draft:trackedDraft,dirty:$dirty)}label:{MenuRow("应用模板","rectangle.stack","选择并应用已有模板")}
                 NavigationLink{ProfessionalSearch(context:editContext)}label:{MenuRow("查找与替换","magnifyingglass","搜索文字并确认修改")}
@@ -104,11 +105,25 @@ struct MetadataView:View {
         Section("基本信息"){TextField("书名",text:$title);TextField("作者",text:$author)
             LabeledContent("字数",value:wordCount.map(String.init) ?? draft.wordCount.map(String.init) ?? "尚未统计");LabeledContent("章节数",value:chapterCount.map(String.init) ?? "尚未统计");LabeledContent("文件名",value:draft.filename)}
         Section("书籍资料"){TextField("原书评分",text:Binding(get:{localDetails.sourceRating ?? ""},set:{localDetails.sourceRating=$0.isEmpty ? nil:$0}));TextField("书籍 ID",text:Binding(get:{localDetails.bookID ?? ""},set:{localDetails.bookID=$0.isEmpty ? nil:$0}));TextField("评价人数",text:Binding(get:{localDetails.ratingCount ?? ""},set:{localDetails.ratingCount=$0.isEmpty ? nil:$0}));TextField("评价记录数",text:Binding(get:{localDetails.reviewCount ?? ""},set:{localDetails.reviewCount=$0.isEmpty ? nil:$0}));TextField("好评率",text:Binding(get:{localDetails.approvalRate ?? ""},set:{localDetails.approvalRate=$0.isEmpty ? nil:$0}));TextField("类型",text:Binding(get:{localDetails.category ?? ""},set:{localDetails.category=$0.isEmpty ? nil:$0}));TextField("上架日期",text:Binding(get:{localDetails.listedDate ?? ""},set:{localDetails.listedDate=$0.isEmpty ? nil:$0}));TextField("连载状态",text:Binding(get:{localDetails.serialStatus ?? ""},set:{localDetails.serialStatus=$0.isEmpty ? nil:$0}));TextField("来源",text:Binding(get:{localDetails.sourceName ?? ""},set:{localDetails.sourceName=$0.isEmpty ? nil:$0}));TextField("标签（以逗号分隔）",text:details.tags);TextField("角色",text:details.characters);TextField("译者",text:details.translator);TextField("出版社",text:details.publisher);TextField("出版时间",text:details.published);TextField("系列",text:details.series);TextField("语言",text:details.language);NavigationLink{Form{TextEditor(text:details.synopsis).frame(minHeight:180)}.bookPage("简介")}label:{MenuRow("简介","text.alignleft")};NavigationLink{Form{TextEditor(text:details.review).frame(minHeight:180)}.bookPage("书评")}label:{MenuRow("书评","text.bubble")}}
+        Section("出版与来源"){
+            TextField("副标题",text:optional($localDetails.subtitle))
+            TextField("ISBN",text:optional($localDetails.isbn))
+            TextField("平台 ID",text:optional($localDetails.platformID))
+            TextField("ASIN",text:optional($localDetails.asin))
+            TextField("来源链接",text:optional($localDetails.sourceURL)).textInputAutocapitalization(.never)
+            TextField("内容更新时间",text:optional($localDetails.updated))
+            TextField("来源字数",text:optional($localDetails.sourceWords))
+            if let time=draft.localCreated{LabeledContent("导入文件创建",value:time.formatted())}
+            if let time=draft.localModified{LabeledContent("导入文件修改",value:time.formatted())}
+        }
         Section("阅读记录"){Picker("阅读状态",selection:details.status){ForEach(["","未读","阅读中","已读","搁置"],id:\.self){Text($0.isEmpty ? "未设置":$0).tag($0)}};Picker("评分",selection:details.rating){ForEach(0...5,id:\.self){Text($0==0 ? "未评分":"\($0) 星").tag($0)}}}
         Section("成品"){Toggle("在 EPUB 信息页显示书籍资料和字数",isOn:$includeDetails)}
         Section{Button("重新识别缺失资料",systemImage:"arrow.clockwise"){let d=draft;Task{if let found=await model.work(queueIfBusy:true,{try $0.recognizeMissingMetadata(d,force:true)}){if let info=found.details{localDetails.fillMissing(from:info)};if title.isEmpty || title==(d.filename as NSString).deletingPathExtension{title=found.title};if author.isEmpty{author=found.author}}}}}
     }.bookPage("书籍资料").guardUnapplied(unapplied).onAppear{if !loaded{title=draft.title;author=draft.author;localDetails=draft.details ?? BookDetails();includeDetails=draft.includeDetails==true;coverDesign=draft.design ?? BookDesign();loaded=true}}.task{let d=draft;originalCover=await model.work(queueIfBusy:true,{store in var original=d;original.design?.coverImage=nil;return try store.coverData(original)}) ?? nil}.toolbar{Button("保存项目"){saveMetadata()}.disabled(model.busy || title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)}}
-    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;next.design=design};return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
+    func optional(_ value:Binding<String?>)->Binding<String>{
+        Binding(get:{value.wrappedValue ?? ""},set:{value.wrappedValue=$0.isEmpty ? nil:$0})
+    }
+    func saveMetadata(){let t=title,a=author,d=draft,info=localDetails,include=includeDetails,cover=coverDesign.coverImage;Task{if let saved=await model.work({store in var next=d;if d.format=="epub" && (d.title != t || d.author != a){next=try store.edit(d,operation:.metadata(title:t,author:a))}else{next.title=t;next.author=a};next.details=info;next.metadataRecognitionVersion=1;next.includeDetails=include;if next.design?.coverImage != cover{var design=next.design ?? BookDesign();design.coverImage=cover;next.design=design};next.recordManualChanges(from:d);return try store.save(next)}){draft=saved;dirty=false;model.upsert(saved)}}}
 }
 struct ContentView:View {
     @Binding var draft:ProjectDraft; @Binding var dirty:Bool
@@ -199,4 +214,154 @@ private struct UnappliedEditorGuard:ViewModifier{
 }
 extension View{
     func guardUnapplied(_ changed:Bool)->some View{modifier(UnappliedEditorGuard(changed:changed))}
+}
+
+struct BookLookupView:View{
+    let model:Workspace
+    @Binding var draft:ProjectDraft
+    @Binding var dirty:Bool
+    @State private var source=BookSource.fanqie
+    @State private var query=""
+    @State private var candidate:BookCandidate?
+    @State private var selected=Set<BibliographicField>()
+    @State private var job:Task<Void,Never>?
+    @State private var error=""
+    @State private var proof:TemplateProof?
+    @State private var snapshot:ProjectDraft?
+    @State private var useAuthor=true
+    @State private var previous:ProjectDraft?
+    @State private var applied:ProjectDraft?
+    @State private var seeded=false
+
+    var body:some View{
+        List{
+            Section{
+                Picker("来源",selection:$source){ForEach(BookSource.allCases,id:\.self){Text($0.title).tag($0)}}
+                Text(source.status).font(.caption).foregroundStyle(.secondary)
+                TextField("作品详情链接或 ID",text:$query).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Button(error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
+            }footer:{Text("只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
+            .disabled(job != nil)
+            .onChange(of:query){clear()}.onChange(of:source){clear()}
+            if job != nil {ProgressView("正在处理");Button("取消"){job?.cancel();job=nil}}
+            if !error.isEmpty{Text(error).foregroundStyle(.secondary)}
+            if let candidate {details(candidate)}
+            if let proof,let snapshot {
+                Section("确认补全"){
+                    Text(proof.draft.outputStem+".epub")
+                    NavigationLink("浏览扉页与成品"){OutputPreview(publication:proof.publication,draft:proof.draft)}
+                    Button("确认应用到当前草稿"){
+                        guard draft.matches(snapshot) else{error="草稿发生变化，请重新预览。";self.proof=nil;return}
+                        previous=draft;applied=proof.draft;draft=proof.draft;dirty=true;clear()
+                    }
+                }
+            }
+            if let previous,let applied{
+                Section("已补全，保存后可从版本记录恢复"){
+                    Button("撤销本次补全"){
+                        guard draft.matches(applied) else{error="当前草稿已变化。";return}
+                        draft=previous;dirty=true;self.previous=nil;self.applied=nil;clear()
+                    }
+                }
+            }
+            if let origins=draft.origins,!origins.isEmpty {
+                DisclosureGroup("字段来源"){
+                    ForEach(BibliographicField.allCases,id:\.self){key in
+                        if let origin=origins[key.rawValue]{
+                            VStack(alignment:.leading){Text(key.label);Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
+                        }
+                    }
+                }
+            }
+        }.bookPage("在线补全书目").onAppear{
+            if !seeded {
+                seeded=true;useAuthor=draft.useAuthorFilename ?? true
+                query=draft.details?.sourceURL ?? draft.details?.platformID ?? ""
+                if let u=URL(string:query),let pair=try? BookSource.resolve(u){source=pair.0}
+            }
+        }.onDisappear{job?.cancel();job=nil}
+    }
+    @ViewBuilder func details(_ value:BookCandidate)->some View{
+        let conflicts=value.conflicts(with:draft)
+        Section(value.name){
+            if !conflicts.isEmpty{
+                Text("以下字段不一致，已阻止合并。请核对版本或更换链接。")
+                ForEach(conflicts,id:\.self){k in Text("\(k.label)　\(draft.metadata(k)) → \(value.values[k] ?? "")")}
+            }else{
+                Button("选择缺失字段"){
+                    selected=Set(value.values.keys.filter{!draft.locked($0) && draft.metadata($0).isEmpty && $0 != .cover});proof=nil
+                }
+                ForEach(BibliographicField.allCases,id:\.self){k in
+                    if let incoming=value.values[k],incoming != draft.metadata(k) {
+                        Toggle(isOn:Binding(get:{selected.contains(k)},set:{on in
+                            if on{selected.insert(k)}else{selected.remove(k)};proof=nil
+                        })){
+                            VStack(alignment:.leading,spacing:4){
+                                Text(k.label+(draft.locked(k) ? " · 已手填":""))
+                                if !draft.metadata(k).isEmpty{Text("原值　"+draft.metadata(k)).foregroundStyle(.secondary).font(.caption)}
+                                Text(k == .cover ? "获取并替换封面，原图层将失效":incoming).font(.subheadline)
+                            }
+                        }.disabled(draft.locked(k))
+                    }
+                }
+                Toggle("文件名包含作者",isOn:$useAuthor).onChange(of:useAuthor){proof=nil}
+                Button("预览所选补全"){prepare(value)}.disabled(selected.isEmpty)
+            }
+        }.disabled(job != nil)
+    }
+    func clear(){candidate=nil;proof=nil;error="";selected=[]}
+    func lookup(){
+        let refresh = !error.isEmpty
+        clear()
+        job=Task{
+            defer{if !Task.isCancelled{job=nil}}
+            do {
+                let raw=query.trimmingCharacters(in:.whitespacesAndNewlines)
+                let url:URL
+                if let input=URL(string:raw),input.scheme != nil {url=input}
+                else{url=try source.link(raw)}
+                let item=try await BookLookup.shared.lookup(url,refresh:refresh)
+                try Task.checkCancellation()
+                candidate=item;selected=item.suggested(for:draft)
+            }catch{show(error)}
+        }
+    }
+    func prepare(_ item:BookCandidate){
+        let base=draft,fields=selected,store=model.store,fileName=useAuthor
+        error="";proof=nil
+        job=Task{
+            defer{if !Task.isCancelled{job=nil}}
+            do{
+                var bytes:Data?
+                if fields.contains(.cover){bytes=try CoverImageImport.normalized(await BookLookup.shared.cover(item))}
+                let cover=bytes
+                var next=try await Task.detached{try store.supplement(base,candidate:item,fields:fields,cover:cover)}.value
+                try Task.checkCancellation()
+                if var design=next.design,let saved=design.restorableCoverComposition {
+                    var canvas=saved.canvas
+                    for i in canvas.layers.indices {
+                        if canvas.layers[i].binding == .title {canvas.layers[i].text=String(next.title.prefix(256))}
+                        if canvas.layers[i].binding == .author {canvas.layers[i].text=String(next.author.prefix(256))}
+                    }
+                    if canvas != saved.canvas {
+                        let image=try saved.backgroundImage.map{try CoverCompositionRenderer.thumbnail($0)}
+                        let raster=try CoverCompositionRenderer.render(canvas,photo:image)
+                        try design.setCoverComposition(canvas:canvas,background:saved.backgroundImage,raster:raster)
+                        next.design=design
+                    }
+                }
+                next.useAuthorFilename=fileName
+                let completed=next
+                let preview=try await Task.detached{try store.proof(nil,book:completed)}.value
+                try Task.checkCancellation()
+                guard draft.matches(base) else{throw BookError.conflict}
+                snapshot=base;proof=preview
+            }catch{show(error)}
+        }
+    }
+    func show(_ failure:Error){
+        if !Task.isCancelled {
+            error=(failure as? ConfigurationIssue)?.errorDescription ?? (failure is URLError ? "无法连接该来源，请稍后重试。":UserFacingError.message(failure))
+        }
+    }
 }

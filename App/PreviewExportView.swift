@@ -13,6 +13,10 @@ struct PreviewExportView:View {
             if let prepared,prepared.publication.documentCount>0 { NavigationLink { OutputPreview(publication:prepared.publication,draft:prepared.snapshot) } label:{MenuRow("打开预览","book","\(prepared.publication.documentCount) 个文档")};Text("可检查排版、图片和章节跳转。不同阅读器的显示可能有所不同。").font(.caption).foregroundStyle(.secondary) }
         }
         Section("质量检查") {NavigationLink{ResourceAuditView(model:model,draft:prepared?.snapshot ?? draft,initialReport:prepared?.report)}label:{MenuRow("EPUB 成品资源报告","checkmark.shield",prepared == nil ? "生成文件的依赖检查":"本次预览成品的报告")}}
+        Section("文件名"){
+            Toggle("书名和作者",isOn:Binding(get:{draft.useAuthorFilename==true},set:{draft.useAuthorFilename=$0;dirty=true;result=nil;prepared=nil}))
+            Text(draft.outputStem+"."+format.rawValue).font(.footnote).foregroundStyle(.secondary)
+        }
         Section("输出") { Picker("文件格式",selection:$format){Text("EPUB").tag(BookFormat.epub);Text("TXT").tag(BookFormat.txt)};if format == .txt {Text("TXT 不包含封面、图片、排版或字体。 ").font(.caption).foregroundStyle(.secondary)};Button("保存草稿并生成新文件",systemImage:"square.and.arrow.up"){if format == .txt && draft.format=="epub"{lossy=true}else{run(false)}}.disabled(model.busy);if let result {ShareLink(item:result){MenuRow("分享或存储成品","square.and.arrow.up",result.lastPathComponent)}} }
     }.bookPage("预览与导出").navigationDestination(isPresented:$showingPreview){if let prepared{OutputPreview(publication:prepared.publication,draft:prepared.snapshot)}}.confirmationDialog("转换为 TXT 将丢失 EPUB 样式、图片与链接结构。继续？",isPresented:$lossy,titleVisibility:.visible){Button("确认转换"){run(true)};Button("取消",role:.cancel){}}.onChange(of:format){result=nil}.onAppear{format=draft.preferredOutput ?? .epub} }
     func run(_ allow:Bool) {
