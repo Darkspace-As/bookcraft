@@ -1,10 +1,32 @@
 import Foundation
 
+/// Owns a private scratch directory until the final reader releases it.
+final class PreviewArchiveLease: Sendable {
+    let directory: URL
+    init(prefix: String) throws {
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+    }
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    func open(_ name: String, title: String, verifyAll: Bool) throws -> IndexedPublication {
+        guard ["before.epub", "after.epub", "edited.epub"].contains(name) else { throw BookError.invalid("preview archive name") }
+        let url = directory.appendingPathComponent(name)
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard info.isRegularFile == true, info.isSymbolicLink != true,
+              let size = info.fileSize, (0...ZIP.totalLimit).contains(size) else { throw BookError.invalid("preview archive") }
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        guard data.count == size else { throw BookError.invalid("preview archive size") }
+        return try IndexedPublication.build(ZIP.index(data), title: title, verifyAll: verifyAll, lease: self)
+    }
+}
+
 /// Read-only EPUB snapshot: archive bytes may be mapped from a private file;
 /// only chapter headings and paths are retained, never all uncompressed resources.
 public struct IndexedPublication:Sendable{
     let archive:ZIP.ArchiveIndex
     let metadata:Book
+    let lease: PreviewArchiveLease?
     public let wordCount:Int,characterCount:Int
     public var title:String{metadata.title}
     public var author:String{metadata.author}
@@ -19,10 +41,10 @@ public struct IndexedPublication:Sendable{
     public static func open(_ file:URL,verifyAll:Bool=true)throws->Self{
         try build(ZIP.index(file:file),title:file.deletingPathExtension().lastPathComponent,verifyAll:verifyAll)
     }
-    static func build(_ archive:ZIP.ArchiveIndex,title:String,verifyAll:Bool)throws->Self{
+    static func build(_ archive:ZIP.ArchiveIndex,title:String,verifyAll:Bool,lease:PreviewArchiveLease?=nil)throws->Self{
         if verifyAll{try archive.verifyAll()}
         let scanned=try BookEngine.scanEPUB(title:title,read:{try archive.resource($0)},exists:{archive.entries[$0]?.directory==false},retainText:false)
-        return Self(archive:archive,metadata:scanned.book,wordCount:scanned.wordCount,characterCount:scanned.characterCount)
+        return Self(archive:archive,metadata:scanned.book,lease:lease,wordCount:scanned.wordCount,characterCount:scanned.characterCount)
     }
     public func chapter(_ index:Int)throws->Chapter{
         guard documentPaths.indices.contains(index),let data=try archive.resource(documentPaths[index])else{throw BookError.invalid("document index")}

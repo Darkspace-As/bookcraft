@@ -112,6 +112,22 @@ final class VisualEditingTests: XCTestCase {
         }
     }
 
+    func testPrivatePreviewLeaseSurvivesReturnedPublication() throws {
+        var retained: IndexedPublication?
+        let folder: URL
+        do {
+            let lease = try PreviewArchiveLease(prefix: "BookCraft-test-")
+            folder = lease.directory
+            let book = try BookEngine.parse(Data("保留的文字".utf8), format: .txt)
+            try BookEngine.export(book, as: .epub).write(to: folder.appendingPathComponent("edited.epub"))
+            retained = try lease.open("edited.epub", title: "测试", verifyAll: true)
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: folder.path))
+        XCTAssertTrue(try XCTUnwrap(retained).chapter(0).text.contains("保留的文字"))
+        retained = nil
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
     func testVisualPageBoundsAndLargeBlock() throws {
         let values = Array(repeating: "a", count: 21) + [String(repeating: "字", count: 30_000)]
         let result = try VisualEditing.window(values, offset: 20)

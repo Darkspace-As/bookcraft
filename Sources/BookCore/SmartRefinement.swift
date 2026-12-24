@@ -319,7 +319,14 @@ public struct RefinementPublicationComparison: Sendable {
     public let design: BookDesign?
 
     public var aligned: Bool {
-        before.documentPaths == after.documentPaths
+        guard before.documentCount == after.documentCount else { return false }
+        if before.documentPaths == after.documentPaths { return true }
+        func stable(_ path: String) -> String {
+            path.replacingOccurrences(of: #"(^|/)bcdesign-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"#,
+                                      with: "$1bcdesign-preview/", options: .regularExpression)
+        }
+        return zip(before.documentPaths, after.documentPaths).allSatisfy { stable($0.0) == stable($0.1) }
+            && (0..<before.documentCount).allSatisfy { before.chapterTitle($0) == after.chapterTitle($0) }
     }
 }
 
@@ -328,24 +335,15 @@ extension ProjectStore {
         guard preview.canApply, let candidate = preview.candidate,
               try SmartRefinement.digest(draft) == preview.baseDigest else { throw BookError.conflict }
         try Task.checkCancellation()
-        let fm = FileManager.default
-        let folder = fm.temporaryDirectory.appendingPathComponent("BookCraft-refinement-" + UUID().uuidString, isDirectory: true)
-        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: folder) }
-        let before = folder.appendingPathComponent("before.epub")
-        let after = folder.appendingPathComponent("after.epub")
+        let lease = try PreviewArchiveLease(prefix: "BookCraft-refinement-")
+        let before = lease.directory.appendingPathComponent("before.epub")
+        let after = lease.directory.appendingPathComponent("after.epub")
         try writeEPUB(draft, to: before)
         try Task.checkCancellation()
         try writeEPUB(candidate, to: after)
         try Task.checkCancellation()
-        // Materialize only the compressed archive bytes, not uncompressed chapters
-        // or images, so temporary files can be removed before returning the result.
-        func read(_ url: URL, title: String) throws -> IndexedPublication {
-            let bytes = try AutomationQueue.readBounded(url, limit: ZIP.totalLimit)
-            return try IndexedPublication.build(ZIP.index(bytes), title: title, verifyAll: true)
-        }
-        let original = try read(before, title: draft.title)
-        let revised = try read(after, title: candidate.title)
+        let original = try lease.open("before.epub", title: draft.title, verifyAll: true)
+        let revised = try lease.open("after.epub", title: candidate.title, verifyAll: true)
         try Task.checkCancellation()
         return RefinementPublicationComparison(before: original, after: revised, design: candidate.effectiveDesign)
     }

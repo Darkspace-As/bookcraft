@@ -189,14 +189,8 @@ extension ProjectStore {
         if draft.format == "epub" {
             return try withVisualPublication(draft) { publication in
                 guard publication.documentPaths.indices.contains(chapter) else { throw BookError.invalid("chapter index") }
-                // Own the compressed bytes when a temporary replay archive will be deleted.
-                let owned: IndexedPublication
-                if (draft.editorHistory?.cursor ?? 0) > 0 {
-                    let bytes = publication.archive.data.withUnsafeBytes { Data($0) }
-                    owned = try IndexedPublication.build(ZIP.index(bytes), title: publication.title, verifyAll: false)
-                } else { owned = publication }
-                return VisualTypographySource(id: UUID(), title: owned.chapterTitle(chapter), isEPUB: true,
-                                              chapter: nil, publication: owned, page: chapter)
+                return VisualTypographySource(id: UUID(), title: publication.chapterTitle(chapter), isEPUB: true,
+                                              chapter: nil, publication: publication, page: chapter)
             }
         }
         let book = try book(draft)

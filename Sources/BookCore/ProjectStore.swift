@@ -307,11 +307,10 @@ public struct ProjectStore: Sendable {
     private func withDiskEditedEPUB<T>(_ d:ProjectDraft,_ action:(IndexedPublication)throws->T)throws->T{
         guard d.format=="epub",d.textOverride==nil,d.plan==nil,let history=d.editorHistory else{throw BookError.unsupported("EPUB draft text plan")}
         let original=try IndexedPublication.build(ZIP.index(file:source(d)),title:(d.filename as NSString).deletingPathExtension,verifyAll:false)
-        let scratch=fm.temporaryDirectory.appendingPathComponent("BookCraft-edit-"+UUID().uuidString,isDirectory:true)
-        try fm.createDirectory(at:scratch,withIntermediateDirectories:true);defer{try? fm.removeItem(at:scratch)}
-        let candidate=scratch.appendingPathComponent("edited.epub")
+        let lease = try PreviewArchiveLease(prefix: "BookCraft-edit-")
+        let candidate = lease.directory.appendingPathComponent("edited.epub")
         try ProfessionalEditor.saveDisk(original,history:history,to:candidate)
-        let publication=try IndexedPublication.build(ZIP.index(file:candidate),title:"Untitled",verifyAll:false)
+        let publication = try lease.open("edited.epub", title: "Untitled", verifyAll: false)
         return try action(publication)
     }
     func validateOutput(_ draft:ProjectDraft)throws->Int{
