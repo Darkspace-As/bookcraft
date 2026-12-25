@@ -121,8 +121,23 @@ private struct QimaoBrowser:UIViewRepresentable {
                     return
                 }
                 do {
-                    let info=try await web.evaluateJavaScript(Self.header,in:nil,in:.defaultClient)
-                    guard !Task.isCancelled,web.url==displayed,let fields=info as? [String:String] else{return}
+                    // The SDK also exposes an overload with an optional completion
+                    // handler. Make receipt of a dictionary explicit.
+                    let fields:[String:String]=try await withCheckedThrowingContinuation { reply in
+                        web.evaluateJavaScript(Self.header,in:nil,in:.defaultClient) { result in
+                            switch result {
+                            case .success(let value):
+                                guard let fields=value as? [String:String] else{
+                                    reply.resume(throwing:BookError.conflict)
+                                    return
+                                }
+                                reply.resume(returning:fields)
+                            case .failure(let error):
+                                reply.resume(throwing:error)
+                            }
+                        }
+                    }
+                    guard !Task.isCancelled,web.url==displayed else{return}
                     let item=try await BookLookup.shared.recognizeQimao(for:parent.page,displayed:displayed,fields:fields)
                     guard !Task.isCancelled,web.url==displayed else{return}
                     parent.accept(item)

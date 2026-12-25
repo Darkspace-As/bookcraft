@@ -171,8 +171,10 @@ final class Journeys: XCTestCase {
         if match.waitForExistence(timeout:40) || textOnly.exists {
             let hasCover=match.exists
             if !(hasCover ? match:textOnly).isHittable {app.swipeUp()}
-            let title=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "逍遥四公子")).firstMatch
+            let title=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS %@", "逍遥四公子")).firstMatch
             state=title.exists ? (hasCover ? "title and cover URL":"title only"):"candidate not confirmed"
+        }else if app.navigationBars["七猫作品页"].exists{
+            state="site view open without verified metadata"
         }else{
             state="no verified result"
         }
