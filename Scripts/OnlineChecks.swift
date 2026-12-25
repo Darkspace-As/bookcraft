@@ -38,12 +38,26 @@ import ImageIO
         (.qidian,"1639199","吞噬星空","我吃西红柿"),
         (.qidian,"1018027842","万族之劫","老鹰吃小鸡"),
         (.fanqie,"7523877140610173976","斩神：我是三九音域代理人","木羽毛"),
-        (.fanqie,"7131546654393502720","异兽迷城","一口吧唧")
+        (.fanqie,"7131546654393502720","异兽迷城","一口吧唧"),
+        (.qidian,"1010400217","黎明之剑","远瞳"),
+        (.qidian,"2952453","完美世界","辰东"),
+        (.douban,"1008145","围城","钱锺书"),
+        (.douban,"1085799","白鹿原","陈忠实")
     ]
     static let cats:[(BookSource,String,String,String)]=[
         (.qimao,"1809361","逍遥四公子","修果"),
         (.qimao,"1879266","封总，太太想跟你离婚很久了","云中觅"),
         (.qimao,"195958","盖世神医","狐颜乱语")
+    ]
+    // Expected identities only. Never supplied to the lookup or bundled in the app.
+    static let outside:[(BookSource,String,String,String)]=[
+        (.qimao,"222767","离婚后她惊艳了世界","明婳"),
+        (.qimao,"1803283","皇叔借点功德，王妃把符画猛了","安卿心"),
+        (.qimao,"1672986","玉奴娇","白玉城"),
+        (.qimao,"1803136","第一凤女","十二妖"),
+        (.qimao,"213822","夺凤台","杨酒七"),
+        (.qimao,"1747899","无敌六皇子","梁山老鬼"),
+        (.qimao,"151583","灵宠创造模拟器","夜刃")
     ]
     // Public page metadata recorded 2026-12-25. No live detail claim for
     // this path. The image itself is requested from the site's live CDN.
@@ -90,9 +104,10 @@ import ImageIO
         try source.write(to:file)
         let args=CommandLine.arguments
         let links=(args.contains("--expanded") ? works:Array(works.prefix(4))) + (args.contains("--qimao") ? cats:[])
-        enum PathKind {case direct,recorded,index}
+        enum PathKind {case direct,recorded,index,outside}
         var trials=links.map{($0,PathKind.direct)}
         if args.contains("--qimao-covers"){trials += cats.map{($0,.recorded)}}
+        if args.contains("--qimao-outside"){trials += outside.map{($0,.outside)}}
         let indexClient=BookLookup()
         var indexBooks=[URL:BookCandidate]()
         if args.contains("--qimao-index"){
@@ -114,7 +129,7 @@ import ImageIO
         var editions=[String:ProjectDraft]()
         for ((provider,id,title,author),kind) in trials {
             let recorded=kind == .recorded
-            let label=provider.title+(recorded ? " (recorded header, live CDN)":kind == .index ? " (online index)":"")
+            let label=provider.title+(recorded ? " (recorded header, live CDN)":kind == .index ? " (online index)":kind == .outside ? " (outside index)":"")
             do{
                 try await Task.sleep(for:.seconds(1))
                 let link=try provider.link(id)
@@ -130,6 +145,15 @@ import ImageIO
                               automatic.indexChecked == nil || automatic.values[.cover]==hit.values[.cover] else{throw BookError.conflict}
                         print("Automatic",id,automatic.indexChecked == nil ? "official":"index",automatic.id==link)
                     }
+                }else if kind == .outside {
+                    c=try await indexClient.lookupWithIndex(link,includeArchive:true)
+                    guard c.id==link,!c.isCopied,c.indexChecked==nil,c.values[.cover] != nil else{throw BookError.conflict}
+                    if let date=c.archiveDate {
+                        let cached=try await indexClient.archivedQimao(link)
+                        guard cached.fetched==c.fetched,c.values[.updated]==nil,c.values[.serialStatus]==nil,
+                              c.values[.sourceWords]==nil,c.values[.published]==nil else{throw BookError.conflict}
+                        print("Automatic",id,"archive",date)
+                    }else{print("Automatic",id,"official")}
                 }else if recorded {
                     guard let (header,path)=headers[id] else{throw BookError.conflict}
                     let fields=["location":link.absoluteString,"header":header,"title":title+"免费阅读",
@@ -138,7 +162,12 @@ import ImageIO
                 }else{
                     c=try await client.lookup(link)
                 }
-                let cached=try await (kind == .index ? indexClient.qimaoBooks().first(where:{$0.id==link}):client.lookup(link))
+                let cached:BookCandidate?
+                switch kind {
+                case .outside: cached=try await indexClient.lookupWithIndex(link,includeArchive:true)
+                case .index: cached=try await indexClient.qimaoBooks().first(where:{$0.id==link})
+                default: cached=try await client.lookup(link)
+                }
                 guard c.fetched==cached?.fetched,c.name==title,c.values[.platformID]==id,
                       author.isEmpty || c.values[.author]==author else{throw BookError.invalid("identity")}
                 if provider == .qidian {
@@ -192,12 +221,17 @@ import ImageIO
                     guard let checked=c.indexChecked,reopened.origins?["author"]?.indexChecked==checked,
                           reopened.origins?["cover"]?.indexChecked==checked,reopened.details?.published.isEmpty==true else{throw BookError.conflict}
                 }
+                if let date=c.archiveDate {
+                    guard reopened.origins?["author"]?.archiveDate==date,
+                          reopened.origins?["cover"]?.archiveDate==date,
+                          reopened.details?.published.isEmpty==true else{throw BookError.conflict}
+                }
                 if let cover {
                     guard reopened.design?.coverImage==cover,output.resourcePaths.contains(where:{output.resourceData(at:$0)==cover})
                     else{throw BookError.invalid("cover not retained")}
                 }
                 if let path=ProcessInfo.processInfo.environment["BOOKCRAFT_CHECK_PRODUCTS"] {
-                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+(recorded ? "-cdn-":kind == .index ? "-index-":"-")+id+".epub")
+                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+(recorded ? "-cdn-":kind == .index ? "-index-":kind == .outside ? "-outside-":"-")+id+".epub")
                     try FileManager.default.copyItem(at:ready.url,to:dest)
                 }
                 print(label,id,"passed",c.values.keys.map(\.rawValue).sorted(),ready.publication.documentCount)

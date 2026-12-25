@@ -84,9 +84,13 @@ extension BookLookup {
 
     /// Keep direct site checks separate. A mismatched page ID or a conflicting
     /// title must not be silently converted into an index hit.
-    public func lookupWithIndex(_ link: URL, refresh: Bool = false) async throws -> BookCandidate {
+    public func lookupWithIndex(_ link: URL, refresh: Bool = false, includeArchive: Bool = false) async throws -> BookCandidate {
         let (provider,id) = try BookSource.resolve(link)
         let page = try provider.link(id)
+        try Task.checkCancellation()
+        if includeArchive, !refresh, let prior = archivedBooks[page], Date().timeIntervalSince(prior.fetched) < 900 {
+            return prior
+        }
         do {
             return try await lookup(page,refresh:refresh)
         } catch {
@@ -101,6 +105,9 @@ extension BookLookup {
                 if let book = index.candidate(for:page) {return book}
             } catch {
                 try Task.checkCancellation()
+            }
+            if includeArchive {
+                return try await archivedQimao(page,refresh:refresh)
             }
             throw original
         }

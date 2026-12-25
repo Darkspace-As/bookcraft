@@ -18,7 +18,7 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
         case .fanqie:"公开作品详情，按链接或作品 ID 查询"
         case .weRead:"按明确的作品链接或详情 ID 读取公开书目信息"
         case .douban:"读取公开版本条目，请核对 ISBN、译者和出版社"
-        case .qimao:"按链接或编号先查七猫，若遇网站验证会尝试书匠索引。也可以直接打开作品页。"
+        case .qimao:"输入作品链接或编号。优先查七猫，遇到网站验证时尝试书匠索引和已允许的公开存档。"
         case .qidian:"通过起点公开移动页查询，支持桌面或移动作品链接与作品 ID。"
         case .kindle:"仅保存美国站链接或 ASIN。未连接 Creators API。"
         }
@@ -92,6 +92,7 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
 public actor BookLookup {
     public static let shared=BookLookup()
     var lastIndex:QimaoIndex?
+    var archivedBooks=[URL:BookCandidate]()
     private var available=Date.distantPast
     private var searchCache=[URL:(Date,[BookCandidate])]()
     private var cache=[URL:BookCandidate]()
@@ -118,6 +119,7 @@ public actor BookLookup {
         return result
     }
     private func remember(_ result:BookCandidate){
+        archivedBooks[result.id]=nil
         if cache.count>=32,let old=cache.min(by:{$0.value.fetched<$1.value.fetched}){cache.removeValue(forKey:old.key)}
         cache[result.id]=result
     }
@@ -321,10 +323,7 @@ extension Bibliography {
     static func readQidian(_ html:String,id:String,fields:inout [BibliographicField:String])throws {
         let invalid=ConfigurationIssue("起点","无法核对移动页的作品编号和书目，请检查作品链接或稍后重试。")
         let page=try BookSource.qidian.link(id).absoluteString
-        guard let raw=group(#"<script\b[^>]*\btype\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>"#,html),
-              let json=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] else{throw invalid}
-        let books=(json["@graph"] as? [[String:Any]] ?? [json]).filter{$0["@type"] as? String=="Book"}
-        guard books.count==1,let book=books.first,
+        guard let book=editionRecord(html,provider:.qidian,id:id),
               let identity=book["identifier"] as? [String:Any],
               identity["propertyID"] as? String=="QIDIAN_BOOK_ID",identity["value"] as? String==id,
               let link=book["url"] as? String,BookSource.sameWork(link,page),
@@ -335,7 +334,7 @@ extension Bibliography {
         fields[.category]=book["genre"] as? String
         fields[.language]=book["inLanguage"] as? String
         fields[.synopsis]=(book["description"] as? String).map(plain)
-        fields[.cover]=book["image"] as? String
+        fields[.cover]=book["image"] as? String ?? (book["image"] as? [String:Any])?["url"] as? String
         // On a serial detail page datePublished describes its listing, not a print edition.
         fields[.listedDate]=novelDate(book["datePublished"] as? String)
         fields[.updated]=novelDate(book["dateModified"] as? String)
@@ -374,7 +373,7 @@ extension Bibliography {
         return BookCandidate(id:page,values:values,fetched:Date(),isCopied:true)
     }
 
-    private static func qimaoHeader(_ raw:String)throws->[BibliographicField:String] {
+    static func qimaoHeader(_ raw:String)throws->[BibliographicField:String] {
         let problem=ConfigurationIssue("七猫","请从书名开始复制，包含连载状态和“作者”一行，不需要复制正文。")
         let text=raw.split(whereSeparator:\.isNewline).map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}.joined(separator:"\n")
         guard let marker=text.range(of:#"作\s*者\s*[:：]"#,options:.regularExpression) else{throw problem}
@@ -437,7 +436,11 @@ extension Bibliography {
     private static func qimaoHero(_ html:String,id:String)->String?{
         let top=String(html.prefix(200_000))
         guard let marker=top.range(of:#"作\s*者\s*[:：]"#,options:.regularExpression) else{return nil}
-        let tags=top[..<marker.lowerBound].components(separatedBy:"<").filter{$0.hasPrefix("img ")}
+        return qimaoCoverInHeader(String(top[..<marker.lowerBound]),id:id)
+    }
+
+    static func qimaoCoverInHeader(_ header:String,id:String)->String? {
+        let tags=header.components(separatedBy:"<").filter{$0.hasPrefix("img ")}
         let urls=Set(tags.compactMap{tag in
             qimaoCover(group(#"\s(?:data-src|src)\s*=\s*["']([^"']*?/readerCover/[^"']+)["']"#,tag),id:id)
         })
@@ -457,6 +460,16 @@ extension Bibliography {
         }
         let canonical=try BookSource.qimao.link(id).absoluteString
         let links=["canonical","og:url","og:novel:read_url"].compactMap(meta)
+        // The site's server-rendered template has no canonical meta tag.
+        // Require its own work-specific links and matching visible header.
+        if html.contains("book-information") {
+            guard links.allSatisfy({BookSource.sameWork($0.hasPrefix("//") ? "https:"+$0:$0,canonical)}) else{throw unavailable}
+            let record=try qimaoWorkCard(html,id:id,hasCanonical:!links.isEmpty)
+            if let name=meta("og:novel:book_name"),name != record[.title]{throw unavailable}
+            if let author=meta("og:novel:author"),author != record[.author]{throw unavailable}
+            fields.merge(record,uniquingKeysWith:{old,_ in old})
+            return
+        }
         guard !links.isEmpty else{
             if html.localizedCaseInsensitiveContains("captcha") || html.contains("访问验证"){
                 throw ConfigurationIssue("七猫","网站需要在浏览器中验证。请打开七猫作品页，完成后再识别，或稍后重试。",verificationRequired:true)

@@ -165,3 +165,10 @@ macOS 15 两种架构排队且未分配运行器时，可用 `gh workflow run va
 - `bash Scripts/check-online.sh --expanded --covers --qimao-index` 下载公开 JSON 和真实图片，逐本检查补全、原图保留、保存重开与导出。设置 `EPUBCHECK_JAR` 时另验生成物。记录 3 本自动查询的实际来源。另行运行 `bash Scripts/check-online.sh --qimao --qimao-covers`，其中官网直查不接受索引结果，重放书目只验证图片和后续链路。
 - 可选的 `observe_qimao` 同时记录独立作品页和新进程中「查询书目」的实际结果。检查 UI 附件内两项 OBSERVATION 的内容。外站未返回候选、图片失败均须如实单列。自动化不操作验证页。
 - 复用 BookCandidate 与原有项目持久化。FieldOrigin.indexChecked 可选，旧记录缺省为空。索引由书匠维护，匹配在设备内完成，缓存 15 分钟，与作品页缓存隔离。主地址为开发分支的公开文件，传输失败或服务端 5xx 可读取固定版本镜像。解析错误不回落到旧数据，详情身份冲突不回落到索引。必要时可移除查询回退与索引入口，已写入的普通书目字段仍能使用。
+
+### 121 · 公开作品页与存档的边界
+
+- 官网与存档共用七猫作品页解析。对于没有 canonical 的服务端渲染页面，核对作品路径、标题栏书名和作者、可见资料块。图片限定在页面主图区域，缺图、歧义或来源不匹配时不猜测图片编号。正文、推荐作品和章节链接不参与取图。
+- 备选方案包括继续维护有限索引或让用户逐本复制。新增[Internet Archive 可用性查询](https://archive.org/help/wayback_api.php)解决索引以外的逐本匹配。只提交由编号重建的公开作品地址，核对返回的原页、状态和时间戳。只在已有快照可用时构造固定 HTTPS 请求，不提交建档任务，不处理挑战，不载入外部脚本或下载章节。请求沿用限时、取消、类型和无跳转策略。网页及 gzip 解压上限 2 MiB。存档结果独立缓存 15 分钟，关闭补查不会命中此缓存。
+- BookCandidate 与 FieldOrigin 新增可选 archiveDate。存档时间、取回时间和出版时间分别保留。旧记录缺省为空，关闭补查可恢复原查询方式，已保存的普通书目值照常使用。
+- `bash Scripts/check-online.sh --expanded --covers --qimao-index --qimao-outside` 增加索引外真实书目测试。期望值只用于断言，查询只接收作品链接。新样本拒绝命中固定索引或粘贴结果，核对返回身份、主图、来源重开及 EPUB 绑定。另跑 `--qimao --qimao-covers` 保留官网独立失败信号。模拟器三种网络观察分别查看 LIVE、INDEX、OUTSIDE 附件；接口不可用时不能把旅程测试通过计作联网成功。

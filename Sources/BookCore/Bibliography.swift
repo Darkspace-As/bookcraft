@@ -15,16 +15,18 @@ public enum BibliographicField:String,CaseIterable,Codable,Sendable {
 public struct FieldOrigin:Codable,Equatable,Sendable {
     public let source:String, fetched:Date, manual:Bool
     public let indexChecked:String?
-    init(source:String,fetched:Date,manual:Bool,indexChecked:String?=nil){
-        self.source=source;self.fetched=fetched;self.manual=manual;self.indexChecked=indexChecked
+    public let archiveDate:String?
+    init(source:String,fetched:Date,manual:Bool,indexChecked:String?=nil,archiveDate:String?=nil){
+        self.source=source;self.fetched=fetched;self.manual=manual;self.indexChecked=indexChecked;self.archiveDate=archiveDate
     }
 }
 public struct BookCandidate:Sendable,Identifiable {
     public let id:URL, values:[BibliographicField:String], fetched:Date
     public let isCopied:Bool
     public let indexChecked:String?
-    init(id:URL,values:[BibliographicField:String],fetched:Date,isCopied:Bool=false,indexChecked:String?=nil){
-        self.id=id;self.values=values;self.fetched=fetched;self.isCopied=isCopied;self.indexChecked=indexChecked
+    public let archiveDate:String?
+    init(id:URL,values:[BibliographicField:String],fetched:Date,isCopied:Bool=false,indexChecked:String?=nil,archiveDate:String?=nil){
+        self.id=id;self.values=values;self.fetched=fetched;self.isCopied=isCopied;self.indexChecked=indexChecked;self.archiveDate=archiveDate
     }
     public var name:String{values[.title] ?? values[.asin] ?? values[.platformID] ?? ""}
     public func conflicts(with draft:ProjectDraft)->[BibliographicField] {
@@ -135,7 +137,7 @@ extension ProjectStore {
                 if value==draft.metadata(field){continue}
                 info.apply(field,value)
             }
-            sources[field.rawValue]=FieldOrigin(source:candidate.id.absoluteString,fetched:candidate.fetched,manual:candidate.isCopied,indexChecked:candidate.indexChecked)
+            sources[field.rawValue]=FieldOrigin(source:candidate.id.absoluteString,fetched:candidate.fetched,manual:candidate.isCopied,indexChecked:candidate.indexChecked,archiveDate:candidate.archiveDate)
         }
         try info.validate()
         next.details=info;next.origins=sources;next.metadataRecognitionVersion=1

@@ -17,8 +17,21 @@ struct ZIP {
         data.withUnsafeBytes { UInt32(crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, uInt(data.count))) }
     }
     static func inflateRaw(_ data: Data, size: Int) throws -> Data {
+        try inflate(data, size: size, windowBits: -MAX_WBITS)
+    }
+    // Some archived HTML responses retain the original gzip envelope.
+    // Never allocate from the untrusted trailer before enforcing the cap.
+    static func inflateGzip(_ data: Data, limit: Int) throws -> Data {
+        guard data.count >= 18, data.count <= limit, data.starts(with: [0x1f, 0x8b, 8]) else {
+            throw BookError.invalid("gzip")
+        }
+        let size = data.suffix(4).reversed().reduce(0) { ($0 << 8) | Int($1) }
+        guard size <= limit else { throw BookError.limit("gzip") }
+        return try inflate(data, size: size, windowBits: MAX_WBITS + 16)
+    }
+    private static func inflate(_ data: Data, size: Int, windowBits: Int32) throws -> Data {
         var output = Data(count: max(1, size)); var stream = z_stream()
-        guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw BookError.invalid("inflate init") }
+        guard inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { throw BookError.invalid("inflate init") }
         defer { inflateEnd(&stream) }
         let status = data.withUnsafeBytes { src in
             output.withUnsafeMutableBytes { dst in

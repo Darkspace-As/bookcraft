@@ -236,13 +236,16 @@ struct BookLookupView:View{
     @State private var searchTitle=""
     @State private var searchAuthor=""
     @State private var choices=[BookCandidate]()
+    @AppStorage("qimaoArchiveLookup") private var includeArchive=true
     @State private var webWork:QimaoWork?
     @State private var copiedHeader=""
     @State private var coverFailure=false
 
     var body:some View{
         ScrollViewReader { proxy in
-            lookupList.onChange(of:proof != nil) {
+            lookupList.onChange(of:candidate?.id) {
+                if candidate?.archiveDate != nil {proxy.scrollTo("archive-info",anchor:.top)}
+            }.onChange(of:proof != nil) {
                 if proof != nil {proxy.scrollTo("book-lookup-filename",anchor:.center)}
             }
         }
@@ -275,12 +278,18 @@ struct BookLookupView:View{
                             selected=book.conflicts(with:draft).isEmpty ? book.missingFields(in:draft):[]
                         }
                     }label:{MenuRow("查找七猫书目索引","books.vertical")}
+                    Toggle("未收录时查询公开网页存档",isOn:$includeArchive)
+                        .onChange(of:includeArchive){clear()}
+                    if includeArchive {
+                        Text("必要时将七猫公开作品链接发给 Internet Archive。仅查询已有存档，不上传正文。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if source == .qidian || source == .qimao {
                     Button("仅核对链接与编号"){reference()}.disabled(query.isEmpty)
                 }
                 Button(source.identifierOnly ? "核对链接与编号":error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
-            }footer:{Text(source == .qimao ? "书匠索引从 GitHub 或其分发服务获取，按编号在本机匹配，仅收录部分作品。不会上传书稿。":"只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
+            }footer:{Text(source == .qimao ? "书匠索引从 GitHub 或其分发服务获取，按编号在本机匹配。":"只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
             .disabled(job != nil)
             .onChange(of:query){
                 copiedHeader=""
@@ -344,7 +353,14 @@ struct BookLookupView:View{
                 DisclosureGroup("字段来源"){
                     ForEach(BibliographicField.allCases,id:\.self){key in
                         if let origin=origins[key.rawValue]{
-                            VStack(alignment:.leading){Text(key.label);if let date=origin.indexChecked{Text("书匠索引 · 核对日期 "+date).font(.caption)};if origin.manual{Text("手动确认").font(.caption)};Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
+                            VStack(alignment:.leading){
+                                Text(key.label)
+                                if let date=origin.indexChecked{Text("书匠索引 · 核对日期 "+date).font(.caption)}
+                                if let date=origin.archiveDate{Text("Internet Archive · 存档日期 "+date).font(.caption)}
+                                if origin.manual{Text("手动确认").font(.caption)}
+                                Text(origin.source).font(.caption)
+                                Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -372,7 +388,14 @@ struct BookLookupView:View{
     @ViewBuilder func details(_ value:BookCandidate)->some View{
         let conflicts=value.conflicts(with:draft)
         Section(value.name){
-            if let date=value.indexChecked {
+            if let date=value.archiveDate {
+                Text("公开网页存档 · "+date)
+                    .font(.subheadline).accessibilityIdentifier("qimao-archive-result").id("archive-info")
+                Text("来自 Internet Archive。书目与封面可能有变化，不采用存档中的连载进度。")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Text(value.name+" · "+(value.values[.author] ?? ""))
+                Link("核对七猫原页",destination:value.id)
+            }else if let date=value.indexChecked {
                 Text("来自书匠索引 · 核对日期 "+date).font(.footnote).foregroundStyle(.secondary)
                     .accessibilityIdentifier("qimao-index-result")
                 Link("核对七猫原页",destination:value.id)
@@ -449,14 +472,17 @@ struct BookLookupView:View{
                 let url=try source.inputURL(query)
                 let item:BookCandidate
                 do{
-                    item=try await BookLookup.shared.lookupWithIndex(url,refresh:refresh)
+                    item=try await BookLookup.shared.lookupWithIndex(url,refresh:refresh,includeArchive:includeArchive)
                 }catch let issue as ConfigurationIssue where source == .qimao && issue.path == BookSource.qimao.title {
                     try Task.checkCancellation()
                     webWork=QimaoWork(id:url)
                     return
                 }
                 try Task.checkCancellation()
-                candidate=item;selected=item.suggested(for:draft)
+                candidate=item
+                if item.archiveDate != nil && item.conflicts(with:draft).isEmpty {
+                    selected=item.missingFields(in:draft)
+                }else{selected=item.suggested(for:draft)}
             }catch{show(error)}
         }
     }

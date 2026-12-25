@@ -108,6 +108,12 @@ extension BibliographyTests {
         <script type="application/ld+json">{"@graph":[{"@type":"Book","url":"\(mobile)","identifier":{"propertyID":"QIDIAN_BOOK_ID","value":"13579"},"name":"江上","author":{"name":"江南"},"genre":"历史","datePublished":"2019-02-03T16:20:01+08:00","dateModified":"2024-05-06T09:01:07+08:00","image":"https://bookcover.yuewen.com/qdbimg/99/13579/600","additionalProperty":[{"name":"连载状态","value":"完本"}]}]}</script>
         <script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"bookInfo":{"bookId":13579,"bookName":"江上","authorName":"江南","wordsCnt":2167},"authorInfo":{"wordsCnt":90107}}}}}</script>
         """
+        let unrelated="""
+        <script type="application/ld+json">{"@type":"WebSite"}</script>
+        """
+        let alternate=page.replacingOccurrences(of:#""image":"https://bookcover.yuewen.com/qdbimg/99/13579/600""#,with:#""image":{"url":"https://bookcover.yuewen.com/qdbimg/99/13579/600"}"#)
+        let nested=try Bibliography.parse(Data((unrelated+alternate).utf8),url:url)
+        XCTAssertEqual(nested.values[.cover],"https://bookcover.yuewen.com/qdbimg/99/13579/600")
         let c=try Bibliography.parse(Data(page.utf8),url:URL(string:mobile)!)
         XCTAssertEqual(c.id,url)
         XCTAssertEqual(c.values[.sourceURL],url.absoluteString)
@@ -280,6 +286,7 @@ extension BibliographyTests {
         let origin=try JSONDecoder().decode(FieldOrigin.self,from:old)
         XCTAssertTrue(origin.manual)
         XCTAssertNil(origin.indexChecked)
+        XCTAssertNil(origin.archiveDate)
     }
 
     func testEditionGraphCoverAndAmbiguity() throws {

@@ -156,21 +156,23 @@ final class Journeys: XCTestCase {
         // No interaction with verification or login UI, and no website screenshots.
         app.terminate()
         observePublicPage()
-        observeNetworkLookup()
+        observeNetworkLookup(id:"1809361",stem:"逍遥四公子 — 修果",outside:false)
+        observeNetworkLookup(id:"222767",stem:"离婚后她惊艳了世界 — 明婳",outside:true)
         #endif
     }
 
     #if OBSERVE_QIMAO
-    @MainActor private func observeNetworkLookup(){
+    @MainActor private func observeNetworkLookup(id:String,stem:String,outside:Bool){
         // Fresh process, real network, no injected header or response. Capture
         // the metadata screen only, before requesting any third-party artwork.
-        let app=launch(environment:["BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/"])
+        let app=launch(environment:["BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/"+id+"/"])
         var state="no candidate with a cover"
         defer{
-            let result="QIMAO_INDEX_OBSERVATION 1809361: "+state
+            let label=outside ? "QIMAO_OUTSIDE_OBSERVATION":"QIMAO_INDEX_OBSERVATION"
+            let result=label+" "+id+": "+state
             print(result)
             let note=XCTAttachment(string:result)
-            note.name="Automatic network lookup"
+            note.name="Automatic network lookup "+id
             note.lifetime = .keepAlways
             add(note)
             app.terminate()
@@ -179,21 +181,24 @@ final class Journeys: XCTestCase {
         tap("在线补全书目",in:app)
         tap("查询书目",in:app)
         let preview=app.buttons["连同封面预览"]
-        for _ in 0..<12 {
+        for _ in 0..<(outside ? 22:12) {
             if preview.waitForExistence(timeout:5){break}
             if app.navigationBars["七猫作品页"].exists {state="site verification still needed";return}
+            if app.buttons["重试查询"].exists {state="lookup unavailable";return}
             if !app.buttons["取消"].exists {app.swipeUp()}
         }
         guard preview.exists else{return}
         if !preview.isHittable {app.swipeUp()}
         let indexed=app.staticTexts["qimao-index-result"].exists
         let direct=app.staticTexts["已识别七猫书目和封面。勾选封面后可预览替换效果。"].exists
-        XCTAssertTrue(indexed || direct)
-        let path=indexed ? "index":"official"
+        let archived=app.staticTexts["qimao-archive-result"].exists
+        if outside {XCTAssertFalse(indexed)}
+        XCTAssertTrue(indexed || direct || archived)
+        let path=archived ? "archive":indexed ? "index":"official"
         state=path+" candidate, cover not verified"
-        capture("index-live",app)
+        capture(outside ? "outside-live":"index-live",app)
         tap("连同封面预览",in:app)
-        let filename=app.staticTexts["逍遥四公子 — 修果.epub"]
+        let filename=app.staticTexts[stem+".epub"]
         if !filename.waitForExistence(timeout:45){
             if app.buttons["保留现有封面，继续预览"].exists {state=path+" candidate, cover unavailable";return}
             app.swipeUp()
