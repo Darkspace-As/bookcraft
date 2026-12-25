@@ -153,3 +153,7 @@ macOS 15 两种架构排队且未分配运行器时，可用 `gh workflow run va
 使用 `bash Scripts/benchmark-preview.sh` 比较完整模板试排时间。脚本固定合成原创 TXT，再从同一 TXT 生成 EPUB。先核对文档数再比较同平台同优化级别三次中位数。
 
 需要独立检查封面网络可用性时运行 `bash Scripts/check-online.sh --covers`。另检查响应类型及文件签名，输出格式和字节数，失败独立记录。未保存或分享作品封面，也不代表已通过 UIKit 解码、图片替换或真机网络验证。
+
+### 117 书目复核
+
+手动运行 `bash Scripts/check-online.sh --expanded --covers --qimao`，需要能访问公开作品页的网络。设置 `EPUBCHECK_JAR` 后还会逐本检查临时 EPUB。默认每个已接入来源一本，`--expanded` 扩至四家各三本，`--covers` 增加下载与成品图片字节核对，`--qimao` 再实测三本七猫。任何一项失败都返回非零，其他样本继续检查。不要提交网页、带签名的图片链接或成品夹具。示例配置在 GitHub Raw 返回 503 时复查同一提交的 jsDelivr 文件，仍须与本地解析结果一致。模拟器旅程用原创 TXT 及预置页头测试用户确认，不能证明站点直连可用。

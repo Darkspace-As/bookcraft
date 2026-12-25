@@ -503,10 +503,18 @@ struct RootView:View {
         .task {
             await model.refresh();await model.queue.initialize()
             #if targetEnvironment(simulator)
-            if ProcessInfo.processInfo.arguments.contains("--test-illustrated-project"),path.isEmpty {
+            let sourcePage=ProcessInfo.processInfo.environment["BOOKCRAFT_TEST_BOOK_URL"]
+            if (ProcessInfo.processInfo.arguments.contains("--test-illustrated-project") || sourcePage != nil),path.isEmpty {
                 do {
-                    let file=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".epub")
-                    try BookShowcase.sample().write(to:file,options:.withoutOverwriting)
+                    let file:URL
+                    if let sourcePage {
+                        file=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".txt")
+                        let text="来源链接："+sourcePage+"\n第一章 试排\n山顶亮起一盏灯。"
+                        try Data(text.utf8).write(to:file,options:.withoutOverwriting)
+                    }else{
+                        file=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString+".epub")
+                        try BookShowcase.sample().write(to:file,options:.withoutOverwriting)
+                    }
                     defer{try? FileManager.default.removeItem(at:file)}
                     if let draft=await model.importFile(file){open(ProjectSummary(draft))}
                 }catch{model.error=UserFacingError.message(error)}

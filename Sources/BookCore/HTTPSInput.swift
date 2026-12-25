@@ -11,7 +11,7 @@ final class HTTPSInput:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     private var failure:Error?
     private init(limit:Int,types:Set<String>){self.limit=limit;self.types=types}
 
-    static func fetch(_ url:URL,limit:Int,types:Set<String>)async throws->Data {
+    static func fetch(_ url:URL,limit:Int,types:Set<String>,coverSource:URL?=nil)async throws->Data {
         guard url.scheme?.lowercased()=="https",url.user==nil,url.password==nil,
               !((url.host ?? "").isEmpty),url.port==nil || url.port==443,url.fragment==nil,
               url.absoluteString.utf8.count<4096 else{throw ConfigurationIssue("URL","请输入直接指向文件的 HTTPS 链接")}
@@ -23,7 +23,15 @@ final class HTTPSInput:NSObject,URLSessionDataDelegate,@unchecked Sendable {
         let queue=OperationQueue();queue.maxConcurrentOperationCount=1
         let session=URLSession(configuration:config,delegate:delegate,delegateQueue:queue)
         defer{session.finishTasksAndInvalidate()}
-        let task=session.dataTask(with:url)
+        var request=URLRequest(url:url)
+        // Only a validated, canonical Douban book is the referring page for its own CDN.
+        if let coverSource {
+            let (source,id)=try BookSource.resolve(coverSource)
+            guard source == .douban,coverSource == (try source.link(id)),
+                  source.permitsCover(url,id:id) else{throw ConfigurationIssue("封面","封面与书目来源不匹配")}
+            request.setValue(coverSource.absoluteString,forHTTPHeaderField:"Referer")
+        }
+        let task=session.dataTask(with:request)
         return try await withTaskCancellationHandler(operation:{
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation{ (c:CheckedContinuation<Data,Error>) in

@@ -395,7 +395,12 @@ enum BookMetadataRecognition{
             if old.title != f.title || old.author != f.author || old.details != f.details{recognized+=1}
         }
         // A single labeled synopsis is credible, but isolated dialogue-like labels are not.
-        if !frontMatter && recognized<2 && f.details.synopsis.isEmpty{return Found()}
+        if !frontMatter && recognized<2 && f.details.synopsis.isEmpty {
+            // One explicit, supported work URL is sufficient to prefill a query.
+            // Recognition alone never starts a network request.
+            guard let value=f.details.sourceURL,let url=URL(string:value),
+                  (try? BookSource.resolve(url)) != nil else{return Found()}
+        }
         return f
     }
 }

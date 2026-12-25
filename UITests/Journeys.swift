@@ -1,11 +1,12 @@
 import XCTest
 
 final class Journeys: XCTestCase {
-    @MainActor private func launch(_ style: String = "light", large: Bool = false) -> XCUIApplication {
+    @MainActor private func launch(_ style: String = "light", large: Bool = false, environment:[String:String]=[:]) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN","--test-"+style]
         if large { app.launchArguments.append("--test-large") }
+        app.launchEnvironment=environment
         app.launch()
         return app
     }
@@ -102,6 +103,33 @@ final class Journeys: XCTestCase {
         let share=app.descendants(matching:.any).matching(NSPredicate(format:"label CONTAINS '分享或存储成品'")).firstMatch
         XCTAssertTrue(share.waitForExistence(timeout:45))
         capture("local-export",app)
+    }
+
+    @MainActor func testCopiedBibliography() {
+        let app=launch(environment:[
+            "BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/",
+            "BOOKCRAFT_TEST_BOOK_HEADER":"逍遥四公子 9.3分\n完结 签约作品 历史 架空历史\n作者： 修果 主角： 宁宸\n635.11万字\n更新至 最新章节 2026-10-23 07:02:23"
+        ])
+        XCTAssertTrue(app.navigationBars["电子书编辑"].waitForExistence(timeout:45))
+        tap("在线补全书目",in:app)
+        XCTAssertTrue(app.navigationBars["在线补全书目"].waitForExistence(timeout:30))
+        capture("lookup",app)
+        tap("从七猫作品页复制书目",in:app)
+        XCTAssertTrue(app.navigationBars["复制七猫书目"].waitForExistence(timeout:25))
+        capture("lookup-copy",app)
+        tap("识别并核对书目",in:app)
+        XCTAssertTrue(app.navigationBars["在线补全书目"].waitForExistence(timeout:25))
+        tap("选择未填写字段",in:app)
+        capture("lookup-review",app)
+        tap("预览所选补全",in:app)
+        let filename=app.staticTexts["逍遥四公子 — 修果.epub"]
+        if !filename.waitForExistence(timeout:20){app.swipeUp()}
+        XCTAssertTrue(filename.waitForExistence(timeout:25))
+        if !filename.isHittable{app.swipeUp()}
+        capture("lookup-preview",app)
+        tap("确认应用到当前草稿",in:app)
+        tap("撤销本次补全",in:app)
+        XCTAssertFalse(filename.exists)
     }
 
     @MainActor func testConfiguration(){

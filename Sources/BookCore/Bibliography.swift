@@ -17,6 +17,10 @@ public struct FieldOrigin:Codable,Equatable,Sendable {
 }
 public struct BookCandidate:Sendable,Identifiable {
     public let id:URL, values:[BibliographicField:String], fetched:Date
+    public let isCopied:Bool
+    init(id:URL,values:[BibliographicField:String],fetched:Date,isCopied:Bool=false){
+        self.id=id;self.values=values;self.fetched=fetched;self.isCopied=isCopied
+    }
     public var name:String{values[.title] ?? values[.asin] ?? values[.platformID] ?? ""}
     public func conflicts(with draft:ProjectDraft)->[BibliographicField] {
         let identity:[BibliographicField]=[.title,.author,.translator,.isbn,.publisher,.published,.asin,.sourceURL,.platformID]
@@ -24,6 +28,7 @@ public struct BookCandidate:Sendable,Identifiable {
             let a=draft.metadata(field),b=values[field] ?? ""
             guard !a.isEmpty,!b.isEmpty else{return false}
             if field == .title && draft.isFilenameTitle{return false}
+            if field == .sourceURL && BookSource.sameWork(a,b) {return false}
             if field == .isbn {return Bibliography.isbn(a) != Bibliography.isbn(b)}
             if field == .published {
                 let x=Bibliography.precision(a) ?? a,y=Bibliography.precision(b) ?? b
@@ -32,14 +37,21 @@ public struct BookCandidate:Sendable,Identifiable {
             return a.caseInsensitiveCompare(b) != .orderedSame
         }
     }
+    public func missingFields(in draft:ProjectDraft)->Set<BibliographicField>{
+        Set(values.keys.filter{field in
+            field != .cover && !draft.locked(field) &&
+                (draft.metadata(field).isEmpty || (field == .title && draft.isFilenameTitle))
+        })
+    }
     public func suggested(for draft:ProjectDraft)->Set<BibliographicField>{
+        guard !isCopied else{return []}
         let matches=conflicts(with:draft).isEmpty
-        let exact=draft.metadata(.sourceURL)==id.absoluteString
+        let exact=draft.metadata(.sourceURL)==id.absoluteString || BookSource.sameWork(draft.metadata(.sourceURL),id.absoluteString)
         let isbn=values[.isbn].flatMap(Bibliography.isbn)
         let sameISBN=isbn != nil && isbn==Bibliography.isbn(draft.metadata(.isbn))
         let sameAuthor=values[.author]==draft.author && !draft.author.isEmpty && values[.title]==draft.title
         guard matches,(exact || sameISBN || sameAuthor) else{return []}
-        return Set(values.keys.filter{$0 != .cover && draft.metadata($0).isEmpty && !draft.locked($0)})
+        return missingFields(in:draft)
     }
 }
 
@@ -118,7 +130,7 @@ extension ProjectStore {
                 if value==draft.metadata(field){continue}
                 info.apply(field,value)
             }
-            sources[field.rawValue]=FieldOrigin(source:candidate.id.absoluteString,fetched:candidate.fetched,manual:false)
+            sources[field.rawValue]=FieldOrigin(source:candidate.id.absoluteString,fetched:candidate.fetched,manual:candidate.isCopied)
         }
         try info.validate()
         next.details=info;next.origins=sources;next.metadataRecognitionVersion=1

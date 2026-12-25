@@ -92,3 +92,110 @@ extension BibliographyTests {
         XCTAssertNil(other.values[.isbn])
     }
 }
+
+extension BibliographyTests {
+    func testQidianCanonicalIdentityAndSeparateDates()throws {
+        let source=BookSource.qidian
+        let mobile="https://m.qidian.com/book/13579/"
+        let url=try source.link("13579")
+        XCTAssertEqual(try source.inputURL(mobile+"?share=1"),url)
+        XCTAssertEqual(try source.detailURL("13579").absoluteString,mobile)
+        XCTAssertFalse(BookSource.sameWork(mobile,"https://m.qidian.com/book/135780/"))
+        XCTAssertThrowsError(try source.inputURL("https://m.qidian.com/book/a/13579/"))
+        XCTAssertThrowsError(try source.inputURL("https://m.qidian.com.evil.example/book/13579/"))
+        XCTAssertThrowsError(try source.inputURL("https://m.qidian.com/book/13579/chapter/"))
+        let page="""
+        <script type="application/ld+json">{"@graph":[{"@type":"Book","url":"\(mobile)","identifier":{"propertyID":"QIDIAN_BOOK_ID","value":"13579"},"name":"江上","author":{"name":"江南"},"genre":"历史","datePublished":"2019-02-03T16:20:01+08:00","dateModified":"2024-05-06T09:01:07+08:00","image":"https://bookcover.yuewen.com/qdbimg/99/13579/600","additionalProperty":[{"name":"连载状态","value":"完本"}]}]}</script>
+        <script id="vite-plugin-ssr_pageContext" type="application/json">{"pageContext":{"pageProps":{"pageData":{"bookInfo":{"bookId":13579,"bookName":"江上","authorName":"江南","wordsCnt":2167},"authorInfo":{"wordsCnt":90107}}}}}</script>
+        """
+        let c=try Bibliography.parse(Data(page.utf8),url:URL(string:mobile)!)
+        XCTAssertEqual(c.id,url)
+        XCTAssertEqual(c.values[.sourceURL],url.absoluteString)
+        XCTAssertEqual(c.values[.sourceWords],"2167")
+        XCTAssertEqual(c.values[.listedDate],"2019-02-03")
+        XCTAssertEqual(c.values[.updated],"2024-05-06")
+        XCTAssertNil(c.values[.published])
+        XCTAssertEqual(c.values[.serialStatus],"完本")
+        XCTAssertNotNil(c.values[.cover])
+        for change in [("bookId\":13579","bookId\":12345"),("value\":\"13579","value\":\"13578"),("/book/13579","/book/13570")] {
+            XCTAssertThrowsError(try Bibliography.parse(Data(page.replacingOccurrences(of:change.0,with:change.1).utf8),url:url))
+        }
+        let root=try PreviewArchiveLease(prefix:"qidian-")
+        let store=ProjectStore(root:root.directory)
+        let file=root.directory.appendingPathComponent("测试.txt")
+        try Data(("来源链接："+mobile+"?share=1\n正文").utf8).write(to:file)
+        let d=try store.importFile(file)
+        XCTAssertTrue(c.conflicts(with:d).isEmpty)
+        XCTAssertTrue(c.suggested(for:d).contains(.author))
+        XCTAssertFalse(c.suggested(for:d).contains(.cover))
+        let next=try store.supplement(d,candidate:c,fields:c.suggested(for:d))
+        XCTAssertEqual(next.title,"江上")
+        XCTAssertEqual(next.author,"江南")
+        XCTAssertNil(next.details?.isbn)
+        XCTAssertTrue(next.details?.published.isEmpty==true)
+        let proof=try store.proof(Edition.paper.template(layout:.qidian),book:next)
+        XCTAssertTrue(try proof.publication.chapter(2).text.contains("2019-02-03"))
+    }
+
+    func testQimaoVerificationAndCopiedSelection()throws {
+        let source=BookSource.qimao
+        let url=try source.link("12345")
+        XCTAssertThrowsError(try Bibliography.parse(Data("<html><title>验证</title>captcha</html>".utf8),url:url)) {
+            XCTAssertTrue(($0 as? ConfigurationIssue)?.reason.contains("浏览器")==true)
+        }
+        let pasted="春江\n9.1分\n完结 签约作品 历史 架空历史\n作者： 青山 主角： 阿水\n63.11万字 100次阅读\n更新至 末章 2024-03-04 07:08:09"
+        let c=try Bibliography.qimaoSelection(pasted,for:url)
+        XCTAssertTrue(c.isCopied)
+        XCTAssertEqual(c.name,"春江")
+        XCTAssertEqual(c.values[.author],"青山")
+        XCTAssertEqual(c.values[.sourceWords],"63.11万字")
+        XCTAssertEqual(c.values[.updated],"2024-03-04")
+        XCTAssertNil(c.values[.published])
+        XCTAssertEqual(c.values[.category],"架空历史")
+        XCTAssertThrowsError(try Bibliography.qimaoSelection(pasted+"\nhttps://www.qimao.com/shuku/999/",for:url))
+        XCTAssertThrowsError(try Bibliography.qimaoSelection(pasted,for:BookSource.qidian.link("12345")))
+        XCTAssertThrowsError(try Bibliography.qimaoSelection("验证页\n作者：山水",for:url))
+        XCTAssertThrowsError(try Bibliography.qimaoSelection(String(repeating:"书",count:22000),for:url))
+
+        let html="""
+        <head><link href="\(url.absoluteString)" rel="canonical"/></head>
+        <body><h1>春江</h1><span>9.1分</span><div>完结 签约作品 历史 架空历史</div>
+        <p>作者：<a>青山</a> 主角：阿水</p><div>63.11万字</div></body>
+        """
+        let online=try Bibliography.parse(Data(html.utf8),url:url)
+        XCTAssertFalse(online.isCopied)
+        XCTAssertEqual(online.name,c.name)
+        XCTAssertEqual(online.values[.author],c.values[.author])
+        XCTAssertThrowsError(try Bibliography.parse(Data(html.utf8),url:source.link("11111")))
+        XCTAssertNil(try source.reference("12345").values[.title])
+
+        let root=try PreviewArchiveLease(prefix:"qimao-")
+        let file=root.directory.appendingPathComponent(UUID().uuidString+".txt")
+        let bytes=Data(("来源链接："+url.absoluteString+"\n第一章 试排\n山顶亮起一盏灯。").utf8)
+        try bytes.write(to:file)
+        let store=ProjectStore(root:root.directory),d=try store.importFile(file)
+        XCTAssertEqual(d.details?.sourceURL,url.absoluteString)
+        XCTAssertTrue(c.suggested(for:d).isEmpty)
+        let fields=c.missingFields(in:d)
+        var next=try store.supplement(d,candidate:c,fields:fields)
+        next.useAuthorFilename=true
+        let proof=try store.proof(nil,book:next)
+        XCTAssertEqual(proof.draft.outputStem,"春江 — 青山")
+        let ready=try store.prepareEPUB(proof.draft)
+        let saved=try store.savePrepared(ready,for:next)
+        XCTAssertTrue(try store.read(saved.id).locked(.author))
+        XCTAssertEqual(try BookEngine.load(ready.url).author,"青山")
+        XCTAssertEqual(try Data(contentsOf:file),bytes)
+    }
+
+    func testCoverHostIsBoundToSourceAndEdition()throws {
+        let image=URL(string:"https://img3.doubanio.com/view/subject/l/public/s123.jpg")!
+        XCTAssertTrue(BookSource.douban.permitsCover(image,id:"123"))
+        XCTAssertFalse(BookSource.qidian.permitsCover(image,id:"123"))
+        for raw in ["https://img3.doubanio.com.example.org/view/subject/l/public/s123.jpg","https://img3.doubanio.com/other/123.jpg","https://user@img3.doubanio.com/view/subject/l/public/s123.jpg","http://img3.doubanio.com/view/subject/l/public/s123.jpg"] {
+            XCTAssertFalse(BookSource.douban.permitsCover(URL(string:raw)!,id:"123"))
+        }
+        XCTAssertFalse(BookSource.qidian.permitsCover(URL(string:"https://bookcover.yuewen.com/qdbimg/1/999/600")!,id:"123"))
+        XCTAssertTrue(BookSource.weRead.permitsCover(URL(string:"https://cdn.weread.qq.com/weread/cover/abc.jpg")!,id:"a123456"))
+    }
+}

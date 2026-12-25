@@ -236,6 +236,8 @@ struct BookLookupView:View{
     @State private var searchTitle=""
     @State private var searchAuthor=""
     @State private var choices=[BookCandidate]()
+    @State private var copiedHeader=""
+    @State private var coverFailure=false
 
     var body:some View{
         List{
@@ -243,10 +245,21 @@ struct BookLookupView:View{
                 Picker("来源",selection:$source){ForEach(BookSource.allCases,id:\.self){Text($0.title).tag($0)}}
                 Text(source.status).font(.caption).foregroundStyle(.secondary)
                 TextField("作品详情链接或 ID",text:$query).textInputAutocapitalization(.never).autocorrectionDisabled()
+                if source == .qimao {
+                    NavigationLink {
+                        QimaoSelectionView(input:query,header:$copiedHeader){item in
+                            clear();candidate=item
+                        }
+                    }label:{MenuRow("从七猫作品页复制书目","doc.on.clipboard")}
+                    .disabled(query.isEmpty)
+                }
+                if source == .qidian || source == .qimao {
+                    Button("仅核对链接与编号"){reference()}.disabled(query.isEmpty)
+                }
                 Button(source.identifierOnly ? "核对链接与编号":error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
             }footer:{Text("只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
             .disabled(job != nil)
-            .onChange(of:query){clear()}.onChange(of:source){clear()}
+            .onChange(of:query){clear();copiedHeader=""}.onChange(of:source){clear();copiedHeader=""}
             Section{
                 DisclosureGroup("出版物检索 · Open Library"){
                     TextField("优先使用 ISBN",text:$isbn).textInputAutocapitalization(.never)
@@ -258,7 +271,7 @@ struct BookLookupView:View{
                     Text("查询只发送 ISBN 或书名和作者。作品可能有多个版本，请逐一核对。").font(.caption)
                     ForEach(choices){item in
                         Button{
-                            candidate=item;selected=item.suggested(for:draft);proof=nil
+                            candidate=item;selected=item.suggested(for:draft);proof=nil;coverFailure=false;error=""
                         }label:{
                             VStack(alignment:.leading){
                                 Text(item.name)
@@ -270,9 +283,21 @@ struct BookLookupView:View{
             }.disabled(job != nil).onChange(of:isbn){clear()}.onChange(of:searchTitle){clear()}.onChange(of:searchAuthor){clear()}
             if job != nil {ProgressView("正在处理");Button("取消"){job?.cancel();job=nil}}
             if !error.isEmpty{Text(error).foregroundStyle(.secondary)}
-            if let candidate {details(candidate)}
+            if let candidate {
+                if coverFailure {
+                    Button("保留现有封面，继续预览"){
+                        selected.remove(.cover)
+                        prepare(candidate)
+                    }.disabled(job != nil || selected.subtracting([.cover]).isEmpty)
+                }
+                details(candidate)
+            }
             if let proof,let snapshot {
                 Section("确认补全"){
+                    if selected.contains(.cover),let bytes=proof.draft.design?.coverImage,let cover=UIImage(data:bytes){
+                        Image(uiImage:cover).resizable().scaledToFit().frame(maxHeight:200)
+                            .accessibilityLabel("准备使用的新封面")
+                    }
                     Text(proof.draft.outputStem+".epub")
                     NavigationLink("浏览扉页与成品"){OutputPreview(publication:proof.publication,draft:proof.draft)}
                     Button("确认应用到当前草稿"){
@@ -293,7 +318,7 @@ struct BookLookupView:View{
                 DisclosureGroup("字段来源"){
                     ForEach(BibliographicField.allCases,id:\.self){key in
                         if let origin=origins[key.rawValue]{
-                            VStack(alignment:.leading){Text(key.label);Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
+                            VStack(alignment:.leading){Text(key.label);if origin.manual{Text("手动确认").font(.caption)};Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
                         }
                     }
                 }
@@ -312,17 +337,25 @@ struct BookLookupView:View{
     @ViewBuilder func details(_ value:BookCandidate)->some View{
         let conflicts=value.conflicts(with:draft)
         Section(value.name){
+            if value.isCopied {
+                Text("来自你复制的七猫书目。请核对作品链接与书名，确认的字段将作为手填资料保留。").font(.footnote)
+                Text(value.id.absoluteString).font(.caption).foregroundStyle(.secondary)
+            }
             if !conflicts.isEmpty{
                 Text("以下字段不一致，已阻止合并。请核对版本或更换链接。")
                 ForEach(conflicts,id:\.self){k in Text("\(k.label)　\(draft.metadata(k)) → \(value.values[k] ?? "")")}
             }else{
-                Button("选择缺失字段"){
-                    selected=Set(value.values.keys.filter{!draft.locked($0) && draft.metadata($0).isEmpty && $0 != .cover});proof=nil
+                if value.values[.title] != nil && draft.title == (draft.filename as NSString).deletingPathExtension && !draft.locked(.title) {
+                    Text("当前书名取自文件名，可在下方核对是否换成作品名。").font(.footnote)
+                }
+                Button(value.isCopied ? "选择未填写字段":"选择缺失字段"){
+                    selected=value.missingFields(in:draft);proof=nil;coverFailure=false
                 }
                 ForEach(BibliographicField.allCases,id:\.self){k in
                     if let incoming=value.values[k],incoming != draft.metadata(k) {
                         Toggle(isOn:Binding(get:{selected.contains(k)},set:{on in
                             if on{selected.insert(k)}else{selected.remove(k)};proof=nil
+                            if k == .cover {coverFailure=false;error=""}
                         })){
                             VStack(alignment:.leading,spacing:4){
                                 Text(k.label+(draft.locked(k) ? " · 已手填":""))
@@ -350,19 +383,18 @@ struct BookLookupView:View{
             }catch{show(error)}
         }
     }
-    func clear(){choices=[];candidate=nil;proof=nil;error="";selected=[]}
+    func clear(){choices=[];candidate=nil;proof=nil;error="";selected=[];coverFailure=false}
+    func reference(){
+        clear()
+        do{candidate=try source.reference(query)}catch{show(error)}
+    }
     func lookup(){
         let refresh = !error.isEmpty
         clear()
         job=Task{
             defer{if !Task.isCancelled{job=nil}}
             do {
-                let raw=query.trimmingCharacters(in:.whitespacesAndNewlines)
-                let url:URL
-                if let input=URL(string:raw),input.scheme != nil {url=input}
-                else{url=try source.link(raw)}
-                let actual=try BookSource.resolve(url).0
-                guard actual==source else{error="请选择与链接一致的来源（"+actual.title+"）。";return}
+                let url=try source.inputURL(query)
                 let item=try await BookLookup.shared.lookup(url,refresh:refresh)
                 try Task.checkCancellation()
                 candidate=item;selected=item.suggested(for:draft)
@@ -371,12 +403,24 @@ struct BookLookupView:View{
     }
     func prepare(_ item:BookCandidate){
         let base=draft,fields=selected,store=model.store,fileName=useAuthor
-        error="";proof=nil
+        error="";proof=nil;coverFailure=false
         job=Task{
             defer{if !Task.isCancelled{job=nil}}
             do{
                 var bytes:Data?
-                if fields.contains(.cover){bytes=try CoverImageImport.normalized(await BookLookup.shared.cover(item))}
+                if fields.contains(.cover) {
+                    do {
+                        let data=try await BookLookup.shared.cover(item)
+                        bytes=try CoverImageImport.normalized(data)
+                    } catch {
+                        guard !Task.isCancelled else{return}
+                        coverFailure=true
+                        self.error="封面暂时无法读取。可以重试，或保留现有封面并补全其他资料。"
+                        model.log("书目封面获取或解码失败")
+                        return
+                    }
+                }
+                try Task.checkCancellation()
                 let cover=bytes
                 var next=try await Task.detached{try store.supplement(base,candidate:item,fields:fields,cover:cover)}.value
                 try Task.checkCancellation()
@@ -405,6 +449,56 @@ struct BookLookupView:View{
     func show(_ failure:Error){
         if !Task.isCancelled {
             error=(failure as? ConfigurationIssue)?.errorDescription ?? (failure is URLError ? "无法连接该来源，请稍后重试。":UserFacingError.message(failure))
+        }
+    }
+}
+
+private struct QimaoSelectionView:View {
+    let input:String
+    @Binding var header:String
+    let accept:(BookCandidate)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var message=""
+
+    var body:some View {
+        Form {
+            if let url=try? BookSource.qimao.inputURL(input) {
+                Section {
+                    Link(destination:url) {
+                        SettingsRow(name:"打开七猫作品页",image:"safari",external:true)
+                    }
+                    Text(url.absoluteString).font(.footnote).foregroundStyle(.secondary)
+                } footer: {
+                    Text("在浏览器中查看作品，按网站提示操作。复制从书名到作者、字数及更新时间的资料，不需要正文。")
+                }
+                Section {
+                    TextEditor(text:$header)
+                        .frame(minHeight:180)
+                        .accessibilityLabel("从作品页复制的书目")
+                        .onChange(of:header){message=""}
+                    Button("识别并核对书目") {
+                        do {
+                            let item=try Bibliography.qimaoSelection(header,for:url)
+                            accept(item)
+                            dismiss()
+                        } catch {
+                            message=(error as? ConfigurationIssue)?.errorDescription ?? "暂时无法识别，请检查粘贴的内容。"
+                        }
+                    }.disabled(header.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    if !message.isEmpty {Text(message).foregroundStyle(.secondary)}
+                } header: {Text("在这里粘贴")} footer: {
+                    Text("粘贴内容仅在本机识别，不会自动应用。返回后请核对书名、作者和链接。")
+                }
+            } else {
+                Text("请返回填写七猫作品详情链接或作品编号。")
+            }
+        }.bookPage("复制七猫书目")
+        .onAppear {
+            #if targetEnvironment(simulator)
+            if header.isEmpty,let fixture=ProcessInfo.processInfo.environment["BOOKCRAFT_TEST_BOOK_HEADER"] {
+                header=fixture
+            }
+            #endif
         }
     }
 }

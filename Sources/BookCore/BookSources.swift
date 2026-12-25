@@ -18,11 +18,53 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
         case .fanqie:"公开作品详情，按链接或作品 ID 查询"
         case .weRead:"按明确的作品链接或详情 ID 读取公开书目信息"
         case .douban:"读取公开版本条目，请核对 ISBN、译者和出版社"
-        case .qimao,.qidian:"当前仅识别链接和 ID。未取得可验证的公开详情。"
+        case .qimao:"查询公开作品详情。遇到网站验证时，可在浏览器打开作品页并复制书目。"
+        case .qidian:"通过起点公开移动页查询，支持桌面或移动作品链接与作品 ID。"
         case .kindle:"仅保存美国站链接或 ASIN。未连接 Creators API。"
         }
     }
-    public var identifierOnly:Bool {self == .kindle || self == .qidian || self == .qimao}
+    public var identifierOnly:Bool {self == .kindle}
+
+    public func reference(_ text:String)throws->BookCandidate {
+        let url=try inputURL(text)
+        let (_,id)=try Self.resolve(url)
+        let field:BibliographicField=self == .kindle ? .asin:.platformID
+        return BookCandidate(id:url,values:[field:id,.sourceURL:url.absoluteString,.sourceName:title],fetched:Date())
+    }
+
+    func detailURL(_ id:String)throws->URL {
+        let canonical=try link(id)
+        if self == .qidian,let mobile=URL(string:"https://m.qidian.com/book/"+id+"/") {return mobile}
+        return canonical
+    }
+    public func inputURL(_ text:String)throws->URL {
+        let raw=text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let input=URL(string:raw),input.scheme != nil else{return try link(raw)}
+        let (actual,id)=try Self.resolve(input)
+        guard self==actual else{throw ConfigurationIssue("来源","请选择与链接一致的来源（"+actual.title+"）。")}
+        return try link(id)
+    }
+    public static func sameWork(_ left:String,_ right:String)->Bool {
+        guard let a=URL(string:left),let b=URL(string:right),
+              let x=try? resolve(a),let y=try? resolve(b) else{return false}
+        return x.0==y.0 && x.1==y.1
+    }
+    func permitsCover(_ url:URL,id:String)->Bool {
+        guard url.scheme=="https",url.user==nil,url.password==nil,url.port==nil,
+              url.fragment==nil,let host=url.host?.lowercased(),url.absoluteString.utf8.count<4096 else{return false}
+        switch self {
+        case .douban:
+            return host.range(of:#"^img[0-9]*\.doubanio\.com$"#,options:.regularExpression) != nil &&
+                url.path.range(of:#"^/view/subject/[lsm]/public/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$"#,options:.regularExpression) != nil
+        case .qidian:
+            let parts=url.pathComponents
+            return host=="bookcover.yuewen.com" && parts.count==5 && parts[1]=="qdbimg" && parts[3]==id
+        case .qimao:return host=="cdn.qimao.com"
+        case .fanqie:return host.hasSuffix(".byteimg.com") || host.hasSuffix(".fqnovelpic.com")
+        case .weRead:return host.hasSuffix(".image.myqcloud.com") || host=="cdn.weread.qq.com"
+        case .kindle:return false
+        }
+    }
     public func link(_ identifier:String)throws->URL {
         let pattern=self == .weRead ? "^[A-Za-z0-9]{6,64}$":self == .kindle ? "^[A-Z0-9]{10}$":"^[0-9]{1,24}$"
         let suffix=[Self.qimao,.douban,.qidian].contains(self) ? "/":""
@@ -32,9 +74,13 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
     }
     public static func resolve(_ url:URL)throws->(BookSource,String){
         guard url.scheme=="https",url.port==nil,url.user==nil,url.password==nil else{throw ConfigurationIssue("链接","请使用作品详情页 HTTPS 链接")}
-        for item in allCases where url.absoluteString.hasPrefix(item.prefix) {
-            let path=url.pathComponents
-            guard let id=path.last,let direct=try? item.link(id),direct.pathComponents==path else{continue}
+        for item in allCases {
+            let mobile=(item == .qidian || item == .qimao) && url.absoluteString.hasPrefix(item.prefix.replacingOccurrences(of:"//www.",with:"//m."))
+            guard url.absoluteString.hasPrefix(item.prefix) || mobile else{continue}
+            guard let id=url.pathComponents.last,let direct=try? item.link(id),
+                  let parts=URLComponents(url:url,resolvingAgainstBaseURL:false) else{continue}
+            let path="/"+direct.pathComponents.dropFirst().joined(separator:"/")
+            guard parts.percentEncodedPath==path || parts.percentEncodedPath==path+"/" else{continue}
             return (item,id)
         }
         throw ConfigurationIssue("链接","当前不支持这个地址，请检查来源与详情页链接")
@@ -53,10 +99,9 @@ public actor BookLookup {
         try Task.checkCancellation()
         if !refresh,let hit=cache[url],Date().timeIntervalSince(hit.fetched)<900{return hit}
         if source.identifierOnly {
-            let k:BibliographicField=source == .kindle ? .asin:.platformID
-            return BookCandidate(id:url,values:[k:id,.sourceURL:url.absoluteString,.sourceName:source.title],fetched:Date())
+            return try source.reference(id)
         }
-        let bytes=try await HTTPSInput.fetch(url,limit:4*1024*1024,types:["text/html","application/xhtml+xml"])
+        let bytes=try await HTTPSInput.fetch(source.detailURL(id),limit:4*1024*1024,types:["text/html","application/xhtml+xml"])
         try Task.checkCancellation()
         let result=try Bibliography.parse(bytes,url:url)
         if cache.count>=32,let old=cache.min(by:{$0.value.fetched<$1.value.fetched}){cache.removeValue(forKey:old.key)}
@@ -64,9 +109,19 @@ public actor BookLookup {
         return result
     }
     public func cover(_ candidate:BookCandidate)async throws->Data{
-        guard let raw=candidate.values[.cover],let url=URL(string:raw),let host=url.host,
-              [".byteimg.com",".fqnovelpic.com",".doubanio.com",".image.myqcloud.com"].contains(where:{host.hasSuffix($0)}) else {throw ConfigurationIssue("封面","此来源暂无可用的封面直链")}
-        return try await HTTPSInput.fetch(url,limit:6*1024*1024,types:["image/png","image/jpeg","image/webp"])
+        try Task.checkCancellation()
+        let (provider,id)=try BookSource.resolve(candidate.id)
+        guard let raw=candidate.values[.cover],let url=URL(string:raw),provider.permitsCover(url,id:id) else{
+            throw ConfigurationIssue("封面","此来源暂无可用的封面直链")
+        }
+        let data=try await HTTPSInput.fetch(url,limit:6*1024*1024,types:["image/png","image/jpeg","image/webp"],
+                                            coverSource:provider == .douban ? candidate.id:nil)
+        try Task.checkCancellation()
+        let webp=data.count>12 && data.starts(with:"RIFF".utf8) && data.dropFirst(8).starts(with:"WEBP".utf8)
+        guard webp || PreviewRenderer.dimensions(data) != nil else{
+            throw ConfigurationIssue("封面","取回的不是可识别的图片，请取消封面后继续")
+        }
+        return data
     }
 }
 
@@ -81,9 +136,12 @@ extension Bibliography {
         let (provider,id)=try BookSource.resolve(url)
         let invalid=ConfigurationIssue(provider.title,"未取得可核对的作品资料。请检查链接，稍后重试。")
         guard bytes.count<=4*1024*1024,let s=String(data:bytes,encoding:.utf8) else{throw invalid}
-        var fields:[BibliographicField:String]=[.platformID:id,.sourceURL:url.absoluteString,.sourceName:provider.title]
+        let canonicalURL=try provider.link(id)
+        var fields:[BibliographicField:String]=[.platformID:id,.sourceURL:canonicalURL.absoluteString,.sourceName:provider.title]
         switch provider {
-        case .qidian,.qimao,.kindle:throw invalid
+        case .kindle:throw invalid
+        case .qidian:try readQidian(s,id:id,fields:&fields)
+        case .qimao:try readQimao(s,id:id,fields:&fields)
         case .douban,.weRead:
             guard let raw=group(#"<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>"#,s),
                   let json=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
@@ -115,9 +173,13 @@ extension Bibliography {
                 fields[.category]=labels.first
             }
         }
+        if let raw=fields[.cover] {
+            let address=raw.hasPrefix("//") ? "https:"+raw:raw
+            fields[.cover]=URL(string:address).flatMap{provider.permitsCover($0,id:id) ? $0.absoluteString:nil}
+        }
         fields=fields.filter{!$0.value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty && $0.value.utf8.count<=65536}
         guard fields[.title] != nil,fields[.author] != nil else{throw invalid}
-        return BookCandidate(id:url,values:fields,fetched:Date())
+        return BookCandidate(id:canonicalURL,values:fields,fetched:Date())
     }
 }
 
@@ -188,5 +250,137 @@ extension BookLookup {
         if searchCache.count>=12{searchCache.removeAll()}
         searchCache[url]=(Date(),list)
         return list
+    }
+}
+
+extension Bibliography {
+    // Treat structured data as JSON. Never run scripts or request chapter URLs.
+    private static func novelDate(_ raw:String?) -> String? {
+        guard let raw else{return nil}
+        return group(#"^([0-9]{4}-[0-9]{2}-[0-9]{2})(?:T|\s|$)"#,raw).flatMap(precision)
+    }
+
+    static func readQidian(_ html:String,id:String,fields:inout [BibliographicField:String])throws {
+        let invalid=ConfigurationIssue("起点","无法核对移动页的作品编号和书目，请检查作品链接或稍后重试。")
+        let page=try BookSource.qidian.link(id).absoluteString
+        guard let raw=group(#"<script\b[^>]*\btype\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script>"#,html),
+              let json=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any] else{throw invalid}
+        let books=(json["@graph"] as? [[String:Any]] ?? [json]).filter{$0["@type"] as? String=="Book"}
+        guard books.count==1,let book=books.first,
+              let identity=book["identifier"] as? [String:Any],
+              identity["propertyID"] as? String=="QIDIAN_BOOK_ID",identity["value"] as? String==id,
+              let link=book["url"] as? String,BookSource.sameWork(link,page),
+              let title=book["name"] as? String,let author=(book["author"] as? [String:Any])?["name"] as? String else{throw invalid}
+        if let same=book["sameAs"] as? String,!BookSource.sameWork(same,page){throw invalid}
+        fields[.title]=title
+        fields[.author]=author
+        fields[.category]=book["genre"] as? String
+        fields[.language]=book["inLanguage"] as? String
+        fields[.synopsis]=(book["description"] as? String).map(plain)
+        fields[.cover]=book["image"] as? String
+        // On a serial detail page datePublished describes its listing, not a print edition.
+        fields[.listedDate]=novelDate(book["datePublished"] as? String)
+        fields[.updated]=novelDate(book["dateModified"] as? String)
+        let properties=book["additionalProperty"] as? [[String:Any]] ?? []
+        fields[.serialStatus]=properties.first{$0["name"] as? String=="连载状态"}?["value"] as? String
+
+        if let raw=group(#"<script\b[^>]*\bid=["']vite-plugin-ssr_pageContext["'][^>]*>(.*?)</script>"#,html),
+           let root=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
+           let context=root["pageContext"] as? [String:Any],let props=context["pageProps"] as? [String:Any],
+           let data=props["pageData"] as? [String:Any],let info=data["bookInfo"] as? [String:Any] {
+            let pageID=info["bookId"] as? String ?? (info["bookId"] as? NSNumber)?.stringValue
+            guard pageID==id,info["bookName"] as? String==title,info["authorName"] as? String==author else{throw invalid}
+            if let words=info["wordsCnt"] as? Int,words>0{fields[.sourceWords]=String(words)}
+            let labels=[info["chanName"],info["subCateName"]].compactMap{$0 as? String}
+            fields[.tags]=labels.joined(separator:"、")
+        }
+    }
+}
+
+extension Bibliography {
+    /// Parse a selection made by the reader. It is not a verified response or a cache entry.
+    public static func qimaoSelection(_ text:String,for link:URL)throws->BookCandidate{
+        let (source,id)=try BookSource.resolve(link)
+        guard source == .qimao,text.utf8.count<=65536 else{throw ConfigurationIssue("七猫","请只复制作品页顶部的书目信息，最多 64 KB。")}
+        let page=try source.link(id)
+        let links=try NSRegularExpression(pattern:#"(?i)(?:www|m)\.qimao\.com/shuku/([0-9]+)"#)
+        for hit in links.matches(in:text,range:NSRange(text.startIndex...,in:text)){
+            guard let r=Range(hit.range(at:1),in:text),text[r]==id else{
+                throw ConfigurationIssue("作品编号","复制的书目中含有其他作品链接，请重新核对。")
+            }
+        }
+        var values=try qimaoHeader(text)
+        values[.sourceURL]=page.absoluteString
+        values[.sourceName]=source.title
+        values[.platformID]=id
+        return BookCandidate(id:page,values:values,fetched:Date(),isCopied:true)
+    }
+
+    private static func qimaoHeader(_ raw:String)throws->[BibliographicField:String] {
+        let problem=ConfigurationIssue("七猫","请从书名开始复制，包含连载状态和“作者”一行，不需要复制正文。")
+        let text=raw.split(whereSeparator:\.isNewline).map{$0.trimmingCharacters(in:.whitespaces)}.filter{!$0.isEmpty}.joined(separator:"\n")
+        guard let marker=text.range(of:#"作\s*者\s*[:：]"#,options:.regularExpression) else{throw problem}
+        let first=String(text[..<marker.lowerBound]).trimmingCharacters(in:.whitespacesAndNewlines)
+        let rest=String(text[marker.upperBound...]).trimmingCharacters(in:.whitespacesAndNewlines)
+        guard let state=first.range(of:#"(?:连载中|已完结|完结|连载)(?=\s|签约|$)"#,options:.regularExpression),
+              let author=group(#"^([^\s：:，,<>]{1,64}?)(?=\s|主角[:：]|$)"#,rest) else{throw problem}
+        let head=String(first[..<state.lowerBound]).trimmingCharacters(in:.whitespacesAndNewlines)
+            .replacingOccurrences(of:#"\s*\d{1,2}(?:\.\d+)?\s*分$"#,with:"",options:.regularExpression)
+        guard let name=head.split(separator:"\n").last?.trimmingCharacters(in:.whitespaces),
+              !name.isEmpty,name.count<=128,!name.contains("://"),!name.contains("<"),!name.contains(">"),
+              !author.contains("://") else{throw problem}
+        var result:[BibliographicField:String]=[.title:name,.author:author,.serialStatus:String(first[state])]
+        let labels=first[state.upperBound...].split(whereSeparator:\.isWhitespace).map(String.init)
+            .filter{!["签约作品","签约","未签约","VIP"].contains($0)}
+        if !labels.isEmpty,labels.count<=3,labels.allSatisfy({$0.count<=15 && $0.allSatisfy(\.isLetter)}) {
+            result[.category]=labels.last
+            result[.tags]=labels.joined(separator:"、")
+        }
+        let stats=String(rest.prefix(650))
+        result[.sourceWords]=group(#"(?:^|\s)([0-9]{1,10}(?:\.[0-9]+)?\s*万?字)(?:\s|$)"#,stats)
+        result[.updated]=group(#"更新至.{0,180}?(\d{4}-\d{2}-\d{2})(?:\s|$)"#,stats).flatMap(precision)
+        return result
+    }
+
+    static func readQimao(_ html:String,id:String,fields:inout [BibliographicField:String])throws {
+        let unavailable=ConfigurationIssue("七猫","未能核对作品详情，可打开七猫作品页，复制书目到本机识别。")
+        let head=String(html.prefix(65536)).components(separatedBy:"</head>").first ?? ""
+        let tags=head.components(separatedBy:"<").filter{$0.hasPrefix("meta ") || $0.hasPrefix("link ")}
+        func meta(_ key:String)->String? {
+            for tag in tags {
+                let name=group(#"(?:property|name|rel)\s*=\s*["']([^"']+)["']"#,tag)
+                if name==key,let raw=group(#"(?:content|href)\s*=\s*["']([^"']+)["']"#,tag){return plain(raw)}
+            }
+            return nil
+        }
+        let canonical=try BookSource.qimao.link(id).absoluteString
+        let links=["canonical","og:url","og:novel:read_url"].compactMap(meta)
+        guard !links.isEmpty else{
+            if html.localizedCaseInsensitiveContains("captcha") || html.contains("访问验证"){
+                throw ConfigurationIssue("七猫","网站需要在浏览器中验证。请打开七猫作品页，完成后复制书目，或稍后重试。")
+            }
+            throw unavailable
+        }
+        guard links.allSatisfy({BookSource.sameWork($0.hasPrefix("//") ? "https:"+$0:$0,canonical)}) else{throw unavailable}
+        let body=String(html.prefix(200_000))
+            .replacingOccurrences(of:#"(?is)<(?:head|script|style)\b[^>]*>.*?</(?:head|script|style)>"#,with:"",options:.regularExpression)
+            .replacingOccurrences(of:#"(?i)</(?:h1|h2|div|p|li|section)>|<br\s*/?>"#,with:"\n",options:.regularExpression)
+            .replacingOccurrences(of:"<[^>]{1,4096}>",with:" ",options:.regularExpression)
+            .replacingOccurrences(of:"&nbsp;",with:" ").replacingOccurrences(of:"&amp;",with:"&")
+        let visible=try? qimaoHeader(body)
+        let title=meta("og:novel:book_name") ?? visible?[.title]
+        let writer=meta("og:novel:author") ?? visible?[.author]
+        guard let title,let writer,!title.isEmpty,!writer.isEmpty else{throw unavailable}
+        if let visible {
+            guard visible[.title]==title,visible[.author]==writer else{throw unavailable}
+            fields.merge(visible,uniquingKeysWith:{old,_ in old})
+        }
+        fields[.title]=title
+        fields[.author]=writer
+        fields[.category]=meta("og:novel:category") ?? fields[.category]
+        fields[.serialStatus]=meta("og:novel:status") ?? fields[.serialStatus]
+        fields[.updated]=novelDate(meta("og:novel:update_time")) ?? fields[.updated]
+        fields[.synopsis]=meta("og:description")
+        fields[.cover]=meta("og:image")
     }
 }
