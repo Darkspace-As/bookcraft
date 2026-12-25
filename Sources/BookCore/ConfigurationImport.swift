@@ -3,7 +3,12 @@ import CoreFoundation
 
 public struct ConfigurationIssue: Error, LocalizedError, Sendable {
     public let path:String, reason:String
-    init(_ path:String,_ reason:String){self.path=path;self.reason=reason}
+    let verificationRequired:Bool
+    let httpStatus:Int?
+    init(_ path:String,_ reason:String,verificationRequired:Bool=false,httpStatus:Int?=nil){
+        self.path=path;self.reason=reason
+        self.verificationRequired=verificationRequired;self.httpStatus=httpStatus
+    }
     public var errorDescription:String?{"\(path) · \(reason)"}
 }
 

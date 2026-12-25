@@ -18,7 +18,7 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
         case .fanqie:"公开作品详情，按链接或作品 ID 查询"
         case .weRead:"按明确的作品链接或详情 ID 读取公开书目信息"
         case .douban:"读取公开版本条目，请核对 ISBN、译者和出版社"
-        case .qimao:"按链接或编号查询。若需验证，将打开七猫作品页，显示书目后自动识别。"
+        case .qimao:"按链接或编号先查七猫，若遇网站验证会尝试书匠索引。也可以直接打开作品页。"
         case .qidian:"通过起点公开移动页查询，支持桌面或移动作品链接与作品 ID。"
         case .kindle:"仅保存美国站链接或 ASIN。未连接 Creators API。"
         }
@@ -91,6 +91,7 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
 
 public actor BookLookup {
     public static let shared=BookLookup()
+    var lastIndex:QimaoIndex?
     private var available=Date.distantPast
     private var searchCache=[URL:(Date,[BookCandidate])]()
     private var cache=[URL:BookCandidate]()
@@ -166,16 +167,19 @@ extension Bibliography {
         case .qidian:try readQidian(s,id:id,fields:&fields)
         case .qimao:try readQimao(s,id:id,fields:&fields)
         case .douban,.weRead:
-            guard let raw=group(#"<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>"#,s),
-                  let json=try? JSONSerialization.jsonObject(with:Data(raw.utf8)) as? [String:Any],
-                  json["@type"] as? String=="Book",let direct=json["url"] as? String,let canonical=URL(string:direct),
-                  let identity=try? BookSource.resolve(canonical),identity.0==provider,identity.1==id else{throw invalid}
+            guard let json=editionRecord(s,provider:provider,id:id) else{throw invalid}
             fields[.title]=json["name"] as? String
             let writers=json["author"] as? [[String:Any]] ?? [json["author"] as? [String:Any] ?? [:]]
             fields[.author]=writers.compactMap{$0["name"] as? String}.joined(separator:"、")
             fields[.isbn]=(json["isbn"] as? String).flatMap(isbn)
-            fields[.cover]=group(#"property="og:image"\s+content="([^"]+)""#,s).map(plain)
-            fields[.synopsis]=group(#"property="og:description"\s+content="([^"]+)""#,s).map(plain)
+            let image=json["image"] as? String ?? (json["image"] as? [String:Any])?["url"] as? String
+            for raw in [openGraph("image",in:s),image].compactMap({$0}) {
+                if let url=URL(string:raw.hasPrefix("//") ? "https:"+raw:raw),provider.permitsCover(url,id:id) {
+                    fields[.cover]=url.absoluteString
+                    break
+                }
+            }
+            fields[.synopsis]=openGraph("description",in:s)
             readEdition(s,provider:provider,fields:&fields)
         case .fanqie:
             guard let raw=group(#"window\.__INITIAL_STATE__\s*=\s*(\{.*?\})\s*;"#,s),
@@ -215,6 +219,37 @@ extension Bibliography {
             .replacingOccurrences(of:"&gt;",with:">").replacingOccurrences(of:#"\s+"#,with:" ",options:.regularExpression)
             .trimmingCharacters(in:.whitespacesAndNewlines)
     }
+    // The first JSON-LD script may describe the website, not the work.
+    // Never mix global edition fields with an ambiguous list of books.
+    private static func editionRecord(_ html:String,provider:BookSource,id:String)->[String:Any]? {
+        let pattern = #"<script\b[^>]*\stype\s*=\s*["']application/ld\+json["'][^>]*>(.*?)</script\s*>"#
+        guard let regex=try? NSRegularExpression(pattern:pattern,options:[.caseInsensitive,.dotMatchesLineSeparators]) else{return nil}
+        let scripts=regex.matches(in:html,range:NSRange(html.startIndex...,in:html))
+        guard scripts.count<=32 else{return nil}
+        var result:[String:Any]?
+        for script in scripts {
+            guard let range=Range(script.range(at:1),in:html),
+                  let json=try? JSONSerialization.jsonObject(with:Data(html[range].utf8)) else{continue}
+            let rows=json as? [[String:Any]] ?? [json as? [String:Any] ?? [:]]
+            for row in rows {
+                let graph=row["@graph"] as? [[String:Any]] ?? []
+                for record in [row]+graph where record["@type"] as? String=="Book" {
+                    guard result==nil,let direct=record["url"] as? String,let canonical=URL(string:direct),
+                          let identity=try? BookSource.resolve(canonical),identity.0==provider,identity.1==id else{return nil}
+                    result=record
+                }
+            }
+        }
+        return result
+    }
+
+    private static func openGraph(_ key:String,in html:String)->String? {
+        let head=String(html.prefix(262144)).components(separatedBy:"</head>").first ?? ""
+        let pattern = #"<meta\b[^>]*\sproperty\s*=\s*["']og:"# + key + #"["'][^>]*>"#
+        guard let tag=group("("+pattern+")",head) else{return nil}
+        return (group(#"\scontent\s*=\s*"([^"]+)""#,tag) ?? group(#"\scontent\s*=\s*'([^']+)'"#,tag)).map(plain)
+    }
+
     static func readEdition(_ html:String,provider:BookSource,fields:inout [BibliographicField:String]){
         func value(_ label:String)->String?{
             let pattern=provider == .weRead
@@ -424,7 +459,7 @@ extension Bibliography {
         let links=["canonical","og:url","og:novel:read_url"].compactMap(meta)
         guard !links.isEmpty else{
             if html.localizedCaseInsensitiveContains("captcha") || html.contains("访问验证"){
-                throw ConfigurationIssue("七猫","网站需要在浏览器中验证。请打开七猫作品页，完成后复制书目，或稍后重试。")
+                throw ConfigurationIssue("七猫","网站需要在浏览器中验证。请打开七猫作品页，完成后再识别，或稍后重试。",verificationRequired:true)
             }
             throw unavailable
         }

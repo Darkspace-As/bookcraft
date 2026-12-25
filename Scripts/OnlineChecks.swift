@@ -30,7 +30,15 @@ import ImageIO
         (.fanqie,"7062515643416841252","我在精神病院打卡签到","大橘晚成"),
         (.weRead,"7c632ef05a49197c62b53f0","沧浪之水","阎真"),
         (.douban,"4913064","活着","余华"),
-        (.qidian,"1013562540","第一序列","会说话的肘子")
+        (.qidian,"1013562540","第一序列","会说话的肘子"),
+        (.weRead,"8b832b5071979d0b8b86c0d","你当像鸟飞往你的山","[美]塔拉·韦斯特弗"),
+        (.weRead,"3a2326105cb8723a270783d","送你一颗子弹（微信读书特别版）","刘瑜"),
+        (.douban,"1082154","活着","余华"),
+        (.douban,"1858513","月亮和六便士","[英] 毛姆"),
+        (.qidian,"1639199","吞噬星空","我吃西红柿"),
+        (.qidian,"1018027842","万族之劫","老鹰吃小鸡"),
+        (.fanqie,"7523877140610173976","斩神：我是三九音域代理人","木羽毛"),
+        (.fanqie,"7131546654393502720","异兽迷城","一口吧唧")
     ]
     static let cats:[(BookSource,String,String,String)]=[
         (.qimao,"1809361","逍遥四公子","修果"),
@@ -82,15 +90,47 @@ import ImageIO
         try source.write(to:file)
         let args=CommandLine.arguments
         let links=(args.contains("--expanded") ? works:Array(works.prefix(4))) + (args.contains("--qimao") ? cats:[])
-        let trials=links.map{($0,false)}+(args.contains("--qimao-covers") ? cats.map{($0,true)}:[])
-        for ((provider,id,title,author),recorded) in trials {
-            let label=provider.title+(recorded ? " (recorded header, live CDN)":"")
+        enum PathKind {case direct,recorded,index}
+        var trials=links.map{($0,PathKind.direct)}
+        if args.contains("--qimao-covers"){trials += cats.map{($0,.recorded)}}
+        let indexClient=BookLookup()
+        var indexBooks=[URL:BookCandidate]()
+        if args.contains("--qimao-index"){
+            do{
+                let online=try await indexClient.qimaoBooks()
+                let local=try Data(contentsOf:URL(fileURLWithPath:"Catalog/qimao-v1.json"))
+                guard let json=try JSONSerialization.jsonObject(with:local) as? [String:Any],
+                      let expected=json["items"] as? [[String:String]],online.count==expected.count,!online.isEmpty else{throw BookError.conflict}
+                for item in expected {
+                    guard let id=item["id"],let title=item["title"],let author=item["author"],
+                          let url=URL(string:item["url"] ?? ""),let book=online.first(where:{$0.id==url}),
+                          book.values[.cover]==item["cover"],book.indexChecked==item["checked"],
+                          book.values[.category]==item["category"] else{throw BookError.conflict}
+                    indexBooks[url]=book
+                    trials.append(((.qimao,id,title,author),.index))
+                }
+            }catch{failures+=1;print("BookCraft index failed",message(error))}
+        }
+        var editions=[String:ProjectDraft]()
+        for ((provider,id,title,author),kind) in trials {
+            let recorded=kind == .recorded
+            let label=provider.title+(recorded ? " (recorded header, live CDN)":kind == .index ? " (online index)":"")
             do{
                 try await Task.sleep(for:.seconds(1))
                 let link=try provider.link(id)
                 let client=BookLookup()
                 let c:BookCandidate
-                if recorded {
+                if kind == .index {
+                    guard let hit=indexBooks[link] else{throw BookError.conflict}
+                    c=hit
+                    if cats.contains(where:{$0.1==id}){
+                        let automatic=try await indexClient.lookupWithIndex(link)
+                        guard automatic.id==link,automatic.name==title,automatic.values[.author]==author,
+                              automatic.values[.cover] != nil,
+                              automatic.indexChecked == nil || automatic.values[.cover]==hit.values[.cover] else{throw BookError.conflict}
+                        print("Automatic",id,automatic.indexChecked == nil ? "official":"index",automatic.id==link)
+                    }
+                }else if recorded {
                     guard let (header,path)=headers[id] else{throw BookError.conflict}
                     let fields=["location":link.absoluteString,"header":header,"title":title+"免费阅读",
                                 "image":"https://cdn.qimao.com/bookimg/zww/upload/readerCover/"+path]
@@ -98,15 +138,15 @@ import ImageIO
                 }else{
                     c=try await client.lookup(link)
                 }
-                let cached=try await client.lookup(link)
-                guard c.fetched==cached.fetched,c.name==title,c.values[.platformID]==id,
+                let cached=try await (kind == .index ? indexClient.qimaoBooks().first(where:{$0.id==link}):client.lookup(link))
+                guard c.fetched==cached?.fetched,c.name==title,c.values[.platformID]==id,
                       author.isEmpty || c.values[.author]==author else{throw BookError.invalid("identity")}
                 if provider == .qidian {
                     guard c.values[.updated] != nil,c.values[.listedDate] != nil,c.values[.published]==nil,
                           c.values[.sourceWords] != nil else{throw BookError.invalid("dates or count")}
                 }
                 var cover:Data?
-                if recorded || args.contains("--covers") {
+                if kind != .direct || args.contains("--covers") {
                     do{
                         let bytes=try await BookLookup.shared.cover(c)
                         guard FrontPageRenderer.acceptsImage(bytes) else{throw BookError.invalid("cover requires conversion")}
@@ -122,6 +162,20 @@ import ImageIO
                 d.plan=TextPlan()
                 let selected=Set(c.values.keys.filter{$0 != .cover || cover != nil})
                 var next=try store.supplement(d,candidate:c,fields:selected,cover:cover)
+                if provider == .douban || provider == .fanqie {
+                    let key=provider.rawValue+title
+                    if let previous=editions[key] {
+                        let mismatch:BibliographicField=provider == .douban ? .isbn:.author
+                        guard c.conflicts(with:previous).contains(mismatch),c.suggested(for:previous).isEmpty else{throw BookError.conflict}
+                        do {
+                            _=try store.supplement(previous,candidate:c,fields:[.author])
+                            throw BookError.conflict
+                        }catch let issue as ConfigurationIssue where issue.path=="版本" {
+                            print("Refused conflicting",provider.title,id,mismatch.rawValue)
+                        }
+                    }
+                    editions[key]=next
+                }
                 next.useAuthorFilename=true
                 let layout=SourceLayout(rawValue:provider.rawValue)
                 let proof=try store.proof(Edition.paper.template(layout:layout),book:next)
@@ -134,12 +188,16 @@ import ImageIO
                 guard try Data(contentsOf:file)==source,output.title==c.name,reopened.origins?["author"]?.source==link.absoluteString,
                       output.author==c.values[.author],ready.url.lastPathComponent==next.outputStem+".epub",
                       ready.report.missing.isEmpty else{throw BookError.conflict}
+                if kind == .index {
+                    guard let checked=c.indexChecked,reopened.origins?["author"]?.indexChecked==checked,
+                          reopened.origins?["cover"]?.indexChecked==checked,reopened.details?.published.isEmpty==true else{throw BookError.conflict}
+                }
                 if let cover {
                     guard reopened.design?.coverImage==cover,output.resourcePaths.contains(where:{output.resourceData(at:$0)==cover})
                     else{throw BookError.invalid("cover not retained")}
                 }
                 if let path=ProcessInfo.processInfo.environment["BOOKCRAFT_CHECK_PRODUCTS"] {
-                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+(recorded ? "-cdn-":"-")+id+".epub")
+                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+(recorded ? "-cdn-":kind == .index ? "-index-":"-")+id+".epub")
                     try FileManager.default.copyItem(at:ready.url,to:dest)
                 }
                 print(label,id,"passed",c.values.keys.map(\.rawValue).sorted(),ready.publication.documentCount)

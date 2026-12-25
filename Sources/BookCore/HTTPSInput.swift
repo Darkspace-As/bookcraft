@@ -52,7 +52,7 @@ final class HTTPSInput:NSObject,URLSessionDataDelegate,@unchecked Sendable {
     }
     func urlSession(_ session:URLSession,dataTask:URLSessionDataTask,didReceive response:URLResponse,completionHandler:@escaping @Sendable (URLSession.ResponseDisposition)->Void){
         if let http=response as? HTTPURLResponse,http.statusCode != 200 {
-            failure=failure ?? ConfigurationIssue("URL","来源暂不可用（\(http.statusCode)）")
+            failure=failure ?? ConfigurationIssue("URL","来源暂不可用（\(http.statusCode)）",httpStatus:http.statusCode)
         }else if !types.contains(response.mimeType?.lowercased() ?? "") {
             failure=ConfigurationIssue("URL","返回的文件类型不匹配")
         }else if response.expectedContentLength>limit {failure=ConfigurationIssue("URL","文件超过读取上限")}

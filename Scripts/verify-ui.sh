@@ -51,7 +51,8 @@ fi
 # A negative site observation is a genuine result. A missing observation
 # means the simulator never ran the requested check.
 if [[ "$status" == 0 && "${BOOKCRAFT_OBSERVE_QIMAO:-false}" == true ]]; then
-  if ! grep -r -a -q 'QIMAO_LIVE_OBSERVATION 1809361:' "$out/screens"; then
+  if ! grep -r -a -q 'QIMAO_LIVE_OBSERVATION 1809361:' "$out/screens" ||
+     ! grep -r -a -q 'QIMAO_INDEX_OBSERVATION 1809361:' "$out/screens"; then
     echo 'Missing simulator observation for the requested public work.' >&2
     exit 1
   fi

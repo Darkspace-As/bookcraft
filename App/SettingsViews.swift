@@ -214,7 +214,7 @@ struct PermissionsSettings: View {
             NavigationLink { UsageGuideView() } label: { SettingsRow(name: "使用说明", image: "book") }
             explanation("文件访问说明", "folder", "使用系统文件选择器读取所选文件，并复制到本地工作区。默认保留原文件。")
             explanation("资源说明", "textformat", "请使用有权嵌入和分享的字体与图片。字体需支持对应文字，缺字时阅读器可能改用备用字体。")
-            explanation("隐私说明", "hand.raised", "书稿、模板、任务和日志保存在本机。主动查询书目时发送作品编号、ISBN 或书名与作者。导入链接或获取封面时会连接相应网站，不上传正文。分享时请先核对内容。")
+            explanation("隐私说明", "hand.raised", "书稿、模板、任务和日志保存在本机。主动查询书目时发送作品编号、ISBN 或书名与作者。七猫查询在网站受限时会从 GitHub 或 jsDelivr 获取书匠公开索引，在本机匹配作品。导入链接或获取封面时会连接相应网站，不上传正文。分享时请先核对内容。")
         }.bookPage("权限与说明")
     }
     private func explanation(_ name: String, _ icon: String, _ text: String) -> some View {

@@ -250,3 +250,54 @@ extension BibliographyTests {
         XCTAssertTrue(BookSource.weRead.permitsCover(URL(string:"https://cdn.weread.qq.com/weread/cover/abc.jpg")!,id:"a123456"))
     }
 }
+
+extension BibliographyTests {
+    func testIndexRequiresUniqueCanonicalWorksAndPreservesProvenance() throws {
+        let page=try BookSource.qimao.link("631")
+        let row=["id":"631","url":page.absoluteString,"title":"树上的信","author":"北海","category":"文学",
+                 "checked":"2026-12-24","cover":"https://cdn.qimao.com/bookimg/zww/upload/readerCover/1/42.jpg?time=150"]
+        func index(_ entries:[[String:String]],version:Int=1)throws->QimaoIndex {
+            try QimaoIndex(JSONSerialization.data(withJSONObject:["version":version,"items":entries]))
+        }
+        let list=try index([row])
+        let book=try XCTUnwrap(list.candidate(for:page))
+        XCTAssertEqual(book.indexChecked,"2026-12-24")
+        XCTAssertNil(book.values[.updated])
+        XCTAssertNil(book.values[.published])
+        XCTAssertEqual(book.values[.cover],row["cover"])
+        XCTAssertNil(list.candidate(for:try BookSource.qimao.link("632")))
+        XCTAssertNil(list.candidate(for:try BookSource.qidian.link("631")))
+        XCTAssertThrowsError(try index([row,row]))
+        XCTAssertThrowsError(try index([row],version:2))
+        for (key,value) in [("id","52"),("url","https://www.qimao.com/shuku/630/"),("checked","2025-02-29"),
+                            ("author",""),("cover","https://example.org/bookimg/zww/upload/readerCover/1/42.jpg"),
+                            ("cover",row["cover"]!+"&url=other")] {
+            var bad=row
+            bad[key]=value
+            XCTAssertThrowsError(try index([bad]),key)
+        }
+        let old=Data(#"{"source":"local","manual":true,"fetched":123}"#.utf8)
+        let origin=try JSONDecoder().decode(FieldOrigin.self,from:old)
+        XCTAssertTrue(origin.manual)
+        XCTAssertNil(origin.indexChecked)
+    }
+
+    func testEditionGraphCoverAndAmbiguity() throws {
+        let link=try BookSource.douban.link("12687")
+        let cover="https://img9.doubanio.com/view/subject/l/public/s135.jpg"
+        let record = """
+        <script type = 'application/ld+json'>[{"@graph":[{"@type":"Book","url":"\(link)",
+        "name":"青岸","author":{"name":"青羽"},"image":{"url":"\(cover)"}}]}]</script>
+        """
+        let html = """
+        <meta content="小镇的风 &amp; 雨" property='og:description'>
+        <meta property="og:image" content="https://example.org/bad.jpg">
+        <script type="application/ld+json">{"@type":"WebSite"}</script>
+        """ + record
+        let item=try Bibliography.parse(Data(html.utf8),url:link)
+        XCTAssertEqual(item.values[.cover],cover)
+        XCTAssertEqual(item.values[.synopsis],"小镇的风 & 雨")
+        XCTAssertThrowsError(try Bibliography.parse(Data((html+record.replacingOccurrences(of:"12687",with:"12345")).utf8),url:link))
+        XCTAssertThrowsError(try Bibliography.parse(Data((html+record.replacingOccurrences(of:"青羽",with:"白鹤")).utf8),url:link))
+    }
+}

@@ -241,6 +241,13 @@ struct BookLookupView:View{
     @State private var coverFailure=false
 
     var body:some View{
+        ScrollViewReader { proxy in
+            lookupList.onChange(of:proof != nil) {
+                if proof != nil {proxy.scrollTo("book-lookup-filename",anchor:.center)}
+            }
+        }
+    }
+    private var lookupList:some View{
         List{
             Section{
                 Picker("来源",selection:$source){ForEach(BookSource.allCases,id:\.self){Text($0.title).tag($0)}}
@@ -260,14 +267,25 @@ struct BookLookupView:View{
                         }
                     }label:{MenuRow("从七猫作品页复制书目","doc.on.clipboard")}
                     .disabled(query.isEmpty)
+                    NavigationLink {
+                        QimaoIndexView {book in
+                            clear()
+                            query=book.id.absoluteString
+                            candidate=book
+                            selected=book.conflicts(with:draft).isEmpty ? book.missingFields(in:draft):[]
+                        }
+                    }label:{MenuRow("查找七猫书目索引","books.vertical")}
                 }
                 if source == .qidian || source == .qimao {
                     Button("仅核对链接与编号"){reference()}.disabled(query.isEmpty)
                 }
                 Button(source.identifierOnly ? "核对链接与编号":error.isEmpty ? "查询书目":"重试查询"){lookup()}.disabled(query.isEmpty)
-            }footer:{Text("只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
+            }footer:{Text(source == .qimao ? "书匠索引从 GitHub 或其分发服务获取，按编号在本机匹配，仅收录部分作品。不会上传书稿。":"只向所选来源发送查询，不上传正文。查询失败仍可在书籍资料中手动填写。")}
             .disabled(job != nil)
-            .onChange(of:query){clear();copiedHeader=""}.onChange(of:source){clear();copiedHeader=""}
+            .onChange(of:query){
+                copiedHeader=""
+                if candidate?.indexChecked == nil || candidate?.id.absoluteString != query {clear()}
+            }.onChange(of:source){clear();copiedHeader=""}
             Section{
                 DisclosureGroup("出版物检索 · Open Library"){
                     TextField("优先使用 ISBN",text:$isbn).textInputAutocapitalization(.never)
@@ -304,9 +322,9 @@ struct BookLookupView:View{
                 Section("确认补全"){
                     if selected.contains(.cover),let bytes=proof.draft.design?.coverImage,let cover=UIImage(data:bytes){
                         Image(uiImage:cover).resizable().scaledToFit().frame(maxHeight:200)
-                            .accessibilityLabel("准备使用的新封面")
+                            .accessibilityLabel("准备使用的新封面").accessibilityIdentifier("book-lookup-cover")
                     }
-                    Text(proof.draft.outputStem+".epub")
+                    Text(proof.draft.outputStem+".epub").id("book-lookup-filename")
                     NavigationLink("浏览扉页与成品"){OutputPreview(publication:proof.publication,draft:proof.draft)}
                     Button("确认应用到当前草稿"){
                         guard draft.matches(snapshot) else{error="草稿发生变化，请重新预览。";self.proof=nil;return}
@@ -326,7 +344,7 @@ struct BookLookupView:View{
                 DisclosureGroup("字段来源"){
                     ForEach(BibliographicField.allCases,id:\.self){key in
                         if let origin=origins[key.rawValue]{
-                            VStack(alignment:.leading){Text(key.label);if origin.manual{Text("手动确认").font(.caption)};Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
+                            VStack(alignment:.leading){Text(key.label);if let date=origin.indexChecked{Text("书匠索引 · 核对日期 "+date).font(.caption)};if origin.manual{Text("手动确认").font(.caption)};Text(origin.source).font(.caption);Text(origin.fetched.formatted()).font(.caption).foregroundStyle(.secondary)}
                         }
                     }
                 }
@@ -354,7 +372,11 @@ struct BookLookupView:View{
     @ViewBuilder func details(_ value:BookCandidate)->some View{
         let conflicts=value.conflicts(with:draft)
         Section(value.name){
-            if !value.isCopied,value.values[.title] != nil,value.values[.sourceName]==BookSource.qimao.title {
+            if let date=value.indexChecked {
+                Text("来自书匠索引 · 核对日期 "+date).font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("qimao-index-result")
+                Link("核对七猫原页",destination:value.id)
+            }else if !value.isCopied,value.values[.title] != nil,value.values[.sourceName]==BookSource.qimao.title {
                 Text(value.values[.cover] == nil ? "已识别七猫书目，本页未找到可核对的封面。" : "已识别七猫书目和封面。勾选封面后可预览替换效果。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
@@ -368,6 +390,15 @@ struct BookLookupView:View{
             }else{
                 if value.values[.title] != nil && draft.title == (draft.filename as NSString).deletingPathExtension && !draft.locked(.title) {
                     Text("当前书名取自文件名，可在下方核对是否换成作品名。").font(.footnote)
+                }
+                if value.values[.cover] != nil,!draft.locked(.cover) {
+                    Button("连同封面预览"){
+                        selected.insert(.cover)
+                        prepare(value)
+                    }
+                    if !draft.metadata(.cover).isEmpty {
+                        Text("确认应用后将替换项目封面，原有封面图层会失效。").font(.footnote)
+                    }
                 }
                 Button(value.isCopied ? "选择未填写字段":"选择缺失字段"){
                     selected=value.missingFields(in:draft);proof=nil;coverFailure=false
@@ -418,7 +449,7 @@ struct BookLookupView:View{
                 let url=try source.inputURL(query)
                 let item:BookCandidate
                 do{
-                    item=try await BookLookup.shared.lookup(url,refresh:refresh)
+                    item=try await BookLookup.shared.lookupWithIndex(url,refresh:refresh)
                 }catch let issue as ConfigurationIssue where source == .qimao && issue.path == BookSource.qimao.title {
                     try Task.checkCancellation()
                     webWork=QimaoWork(id:url)

@@ -156,10 +156,56 @@ final class Journeys: XCTestCase {
         // No interaction with verification or login UI, and no website screenshots.
         app.terminate()
         observePublicPage()
+        observeNetworkLookup()
         #endif
     }
 
     #if OBSERVE_QIMAO
+    @MainActor private func observeNetworkLookup(){
+        // Fresh process, real network, no injected header or response. Capture
+        // the metadata screen only, before requesting any third-party artwork.
+        let app=launch(environment:["BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/"])
+        var state="no candidate with a cover"
+        defer{
+            let result="QIMAO_INDEX_OBSERVATION 1809361: "+state
+            print(result)
+            let note=XCTAttachment(string:result)
+            note.name="Automatic network lookup"
+            note.lifetime = .keepAlways
+            add(note)
+            app.terminate()
+        }
+        XCTAssertTrue(app.navigationBars["电子书编辑"].waitForExistence(timeout:45))
+        tap("在线补全书目",in:app)
+        tap("查询书目",in:app)
+        let preview=app.buttons["连同封面预览"]
+        for _ in 0..<12 {
+            if preview.waitForExistence(timeout:5){break}
+            if app.navigationBars["七猫作品页"].exists {state="site verification still needed";return}
+            if !app.buttons["取消"].exists {app.swipeUp()}
+        }
+        guard preview.exists else{return}
+        if !preview.isHittable {app.swipeUp()}
+        let indexed=app.staticTexts["qimao-index-result"].exists
+        let direct=app.staticTexts["已识别七猫书目和封面。勾选封面后可预览替换效果。"].exists
+        XCTAssertTrue(indexed || direct)
+        let path=indexed ? "index":"official"
+        state=path+" candidate, cover not verified"
+        capture("index-live",app)
+        tap("连同封面预览",in:app)
+        let filename=app.staticTexts["逍遥四公子 — 修果.epub"]
+        if !filename.waitForExistence(timeout:45){
+            if app.buttons["保留现有封面，继续预览"].exists {state=path+" candidate, cover unavailable";return}
+            app.swipeUp()
+        }
+        XCTAssertTrue(filename.waitForExistence(timeout:15))
+        XCTAssertTrue(app.images["book-lookup-cover"].waitForExistence(timeout:10))
+        tap("确认应用到当前草稿",in:app)
+        tap("撤销本次补全",in:app)
+        XCTAssertFalse(filename.exists)
+        state=path+" candidate, cover, filename, apply and undo verified"
+    }
+
     @MainActor private func observePublicPage(){
         let app=launch(environment:["BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/"])
         XCTAssertTrue(app.navigationBars["电子书编辑"].waitForExistence(timeout:45))
@@ -181,6 +227,7 @@ final class Journeys: XCTestCase {
         let result="QIMAO_LIVE_OBSERVATION 1809361: "+state
         print(result)
         let note=XCTAttachment(string:result)
+        app.terminate()
         note.name="Public page observation"
         note.lifetime = .keepAlways
         add(note)

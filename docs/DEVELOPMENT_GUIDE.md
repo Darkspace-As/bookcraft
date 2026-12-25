@@ -159,3 +159,9 @@ macOS 15 两种架构排队且未分配运行器时，可用 `gh workflow run va
 手动运行 `bash Scripts/check-online.sh --expanded --covers --qimao --qimao-covers`，需要能访问公开作品页的网络。设置 `EPUBCHECK_JAR` 后还会逐本检查临时 EPUB。默认每个已接入来源一本，`--expanded` 扩至四家各六本，`--covers` 增加下载与成品图片字节核对，`--qimao` 再实测三本七猫。`--qimao-covers` 单独用采样页头加实际 CDN 测试封面和成品，不能计入直连查询。任何一项失败都返回非零，其他样本继续检查。不要提交网页、带签名的图片链接或成品夹具。示例配置在 GitHub Raw 返回 503 时复查同一提交的 jsDelivr 文件，仍须与本地解析结果一致。模拟器旅程用原创 TXT 及预置页头测试用户确认，不能证明站点直连可用。
 
 只有手动触发验证并启用 `observe_qimao` 时，模拟器才会在离线网页夹具通过后另起一次应用，访问固定的七猫作品详情。查找 UI 日志的 `QIMAO_LIVE_OBSERVATION`。此项只记录外部服务状态，不操作验证码、登录或采集网页截图。完整联网检查脚本仍对每个失败返回非零。章节浅色样书连续回跳两轮，原图正文区域同时检测大块黑色与空白。不要用此阈值评估深色主题和封面。
+
+### 120 · 分开核验官网与外部索引
+
+- `bash Scripts/check-online.sh --expanded --covers --qimao-index` 下载公开 JSON 和真实图片，逐本检查补全、原图保留、保存重开与导出。设置 `EPUBCHECK_JAR` 时另验生成物。记录 3 本自动查询的实际来源。另行运行 `bash Scripts/check-online.sh --qimao --qimao-covers`，其中官网直查不接受索引结果，重放书目只验证图片和后续链路。
+- 可选的 `observe_qimao` 同时记录独立作品页和新进程中「查询书目」的实际结果。检查 UI 附件内两项 OBSERVATION 的内容。外站未返回候选、图片失败均须如实单列。自动化不操作验证页。
+- 复用 BookCandidate 与原有项目持久化。FieldOrigin.indexChecked 可选，旧记录缺省为空。索引由书匠维护，匹配在设备内完成，缓存 15 分钟，与作品页缓存隔离。主地址为开发分支的公开文件，传输失败或服务端 5xx 可读取固定版本镜像。解析错误不回落到旧数据，详情身份冲突不回落到索引。必要时可移除查询回退与索引入口，已写入的普通书目字段仍能使用。
