@@ -65,7 +65,6 @@ jobs:
       - name: Release simulator startup and unsigned device build
         env:
           BOOKCRAFT_PACKAGE_DIR: ${{ runner.temp }}/bookcraft-dist
-          BOOKCRAFT_OBSERVE_QIMAO: ${{ inputs.observe_qimao }}
           BOOKCRAFT_UI_CAPTURE_DIR: ${{ runner.temp }}/bookcraft-ui
         run: bash Scripts/smoke-ios.sh
       - name: Upload simulator UI evidence
@@ -92,6 +91,7 @@ jobs:
       - run: bash Scripts/select-native-sdk.sh
       - name: Exercise native controls and capture screenshots
         env:
+          BOOKCRAFT_OBSERVE_QIMAO: ${{ inputs.observe_qimao }}
           BOOKCRAFT_UI_CAPTURE_DIR: ${{ runner.temp }}/bookcraft-journeys
         run: bash Scripts/verify-ui.sh
       - uses: actions/upload-artifact@v4
