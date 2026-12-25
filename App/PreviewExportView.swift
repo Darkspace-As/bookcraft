@@ -45,6 +45,7 @@ struct OutputPreview:View{
         let html:String
     }
     @State private var rendered:RenderedPage?
+    @State private var visibleRevision:Int?
     @State private var failed=false
     init(publication:IndexedPublication,draft:ProjectDraft,initialPage:Int=0,initialAnchor:String?=nil){
         self.publication=publication;self.design=draft.effectiveDesign;_page=State(initialValue:initialPage);_anchor=State(initialValue:initialAnchor)
@@ -61,24 +62,41 @@ struct OutputPreview:View{
         HStack{Button("上一页",systemImage:"chevron.left"){anchor=nil;page-=1;revision+=1}.disabled(page==0);Spacer();Text("\(page+1) / \(publication.documentCount)").font(.caption.monospacedDigit());Spacer();Button("下一页",systemImage:"chevron.right"){anchor=nil;page+=1;revision+=1}.disabled(page+1>=publication.documentCount)}.padding().labelStyle(.iconOnly)
         if !history.isEmpty{Button("返回跳转前文档",systemImage:"arrow.uturn.backward"){if let old=history.popLast(){page=old;anchor=nil;revision+=1}}.font(.caption)}
         if let header=design?.typography?.previewHeader{PreviewFurniture(config:header,publication:publication,page:page)}
-        Group{
-            // Never initialize the next WebKit view with the previous document.
-            if let rendered, rendered.revision == revision {
+        ZStack{
+            // Keep one isolated WebKit surface for this publication. A replacement
+            // document is covered and inert until its own navigation finishes.
+            if let rendered {
                 SafePreview(html:rendered.html,navigate:{url in
-                    let p=publication, request=rendered.revision
+                    let p=publication,request=rendered.revision
+                    guard request==revision,visibleRevision==request,!failed else{return}
                     Task {
                         let target=await Task.detached{p.destination(url)}.value
-                        guard let target,request==revision else{return}
+                        guard let target,request==revision,!failed else{return}
                         if history.count>=50{history.removeFirst()}
                         history.append(page)
                         page=target.page
                         anchor=target.fragment
                         revision+=1
                     }
-                }).id(rendered.revision)
+                },documentRevision:rendered.revision,documentResult:{request,success in
+                    guard request==revision else{return}
+                    visibleRevision=success ? request:nil
+                    failed = !success
+                })
+                .allowsHitTesting(visibleRevision==revision && !failed)
+                .accessibilityHidden(visibleRevision != revision || failed)
             }
-            else if failed{ContentUnavailableView("预览不可用",systemImage:"exclamationmark.triangle")}
-            else{ProgressView("读取当前文档").frame(maxHeight:.infinity)}
+            if failed || visibleRevision != revision {
+                Color(uiColor:.systemBackground)
+                if failed {
+                    VStack{
+                        Label("预览未能显示",systemImage:"exclamationmark.triangle")
+                        Button("重新载入此页"){failed=false;revision+=1}
+                    }
+                }else{
+                    ProgressView("读取当前文档")
+                }
+            }
         }
         if let footer=design?.typography?.previewFooter{PreviewFurniture(config:footer,publication:publication,page:page)}
     }.bookPage("成品排版预览").toolbar{
@@ -132,22 +150,38 @@ private struct PreviewFurniture:View {
 struct SafePreview:UIViewRepresentable {
     let html:String;let navigate:(URL)->Void
     var onThumbnailLoad:((Bool)->Void)? = nil
+    var documentRevision:Int? = nil
+    var documentResult:((Int,Bool)->Void)? = nil
     // Only bundled sample jackets share this ephemeral store. User books stay isolated.
     @MainActor private static let galleryData = WKWebsiteDataStore.nonPersistent()
     final class Coordinator:NSObject,WKNavigationDelegate {
         var navigate:(URL)->Void
         var loadedHTML:String?
         var thumbnailResult:((Bool)->Void)?
+        var documentResult:((Int,Bool)->Void)?
+        var revision:Int?
+        var pending:WKNavigation?
+        func finish(_ navigation:WKNavigation?,success:Bool){
+            if let revision {
+                guard let navigation,navigation === pending else{return}
+                pending=nil
+                documentResult?(revision,success)
+            }else{
+                thumbnailResult?(success)
+            }
+        }
         func webView(_ webView:WKWebView,didFinish navigation:WKNavigation!) {
-            thumbnailResult?(true)
+            finish(navigation,success:true)
         }
         func webView(_ webView:WKWebView,didFail navigation:WKNavigation!,withError error:Error) {
-            thumbnailResult?(false)
+            finish(navigation,success:false)
         }
         func webView(_ webView:WKWebView,didFailProvisionalNavigation navigation:WKNavigation!,withError error:Error) {
-            thumbnailResult?(false)
+            finish(navigation,success:false)
         }
         func webViewWebContentProcessDidTerminate(_ webView:WKWebView) {
+            pending=nil
+            if let revision {documentResult?(revision,false)}
             thumbnailResult?(false)
         }
         init(navigate:@escaping (URL)->Void){self.navigate=navigate}
@@ -165,6 +199,13 @@ struct SafePreview:UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript=false
         let web=WKWebView(frame:.zero,configuration:config)
         web.navigationDelegate=context.coordinator
+        if documentRevision != nil {
+            // Match the default HTML canvas behind unpainted WebKit tiles.
+            web.isOpaque=false
+            web.backgroundColor = .white
+            web.scrollView.backgroundColor = .white
+            web.underPageBackgroundColor = .white
+        }
         if onThumbnailLoad != nil {web.scrollView.isScrollEnabled=false}
         return web
     }
@@ -172,9 +213,27 @@ struct SafePreview:UIViewRepresentable {
         let coordinator=context.coordinator
         coordinator.navigate=navigate
         coordinator.thumbnailResult=onThumbnailLoad
-        guard coordinator.loadedHTML != html else{return}
+        coordinator.documentResult=documentResult
+        guard coordinator.revision != documentRevision || coordinator.loadedHTML != html else{return}
+        coordinator.pending=nil
+        coordinator.revision=documentRevision
         coordinator.loadedHTML=html
-        web.loadHTMLString(html,baseURL:nil)
+        let load=web.loadHTMLString(html,baseURL:nil)
+        if let revision=documentRevision {
+            coordinator.pending=load
+            if load == nil {
+                DispatchQueue.main.async {
+                    guard coordinator.revision==revision else{return}
+                    coordinator.documentResult?(revision,false)
+                }
+            }
+        }
+    }
+    static func dismantleUIView(_ web:WKWebView,coordinator:Coordinator){
+        web.navigationDelegate=nil
+        coordinator.pending=nil
+        coordinator.documentResult=nil
+        web.stopLoading()
     }
 }
 

@@ -6,6 +6,10 @@ on:
         description: "Use the macOS 26 ARM64 runner with the same Xcode and validation requirements"
         type: boolean
         default: false
+      observe_qimao:
+        description: "Also record live Qimao page availability in the iPhone simulator (no login or challenge interaction)"
+        type: boolean
+        default: false
       intel:
         description: "Use the Intel macOS 15 runner when the ARM64 pool is unavailable"
         type: boolean
@@ -61,6 +65,7 @@ jobs:
       - name: Release simulator startup and unsigned device build
         env:
           BOOKCRAFT_PACKAGE_DIR: ${{ runner.temp }}/bookcraft-dist
+          BOOKCRAFT_OBSERVE_QIMAO: ${{ inputs.observe_qimao }}
           BOOKCRAFT_UI_CAPTURE_DIR: ${{ runner.temp }}/bookcraft-ui
         run: bash Scripts/smoke-ios.sh
       - name: Upload simulator UI evidence

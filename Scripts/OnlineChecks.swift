@@ -18,12 +18,31 @@ import ImageIO
         (.fanqie,"7069948840148732967","部族荣光","丧狐"),
         (.weRead,"05932c307272caf70596235","奥勃洛莫夫","冈察洛夫"),
         (.douban,"6781808","杀死一只知更鸟","[美] 哈珀·李"),
-        (.qidian,"1019664125","大奉打更人","卖报小郎君")
+        (.qidian,"1019664125","大奉打更人","卖报小郎君"),
+        (.fanqie,"7276384138653862966","我不是戏神","三九音域"),
+        (.weRead,"a57325c05c8ed3a57224187","明朝那些事儿（全集）","当年明月"),
+        (.douban,"1007305","红楼梦","(清)曹雪芹、(清)无名氏"),
+        (.qidian,"1004608738","圣墟","辰东"),
+        (.fanqie,"7081535608648109069","异兽迷城","彭湃"),
+        (.weRead,"8b9329607186dc198b9bdab","被讨厌的勇气：“自我启发之父”阿德勒的哲学课","[日]岸见一郎 [日]古贺史健"),
+        (.douban,"1084336","小王子","[法] 安东尼·德·圣-埃克苏佩里"),
+        (.qidian,"1031940621","灵境行者","卖报小郎君"),
+        (.fanqie,"7062515643416841252","我在精神病院打卡签到","大橘晚成"),
+        (.weRead,"7c632ef05a49197c62b53f0","沧浪之水","阎真"),
+        (.douban,"4913064","活着","余华"),
+        (.qidian,"1013562540","第一序列","会说话的肘子")
     ]
     static let cats:[(BookSource,String,String,String)]=[
         (.qimao,"1809361","逍遥四公子","修果"),
         (.qimao,"1879266","封总，太太想跟你离婚很久了","云中觅"),
         (.qimao,"195958","盖世神医","狐颜乱语")
+    ]
+    // Public page metadata recorded 2026-12-25. No live detail claim for
+    // this path. The image itself is requested from the site's live CDN.
+    static let headers:[String:(String,String)]=[
+        "1809361":("逍遥四公子 9.3分\n完结 签约作品 历史 架空历史\n作者： 修果 主角： 宁宸\n635.11万字","520/1558519_360x480.jpg?time=1719540912"),
+        "1879266":("封总，太太想跟你离婚很久了 9.2分\n连载中 签约作品 现代言情 总裁豪门\n作者： 云中觅\n102.12万字","625/1873260_360x480.jpg?time=1733737290"),
+        "195958":("盖世神医 9.3分\n连载中 签约作品 都市 都市高武\n作者： 狐颜乱语\n956.3万字","68/203050_360x480.jpg?time=1607394498")
     ]
     static func main()async {
         do{try await run()}catch{print("Checks failed",message(error));exit(1)}
@@ -63,12 +82,23 @@ import ImageIO
         try source.write(to:file)
         let args=CommandLine.arguments
         let links=(args.contains("--expanded") ? works:Array(works.prefix(4))) + (args.contains("--qimao") ? cats:[])
-        for (provider,id,title,author) in links {
+        let trials=links.map{($0,false)}+(args.contains("--qimao-covers") ? cats.map{($0,true)}:[])
+        for ((provider,id,title,author),recorded) in trials {
+            let label=provider.title+(recorded ? " (recorded header, live CDN)":"")
             do{
                 try await Task.sleep(for:.seconds(1))
                 let link=try provider.link(id)
-                let c=try await BookLookup.shared.lookup(link)
-                let cached=try await BookLookup.shared.lookup(link)
+                let client=BookLookup()
+                let c:BookCandidate
+                if recorded {
+                    guard let (header,path)=headers[id] else{throw BookError.conflict}
+                    let fields=["location":link.absoluteString,"header":header,"title":title+"免费阅读",
+                                "image":"https://cdn.qimao.com/bookimg/zww/upload/readerCover/"+path]
+                    c=try await client.recognizeQimao(for:link,displayed:link,fields:fields)
+                }else{
+                    c=try await client.lookup(link)
+                }
+                let cached=try await client.lookup(link)
                 guard c.fetched==cached.fetched,c.name==title,c.values[.platformID]==id,
                       author.isEmpty || c.values[.author]==author else{throw BookError.invalid("identity")}
                 if provider == .qidian {
@@ -76,7 +106,7 @@ import ImageIO
                           c.values[.sourceWords] != nil else{throw BookError.invalid("dates or count")}
                 }
                 var cover:Data?
-                if args.contains("--covers") {
+                if recorded || args.contains("--covers") {
                     do{
                         let bytes=try await BookLookup.shared.cover(c)
                         guard FrontPageRenderer.acceptsImage(bytes) else{throw BookError.invalid("cover requires conversion")}
@@ -85,8 +115,8 @@ import ImageIO
                               CGImageSourceCreateImageAtIndex(src,0,nil) != nil else{throw BookError.invalid("cover decode")}
                         #endif
                         cover=bytes
-                        print(provider.title,id,"cover",bytes.starts(with:[137,80,78,71]) ? "PNG":"JPEG",bytes.count)
-                    }catch{failures+=1;print(provider.title,id,"cover unavailable",message(error))}
+                        print(label,id,"cover",bytes.starts(with:[137,80,78,71]) ? "PNG":"JPEG",bytes.count)
+                    }catch{print(label,id,"cover unavailable",message(error));throw error}
                 }
                 var d=try store.importFile(file)
                 d.plan=TextPlan()
@@ -109,11 +139,11 @@ import ImageIO
                     else{throw BookError.invalid("cover not retained")}
                 }
                 if let path=ProcessInfo.processInfo.environment["BOOKCRAFT_CHECK_PRODUCTS"] {
-                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+"-"+id+".epub")
+                    let dest=URL(fileURLWithPath:path).appendingPathComponent(provider.rawValue+(recorded ? "-cdn-":"-")+id+".epub")
                     try FileManager.default.copyItem(at:ready.url,to:dest)
                 }
-                print(provider.title,id,"passed",c.values.keys.map(\.rawValue).sorted(),ready.publication.documentCount)
-            }catch{print(provider.title,id,"failed",message(error));failures+=1}
+                print(label,id,"passed",c.values.keys.map(\.rawValue).sorted(),ready.publication.documentCount)
+            }catch{print(label,id,"failed",message(error));failures+=1}
         }
         do{
             let a=try await BookLookup.shared.search(isbn:"9780140328721")

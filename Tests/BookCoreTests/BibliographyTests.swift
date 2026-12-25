@@ -188,6 +188,57 @@ extension BibliographyTests {
         XCTAssertEqual(try Data(contentsOf:file),bytes)
     }
 
+    func testQimaoPageRequiresCurrentWorkAndCoverBelongsToItsHeader()async throws {
+        let url=try BookSource.qimao.link("12345")
+        let other=try BookSource.qimao.link("54321")
+        let image="https://cdn.qimao.com/bookimg/zww/upload/readerCover/90/555_360x480.jpg?time=123"
+        let header="渡江\n9.1分\n完结 签约作品 历史 架空历史\n作者： 青山 主角： 阿水\n63.11万字"
+        let fields=["location":url.absoluteString,"header":header,"title":"渡江免费阅读-青山","image":image]
+        let client=BookLookup()
+        let item=try await client.recognizeQimao(for:url,displayed:url,fields:fields)
+        XCTAssertFalse(item.isCopied)
+        XCTAssertEqual(item.values[.cover],image)
+        XCTAssertEqual(item.values[.author],"青山")
+        let cached=try await client.lookup(url)
+        XCTAssertEqual(cached.fetched,item.fetched)
+        XCTAssertThrowsError(try Bibliography.qimaoDocument(for:url,displayed:other,fields:fields))
+        for (k,v) in [("location",other.absoluteString),("canonical",other.absoluteString),("ogURL",other.absoluteString),("title","别的书"),("header","请验证")] {
+            var changed=fields
+            changed[k]=v
+            XCTAssertThrowsError(try Bibliography.qimaoDocument(for:url,displayed:url,fields:changed))
+        }
+        for bad in ["https://cdn.qimao.com/logo.png",image.replacingOccurrences(of:"cdn.",with:"other."),
+                    image.replacingOccurrences(of:"/90/",with:"/%2e%2e/"),image.replacingOccurrences(of:"https:",with:"http:")] {
+            var changed=fields
+            changed["image"]=bad
+            let result=try Bibliography.qimaoDocument(for:url,displayed:url,fields:changed)
+            XCTAssertNil(result.values[.cover])
+            XCTAssertEqual(result.name,"渡江")
+        }
+        let html="""
+        <head><link rel="canonical" href="\(url.absoluteString)"></head>
+        <body><img src="/logo.png"><img data-src="\(image)"><h1>渡江</h1>
+        <span>9.1分</span><div>完结 签约作品 历史 架空历史</div><p>作者： 青山</p>
+        <img src="\(image.replacingOccurrences(of:"555",with:"666"))"></body>
+        """
+        let direct=try Bibliography.parse(Data(html.utf8),url:url)
+        XCTAssertEqual(direct.values[.title],item.name)
+        XCTAssertEqual(direct.values[.cover],image)
+        XCTAssertNil(try Bibliography.qimaoSelection(header,for:url).values[.cover])
+    }
+
+    func testDownloadedJPEGToleratesOnlyOneTrailingLineEnding()throws {
+        // Minimal SOF framing fixture for the metadata and transport check.
+        let framing=Data([0xff,0xd8,0xff,0xc0,0,11,8,0,24,0,18,1,1,0x11,0,0xff,0xd9])
+        for suffix in ["","\n","\r\n"] {
+            let incoming=framing+Data(suffix.utf8)
+            XCTAssertEqual(try BookLookup.checkedCover(incoming),framing)
+        }
+        XCTAssertThrowsError(try BookLookup.checkedCover(framing.dropLast()+Data([0x0a])))
+        XCTAssertThrowsError(try BookLookup.checkedCover(framing+Data("extra\n".utf8)))
+        XCTAssertThrowsError(try BookLookup.checkedCover(framing+Data("\n\n".utf8)))
+    }
+
     func testCoverHostIsBoundToSourceAndEdition()throws {
         let image=URL(string:"https://img3.doubanio.com/view/subject/l/public/s123.jpg")!
         XCTAssertTrue(BookSource.douban.permitsCover(image,id:"123"))

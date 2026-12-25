@@ -1,10 +1,12 @@
 import XCTest
+import UIKit
 
 final class Journeys: XCTestCase {
     @MainActor private func launch(_ style: String = "light", large: Bool = false, environment:[String:String]=[:]) -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages","(zh-Hans)","-AppleLocale","zh_CN","--test-"+style]
+        if environment["BOOKCRAFT_TEST_SITE"]=="fixture" {app.launchArguments.append("--test-qimao-page")}
         if large { app.launchArguments.append("--test-large") }
         app.launchEnvironment=environment
         app.launch()
@@ -31,10 +33,35 @@ final class Journeys: XCTestCase {
             XCTAssertTrue(content.waitForExistence(timeout:35),"Empty rendered page: "+name)
         }
         sleep(2)
-        let item = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        let screen=XCUIScreen.main.screenshot()
+        let item = XCTAttachment(screenshot:screen)
         item.name = name
         item.lifetime = .keepAlways
         add(item)
+        if name.hasPrefix("book-backlink") || name.hasPrefix("book-footnote") {
+            verifyVisibleChapter(screen,name)
+        }
+    }
+
+    // The accessibility tree can already expose a link while WebKit tiles
+    // are still black. Check the exact attachment from this light sample.
+    @MainActor private func verifyVisibleChapter(_ screen:XCUIScreenshot,_ name:String) {
+        guard let image=screen.image.cgImage else{return XCTFail("Missing screenshot")}
+        let w=96,h=160
+        var bytes=[UInt8](repeating:0,count:w*h)
+        let ok=bytes.withUnsafeMutableBytes { pixels -> Bool in
+            guard let ctx=CGContext(data:pixels.baseAddress,width:w,height:h,bitsPerComponent:8,bytesPerRow:w,
+                                    space:CGColorSpaceCreateDeviceGray(),bitmapInfo:CGImageAlphaInfo.none.rawValue) else{return false}
+            ctx.interpolationQuality = .medium
+            ctx.draw(image,in:CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)))
+            return true
+        }
+        XCTAssertTrue(ok)
+        let middle=bytes[(w*h/5)..<(4*w*h/5)]
+        let black=middle.filter{$0<16}.count,ink=middle.filter{$0<235}.count
+        print("Chapter pixels \(name) black=\(black) ink=\(ink) of \(middle.count)")
+        XCTAssertLessThan(black,middle.count/4,"Black chapter surface: "+name)
+        XCTAssertGreaterThan(ink,middle.count/400,"Blank chapter surface: "+name)
     }
 
     @MainActor private func waitForCovers(_ ids:[String],in app:XCUIApplication) {
@@ -105,6 +132,59 @@ final class Journeys: XCTestCase {
         capture("local-export",app)
     }
 
+    @MainActor func testAutomaticBibliography() {
+        let app=launch(environment:[
+            "BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/",
+            "BOOKCRAFT_TEST_SITE":"fixture"
+        ])
+        XCTAssertTrue(app.navigationBars["电子书编辑"].waitForExistence(timeout:45))
+        tap("在线补全书目",in:app)
+        tap("在七猫页面自动识别",in:app)
+        let status=app.staticTexts["已识别七猫书目和封面。勾选封面后可预览替换效果。"]
+        if !status.waitForExistence(timeout:25){app.swipeUp()}
+        XCTAssertTrue(status.waitForExistence(timeout:15))
+        if !status.isHittable {app.swipeUp()}
+        capture("auto-metadata",app)
+        tap("预览所选补全",in:app)
+        let filename=app.staticTexts["逍遥四公子 — 修果.epub"]
+        if !filename.waitForExistence(timeout:20){app.swipeUp()}
+        XCTAssertTrue(filename.waitForExistence(timeout:20))
+        if !filename.isHittable{app.swipeUp()}
+        capture("auto-filename",app)
+        #if OBSERVE_QIMAO
+        // Separate opt-in field observation after all deterministic assertions.
+        // No interaction with verification or login UI, and no website screenshots.
+        app.terminate()
+        observePublicPage()
+        #endif
+    }
+
+    #if OBSERVE_QIMAO
+    @MainActor private func observePublicPage(){
+        let app=launch(environment:["BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/"])
+        XCTAssertTrue(app.navigationBars["电子书编辑"].waitForExistence(timeout:45))
+        tap("在线补全书目",in:app)
+        tap("在七猫页面自动识别",in:app)
+        let match=app.staticTexts["已识别七猫书目和封面。勾选封面后可预览替换效果。"]
+        let textOnly=app.staticTexts["已识别七猫书目，本页未找到可核对的封面。"]
+        let state:String
+        if match.waitForExistence(timeout:40) || textOnly.exists {
+            let hasCover=match.exists
+            if !(hasCover ? match:textOnly).isHittable {app.swipeUp()}
+            let title=app.staticTexts.matching(NSPredicate(format:"label CONTAINS %@", "逍遥四公子")).firstMatch
+            state=title.exists ? (hasCover ? "title and cover URL":"title only"):"candidate not confirmed"
+        }else{
+            state="no verified result"
+        }
+        let result="QIMAO_LIVE_OBSERVATION 1809361: "+state
+        print(result)
+        let note=XCTAttachment(string:result)
+        note.name="Public page observation"
+        note.lifetime = .keepAlways
+        add(note)
+    }
+    #endif
+
     @MainActor func testCopiedBibliography() {
         let app=launch(environment:[
             "BOOKCRAFT_TEST_BOOK_URL":"https://www.qimao.com/shuku/1809361/",
@@ -171,7 +251,7 @@ final class Journeys: XCTestCase {
             if i<6 { tap("下一页",in:app) }
         }
         // A visited fragment also has a local jump link. Select the actual note and backlink.
-        for (page,label) in [(6,"返回正文"),(7,"[1]")] {
+        for (page,label,suffix) in [(6,"返回正文",""),(7,"[1]",""),(6,"返回正文","-again"),(7,"[1]","-again")] {
             let link=app.webViews.links.matching(NSPredicate(format:"label == %@",label)).firstMatch
             XCTAssertTrue(link.waitForExistence(timeout:25))
             if !link.isHittable {app.webViews.firstMatch.swipeUp()}
@@ -179,7 +259,7 @@ final class Journeys: XCTestCase {
             XCTAssertTrue(app.staticTexts["\(page) / 7"].waitForExistence(timeout:25))
             let target=page==6 ? "[1]":"返回正文"
             XCTAssertTrue(app.webViews.links.matching(NSPredicate(format:"label == %@",target)).firstMatch.waitForExistence(timeout:30))
-            capture(page==6 ? "book-backlink":"book-footnote",app)
+            capture((page==6 ? "book-backlink":"book-footnote")+suffix,app)
         }
     }
 

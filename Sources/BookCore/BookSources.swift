@@ -18,7 +18,7 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
         case .fanqie:"公开作品详情，按链接或作品 ID 查询"
         case .weRead:"按明确的作品链接或详情 ID 读取公开书目信息"
         case .douban:"读取公开版本条目，请核对 ISBN、译者和出版社"
-        case .qimao:"查询公开作品详情。遇到网站验证时，可在浏览器打开作品页并复制书目。"
+        case .qimao:"按链接或编号查询。若需验证，将打开七猫作品页，显示书目后自动识别。"
         case .qidian:"通过起点公开移动页查询，支持桌面或移动作品链接与作品 ID。"
         case .kindle:"仅保存美国站链接或 ASIN。未连接 Creators API。"
         }
@@ -59,7 +59,9 @@ public enum BookSource:String,CaseIterable,Codable,Sendable {
         case .qidian:
             let parts=url.pathComponents
             return host=="bookcover.yuewen.com" && parts.count==5 && parts[1]=="qdbimg" && parts[3]==id
-        case .qimao:return host=="cdn.qimao.com"
+        case .qimao:
+            guard host=="cdn.qimao.com",let path=URLComponents(url:url,resolvingAgainstBaseURL:false)?.percentEncodedPath else{return false}
+            return path.range(of:#"^/bookimg/(?:[a-zA-Z0-9_-]+/){1,5}readerCover/[0-9]+/[a-zA-Z0-9_-]+\.(?:jpg|jpeg|png|webp)$"#,options:.regularExpression) != nil
         case .fanqie:return host.hasSuffix(".byteimg.com") || host.hasSuffix(".fqnovelpic.com")
         case .weRead:return host.hasSuffix(".image.myqcloud.com") || host=="cdn.weread.qq.com"
         case .kindle:return false
@@ -104,9 +106,19 @@ public actor BookLookup {
         let bytes=try await HTTPSInput.fetch(source.detailURL(id),limit:4*1024*1024,types:["text/html","application/xhtml+xml"])
         try Task.checkCancellation()
         let result=try Bibliography.parse(bytes,url:url)
-        if cache.count>=32,let old=cache.min(by:{$0.value.fetched<$1.value.fetched}){cache.removeValue(forKey:old.key)}
-        cache[url]=result
+        remember(result)
         return result
+    }
+    public func recognizeQimao(for page:URL,displayed:URL,fields:[String:String])throws->BookCandidate{
+        try Task.checkCancellation()
+        let result=try Bibliography.qimaoDocument(for:page,displayed:displayed,fields:fields)
+        try Task.checkCancellation()
+        remember(result)
+        return result
+    }
+    private func remember(_ result:BookCandidate){
+        if cache.count>=32,let old=cache.min(by:{$0.value.fetched<$1.value.fetched}){cache.removeValue(forKey:old.key)}
+        cache[result.id]=result
     }
     public func cover(_ candidate:BookCandidate)async throws->Data{
         try Task.checkCancellation()
@@ -117,6 +129,17 @@ public actor BookLookup {
         let data=try await HTTPSInput.fetch(url,limit:6*1024*1024,types:["image/png","image/jpeg","image/webp"],
                                             coverSource:provider == .douban ? candidate.id:nil)
         try Task.checkCancellation()
+        return try Self.checkedCover(data)
+    }
+
+    static func checkedCover(_ bytes:Data)throws->Data{
+        // Some public JPEG responses end with a single line terminator after
+        // EOI. Normalize only that transport artifact on this downloaded copy.
+        var data=bytes
+        if data.starts(with:[0xff,0xd8,0xff]) {
+            if data.suffix(3)==[0xff,0xd9,0x0a]{data.removeLast()}
+            else if data.suffix(4)==[0xff,0xd9,0x0d,0x0a]{data.removeLast(2)}
+        }
         let webp=data.count>12 && data.starts(with:"RIFF".utf8) && data.dropFirst(8).starts(with:"WEBP".utf8)
         guard webp || PreviewRenderer.dimensions(data) != nil else{
             throw ConfigurationIssue("封面","取回的不是可识别的图片，请取消封面后继续")
@@ -342,6 +365,50 @@ extension Bibliography {
         return result
     }
 
+    /// Only fields read from the currently displayed work. A manual paste never
+    /// acquires a cover or becomes a verified cache entry through this path.
+    public static func qimaoDocument(for requested:URL,displayed:URL,fields:[String:String])throws->BookCandidate {
+        let problem=ConfigurationIssue("七猫","未能核对当前作品。请在作品详情显示后重新识别，或复制书目。")
+        let (source,id)=try BookSource.resolve(requested)
+        guard source == .qimao,BookSource.sameWork(requested.absoluteString,displayed.absoluteString),
+              fields.count<=8,fields.values.allSatisfy({$0.utf8.count<=16384}),
+              let location=fields["location"],BookSource.sameWork(location,requested.absoluteString),
+              let title=fields["title"],let header=fields["header"] else{throw problem}
+        for key in ["canonical","ogURL"] {
+            if let url=fields[key],!url.isEmpty,!BookSource.sameWork(url,location){throw problem}
+        }
+        var values=try qimaoHeader(header)
+        guard let name=values[.title],let author=values[.author],
+              title==name || title.hasPrefix(name+"免费阅读") || title.hasPrefix(name+"-"),
+              !author.isEmpty else{throw problem}
+        let page=try source.link(id)
+        values[.platformID]=id
+        values[.sourceURL]=page.absoluteString
+        values[.sourceName]=source.title
+        values[.cover]=qimaoCover(fields["image"],id:id)
+        return BookCandidate(id:page,values:values,fetched:Date())
+    }
+
+    private static func qimaoCover(_ value:String?,id:String)->String? {
+        guard let value else{return nil}
+        let raw=plain(value)
+        guard let url=URL(string:raw.hasPrefix("//") ? "https:"+raw:raw),
+              BookSource.qimao.permitsCover(url,id:id) else{return nil}
+        return url.absoluteString
+    }
+
+    /// Never infer a cover from the numeric work ID. The CDN uses a separate
+    /// image identifier. Only inspect images before the work's author line.
+    private static func qimaoHero(_ html:String,id:String)->String?{
+        let top=String(html.prefix(200_000))
+        guard let marker=top.range(of:#"作\s*者\s*[:：]"#,options:.regularExpression) else{return nil}
+        let tags=top[..<marker.lowerBound].components(separatedBy:"<").filter{$0.hasPrefix("img ")}
+        let urls=Set(tags.compactMap{tag in
+            qimaoCover(group(#"\s(?:data-src|src)\s*=\s*["']([^"']*?/readerCover/[^"']+)["']"#,tag),id:id)
+        })
+        return urls.count==1 ? urls.first:nil
+    }
+
     static func readQimao(_ html:String,id:String,fields:inout [BibliographicField:String])throws {
         let unavailable=ConfigurationIssue("七猫","未能核对作品详情，可打开七猫作品页，复制书目到本机识别。")
         let head=String(html.prefix(65536)).components(separatedBy:"</head>").first ?? ""
@@ -381,6 +448,6 @@ extension Bibliography {
         fields[.serialStatus]=meta("og:novel:status") ?? fields[.serialStatus]
         fields[.updated]=novelDate(meta("og:novel:update_time")) ?? fields[.updated]
         fields[.synopsis]=meta("og:description")
-        fields[.cover]=meta("og:image")
+        fields[.cover]=qimaoCover(meta("og:image"),id:id) ?? qimaoHero(html,id:id)
     }
 }

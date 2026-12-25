@@ -38,9 +38,13 @@ xcrun simctl bootstatus "$created" -b
 out="${BOOKCRAFT_UI_CAPTURE_DIR:?set a new capture directory}"
 mkdir -p "$out"
 status=0
+extra=()
+if [[ "${BOOKCRAFT_OBSERVE_QIMAO:-false}" == true ]]; then
+  extra+=('OTHER_SWIFT_FLAGS=$(inherited) -D OBSERVE_QIMAO')
+fi
 xcodebuild test -project BookCraft.xcodeproj -scheme BookCraft -configuration Debug \
   -destination "id=$created" -derivedDataPath "$work/debug" -parallel-testing-enabled NO ONLY_ACTIVE_ARCH=YES \
-  -resultBundlePath "$work/UI.xcresult" || status=$?
+  ${extra[@]+"${extra[@]}"} -resultBundlePath "$work/UI.xcresult" || status=$?
 if [[ -d "$work/UI.xcresult" ]]; then
   xcrun xcresulttool export attachments --path "$work/UI.xcresult" --output-path "$out/screens"
 fi

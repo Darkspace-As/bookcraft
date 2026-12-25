@@ -236,6 +236,7 @@ struct BookLookupView:View{
     @State private var searchTitle=""
     @State private var searchAuthor=""
     @State private var choices=[BookCandidate]()
+    @State private var webWork:QimaoWork?
     @State private var copiedHeader=""
     @State private var coverFailure=false
 
@@ -246,6 +247,13 @@ struct BookLookupView:View{
                 Text(source.status).font(.caption).foregroundStyle(.secondary)
                 TextField("作品详情链接或 ID",text:$query).textInputAutocapitalization(.never).autocorrectionDisabled()
                 if source == .qimao {
+                    Button("在七猫页面自动识别"){
+                        do{
+                            let url=try BookSource.qimao.inputURL(query)
+                            clear()
+                            webWork=QimaoWork(id:url)
+                        }catch{show(error)}
+                    }.disabled(query.isEmpty)
                     NavigationLink {
                         QimaoSelectionView(input:query,header:$copiedHeader){item in
                             clear();candidate=item
@@ -323,7 +331,16 @@ struct BookLookupView:View{
                     }
                 }
             }
-        }.bookPage("在线补全书目").onAppear{
+        }.bookPage("在线补全书目").sheet(item:$webWork){work in
+            QimaoLookupView(work:work){item in
+                guard webWork?.id==work.id,source == .qimao,
+                      (try? source.inputURL(query))==work.id else{return}
+                clear()
+                webWork=nil
+                candidate=item
+                selected=item.suggested(for:draft)
+            }
+        }.onAppear{
             if !seeded {
                 isbn=draft.details?.isbn ?? "";searchTitle=draft.title;searchAuthor=draft.author
                 seeded=true;useAuthor=draft.useAuthorFilename ?? true
@@ -337,6 +354,10 @@ struct BookLookupView:View{
     @ViewBuilder func details(_ value:BookCandidate)->some View{
         let conflicts=value.conflicts(with:draft)
         Section(value.name){
+            if !value.isCopied,value.values[.title] != nil,value.values[.sourceName]==BookSource.qimao.title {
+                Text(value.values[.cover] == nil ? "已识别七猫书目，本页未找到可核对的封面。" : "已识别七猫书目和封面。勾选封面后可预览替换效果。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             if value.isCopied {
                 Text("来自你复制的七猫书目。请核对作品链接与书名，确认的字段将作为手填资料保留。").font(.footnote)
                 Text(value.id.absoluteString).font(.caption).foregroundStyle(.secondary)
@@ -395,7 +416,14 @@ struct BookLookupView:View{
             defer{if !Task.isCancelled{job=nil}}
             do {
                 let url=try source.inputURL(query)
-                let item=try await BookLookup.shared.lookup(url,refresh:refresh)
+                let item:BookCandidate
+                do{
+                    item=try await BookLookup.shared.lookup(url,refresh:refresh)
+                }catch let issue as ConfigurationIssue where source == .qimao && issue.path == BookSource.qimao.title {
+                    try Task.checkCancellation()
+                    webWork=QimaoWork(id:url)
+                    return
+                }
                 try Task.checkCancellation()
                 candidate=item;selected=item.suggested(for:draft)
             }catch{show(error)}
